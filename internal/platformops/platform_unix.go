@@ -22,7 +22,7 @@ func LockFile(f *os.File, nonblocking bool) error {
 }
 func UnlockFile(f *os.File) { _ = unix.Flock(int(f.Fd()), unix.LOCK_UN) }
 func LockPath(path string, nonblocking bool) (func(), error) {
-	fd, e := unix.Open(path, unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW, 0600)
+	fd, e := unix.Open(path, unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if e != nil {
 		return nil, e
 	}

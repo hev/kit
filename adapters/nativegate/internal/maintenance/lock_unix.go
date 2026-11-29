@@ -35,7 +35,7 @@ func lockStore(ctx context.Context, path string) (func(), error) {
 
 // Open without blocking on a swapped FIFO and without following a final symlink.
 func openRegularSnapshot(path string) (*os.File, error) {
-	fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if e != nil {
 		return nil, e
 	}
