@@ -138,9 +138,12 @@ func load(path string, v any) error {
 	if e != nil {
 		return e
 	}
+	return decodeStrict(b, v)
+}
+func decodeStrict(b []byte, v any) error {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if e = d.Decode(v); e != nil {
+	if e := d.Decode(v); e != nil {
 		return e
 	}
 	if d.Decode(new(any)) != io.EOF {
@@ -406,9 +409,15 @@ func Diff(a, b Bundle) Difference {
 	return d
 }
 func loadBundle(dir string) (Bundle, error) {
-	var b Bundle
-	e := load(filepath.Join(dir, "bundle.json"), &b)
+	data, e := os.ReadFile(filepath.Join(dir, "bundle.json"))
 	if e != nil {
+		return Bundle{}, e
+	}
+	return parseBundle(data)
+}
+func parseBundle(data []byte) (Bundle, error) {
+	var b Bundle
+	if e := decodeStrict(data, &b); e != nil {
 		return b, e
 	}
 	digest := b.Digest
@@ -574,6 +583,13 @@ func Publish(out string, b Bundle) error { return publish(out, bundleFiles(b)) }
 
 // LoadBundle reads a published bundle and verifies its digest and file hashes.
 func LoadBundle(dir string) (Bundle, error) { return loadBundle(dir) }
+
+// ParseBundle is LoadBundle for bundle.json bytes already in memory: it
+// checks the digest and every file's hash and size the same way.
+func ParseBundle(data []byte) (Bundle, error) { return parseBundle(data) }
+
+// EncodeBundle is the exact bundle.json a bundle is published as.
+func EncodeBundle(b Bundle) []byte { return encode(b) }
 
 // CheckPath applies the recipe path rules (relative, slash-separated, clean,
 // no traversal) without touching the filesystem.

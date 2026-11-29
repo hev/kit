@@ -50,11 +50,13 @@ type Request struct {
 	APILocalOnly     bool             `json:"api_local_only,omitempty"`
 	APILogLimit      int              `json:"api_log_limit,omitempty"`
 	Offset           int64            `json:"offset,omitempty"`
-	Action           string           `json:"action"`
-	Name             string           `json:"name"`
-	Order            string           `json:"order,omitempty"`
-	Meta             Meta             `json:"meta"`
-	Note             string           `json:"note,omitempty"`
+	// Attempt picks a context-fetch's attempt; 0 is the current one.
+	Attempt int    `json:"attempt,omitempty"`
+	Action  string `json:"action"`
+	Name    string `json:"name"`
+	Order   string `json:"order,omitempty"`
+	Meta    Meta   `json:"meta"`
+	Note    string `json:"note,omitempty"`
 	// Resolve names the open decision key a say answers with Note.
 	Resolve string `json:"resolve,omitempty"`
 	// SupersededBy is a close request's replacement run, [HOST/]NAME; Note
@@ -135,15 +137,17 @@ type Response struct {
 	AttachHost      *Host                 `json:"attach_host,omitempty"`
 	ImportRefused   bool                  `json:"import_refused,omitempty"`
 	History         *History              `json:"history,omitempty"`
-	Offset          int64                 `json:"offset,omitempty"`
-	Active          bool                  `json:"active,omitempty"`
-	Cap             int                   `json:"cap"`
-	Free            int                   `json:"free"`
-	Reachable       bool                  `json:"reachable"`
-	VersionMismatch bool                  `json:"version_mismatch"`
-	Names           []string              `json:"names,omitempty"`
-	Rows            []Row                 `json:"rows,omitempty"`
-	Running         int                   `json:"running"`
+	// ContextArchive answers context-fetch: a SealedContext document.
+	ContextArchive  []byte   `json:"context_archive,omitempty"`
+	Offset          int64    `json:"offset,omitempty"`
+	Active          bool     `json:"active,omitempty"`
+	Cap             int      `json:"cap"`
+	Free            int      `json:"free"`
+	Reachable       bool     `json:"reachable"`
+	VersionMismatch bool     `json:"version_mismatch"`
+	Names           []string `json:"names,omitempty"`
+	Rows            []Row    `json:"rows,omitempty"`
+	Running         int      `json:"running"`
 	// Orchestrators counts live orchestrator supervisors, follow-through
 	// orchestrators included, on list. They are not in Running and take no slot.
 	Orchestrators  int               `json:"orchestrators"`
@@ -1082,7 +1086,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if _, e = command("", "git", "-C", repo, "fetch", "origin"); e != nil {
 				return r, e
 			}
-			gitArgs := []string{"-C", repo, "worktree", "add", "-b", m.Branch, filepath.Join(dir, "wt"), "origin/" + m.Base}
+			gitArgs := []string{"-C", repo, "worktree", "add", "-b", m.Branch, filepath.Join(dir, "wt"), BaseRef(m.Base)}
 			if m.Parent != "" {
 				remoteHead, err := command(repo, "git", "rev-parse", "origin/"+m.Branch)
 				if err != nil || remoteHead != m.Revision {
@@ -1094,6 +1098,9 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			if pro {
 				base := "refs/remotes/origin/" + m.Base
+				if IsCommitSHA(m.Base) {
+					base = m.Base
+				}
 				if m.Parent != "" {
 					base = m.Revision
 				}
@@ -1330,6 +1337,14 @@ func Handle(q Request) (r Response, handleErr error) {
 		}
 	case "review-fetch":
 		r.Review, e = reviewFetch(dir, m, q)
+	case "context-fetch":
+		// The run's archived context, sealed, for hev dispatch replay on
+		// another machine (assembled from the run record if it predates
+		// the archive).
+		var a *ArchivedContext
+		if a, e = RunContext(q.Name, q.Attempt); e == nil {
+			r.ContextArchive, e = a.Seal()
+		}
 	case "compact":
 		r.Message, e = compactDispatch(q.Name, false)
 	case "close":

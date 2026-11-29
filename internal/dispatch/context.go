@@ -125,7 +125,7 @@ func recipeCommit(wt string, m Meta, prev *ContextRecord) (string, error) {
 	if prev != nil && prev.Base == m.Base && prev.RecipeCommit != "" {
 		return prev.RecipeCommit, nil
 	}
-	out, err := gitOutput(wt, "merge-base", "HEAD", "origin/"+m.Base)
+	out, err := gitOutput(wt, "merge-base", "HEAD", BaseRef(m.Base))
 	if err != nil {
 		return "", fmt.Errorf("context recipe %s: cannot find the base commit for origin/%s: %w", m.Context, m.Base, err)
 	}
@@ -264,8 +264,16 @@ func prepareContextBundle(dir string, m *Meta, orderText string) error {
 	// them back before anything reads the worktree.
 	restoreInstructions(dir)
 	var carried []byte
-	if o, err := Parse(orderText); err == nil && o.ContextRecipe != "" {
-		carried, _ = decodeContextRecipe(o.ContextRecipe)
+	expect := ""
+	if o, err := Parse(orderText); err == nil {
+		if o.ContextRecipe != "" {
+			carried, _ = decodeContextRecipe(o.ContextRecipe)
+		}
+		// A replay pins the digest its first attempt must rebuild; later
+		// attempts (a rework note changes the task) are not held to it.
+		if prev == nil {
+			expect = o.ExpectContext
+		}
 	}
 	if m.Context == "" && carried == nil && m.ContextRecipeSHA256 == "" {
 		return nil
@@ -311,6 +319,9 @@ func prepareContextBundle(dir string, m *Meta, orderText string) error {
 	bundle, err := weave.Build(root, recipe)
 	if err != nil {
 		return fmt.Errorf("context recipe %s: %w", label, err)
+	}
+	if expect != "" && bundle.Digest != expect {
+		return fmt.Errorf("context drift: the rebuilt bundle %s does not match the replayed context %s; replay with --allow-drift to run on the drifted context", shortHex(bundle.Digest), shortHex(expect))
 	}
 	for i, f := range files {
 		if f.Form != FormNarrowed {

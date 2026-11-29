@@ -125,6 +125,9 @@ type Result struct {
 	// InstructionWarnings reports replaced instruction files the attempt
 	// changed or left in an unexpected state; each was restored.
 	InstructionWarnings []string `json:"instruction_warnings,omitempty"`
+	// ContextArchiveError says why the attempt's verified context was not
+	// archived by digest (see context_archive.go); the launch went ahead.
+	ContextArchiveError string `json:"context_archive_error,omitempty"`
 	// TraceID and SpanID copy the attempt's trace context, so an archived
 	// result still joins its worker session to the right attempt span.
 	TraceID string `json:"trace_id,omitempty"`
@@ -798,6 +801,17 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 	// The assembled context reaches the harness on standard input; a recipe
 	// without its verified bundle fails here instead of launching without it.
 	input, startErr := contextInput(dir, m)
+	if startErr == nil && input != nil {
+		// Verified: archive it by digest so it outlives this run record. A
+		// refused or failed archive never stops the launch; result.json
+		// and the log say why.
+		if _, err := archiveAttemptContext(dir, m); err != nil {
+			r.ContextArchiveError = err.Error()
+			_ = json.NewEncoder(log).Encode(map[string]any{"type": "dispatch.context_archive", "digest": m.ContextDigest, "error": err.Error()})
+		}
+		// The mirror upload is bounded by MirrorTimeout; let it finish.
+		defer mirrorWG.Wait()
+	}
 	if startErr == nil && harnessErr != nil {
 		r.Error = harnessErr.Error()
 		_ = WriteJSON(resultPath, r)
