@@ -272,6 +272,44 @@ func applyInstructions(dir string, m Meta) (func() []string, error) {
 	return func() []string { return append(leftover, restoreInstructions(dir)...) }, nil
 }
 
+// onlyAppliedInstructions recognizes unchanged overlays left by a supervisor.
+// Skip-worktree or assume-unchanged flags without matching evidence may hide
+// worker edits and must keep the checkout.
+func onlyAppliedInstructions(dir, wt string, hidden []string) bool {
+	var state appliedState
+	if readJSON(filepath.Join(dir, instructionsState), &state) != nil {
+		return false
+	}
+	root, err := os.OpenRoot(wt)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	applied := make(map[string]appliedFile, len(state.Files))
+	for _, file := range state.Files {
+		applied[file.Path] = file
+	}
+	for _, entry := range hidden {
+		path, ok := strings.CutPrefix(entry, "S ")
+		file, known := applied[path]
+		if !ok || !known || weave.CheckPath(path) != nil {
+			return false
+		}
+		info, err := root.Lstat(path)
+		if file.Form == FormExcluded && os.IsNotExist(err) {
+			continue
+		}
+		if file.Form != FormNarrowed || err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return false
+		}
+		data, err := root.ReadFile(path)
+		if err != nil || weave.Hash(data) != file.SHA256 {
+			return false
+		}
+	}
+	return true
+}
+
 // restoreInstructions undoes applyInstructions: it clears skip-worktree and
 // checks each replaced file out from the index. A worker's change to a
 // replaced file is saved in the run record, reported, and never committed; a

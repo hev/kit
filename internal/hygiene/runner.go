@@ -45,6 +45,7 @@ type Report struct {
 	KeptRuns        []dispatch.CompactAction `json:"kept_runs,omitempty"`
 	PrunedTmpDirs   []string                 `json:"pruned_tmp_dirs"`
 	KeptTmpDirs     []TmpAction              `json:"kept_tmp_dirs,omitempty"`
+	PrunedCaches    []dispatch.PrunedCache   `json:"pruned_caches"`
 	EvictedSlots    int                      `json:"evicted_slots"`
 	APFS            APFSResult               `json:"apfs"`
 	Errors          []string                 `json:"errors,omitempty"`
@@ -147,6 +148,7 @@ func (r Runner) Run(ctx context.Context, cfg Config, dryRun bool) (Report, error
 		Timestamp:     start,
 		CompactedRuns: []string{},
 		PrunedTmpDirs: []string{},
+		PrunedCaches:  []dispatch.PrunedCache{},
 	}
 
 	freeBefore, diskErr := r.diskFree(dispatchDir)
@@ -160,17 +162,27 @@ func (r Runner) Run(ctx context.Context, cfg Config, dryRun bool) (Report, error
 	underPressure := diskErr == nil && minBytes > 0 && freeBefore < minBytes
 	rep.UnderPressure = underPressure
 
+	cleanupCtx, cancelCleanup := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancelCleanup()
 	compactRep, compactErr := r.compactRuns(dispatch.CompactOptions{
-		OlderThan: cfg.CompactAfterDuration(),
-		Now:       start,
-		DryRun:    dryRun,
+		OlderThan:     cfg.CompactAfterDuration(),
+		CacheContext:  cleanupCtx,
+		CacheHome:     home,
+		UnderPressure: underPressure,
+		Now:           start,
+		DryRun:        dryRun,
 	})
 	if compactErr != nil {
 		rep.Errors = append(rep.Errors, sanitizeError(compactErr, home))
-	} else {
+	}
+	if compactRep.Compacted != nil {
 		rep.CompactedRuns = compactRep.Compacted
-		rep.KeptRuns = compactRep.Kept
-		rep.BytesFreed += compactRep.BytesFreed
+	}
+	rep.KeptRuns = compactRep.Kept
+	rep.BytesFreed += compactRep.BytesFreed
+	rep.PrunedCaches = append(rep.PrunedCaches, compactRep.PrunedCaches...)
+	if compactRep.CacheError != nil {
+		rep.Errors = append(rep.Errors, compactRep.CacheError.Error())
 	}
 
 	tmpRep, tmpErr := PruneTmpDirs(r.resolvedTempDir(), cfg.PruneTmpAfterDuration(), start, dryRun, r.TmpOwned)
@@ -188,28 +200,42 @@ func (r Runner) Run(ctx context.Context, cfg Config, dryRun bool) (Report, error
 	}
 
 	// Workspace slots can live on a different filesystem from dispatch runs.
+	slotRoot := filepath.Join(home, ".hev", "workspace-slots")
+	var slotFreeBefore uint64
+	var slotDiskMeasured bool
+	var recheck func() (bool, error)
 	if minBytes > 0 {
-		slotRoot := filepath.Join(home, ".hev", "workspace-slots")
-		slotFreeBefore, err := r.diskFree(slotRoot)
-		if err != nil {
-			rep.Errors = append(rep.Errors, "could not measure workspace slot disk space")
-		} else if slotFreeBefore < minBytes {
-			rep.UnderPressure = true
-			slotCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-			rep.EvictedSlots, err = dispatch.EvictWorkspaceSlots(slotCtx, slotRoot, dryRun, func() (bool, error) {
-				free, err := r.diskFree(slotRoot)
-				return free < minBytes, err
-			})
-			cancel()
-			if err != nil {
-				rep.Errors = append(rep.Errors, sanitizeError(err, home))
-			}
-			if !dryRun && rep.EvictedSlots > 0 {
-				if free, err := r.diskFree(slotRoot); err == nil && free > slotFreeBefore {
-					rep.BytesFreed += int64(free - slotFreeBefore)
+		if free, err := r.diskFree(slotRoot); err == nil {
+			slotFreeBefore = free
+			slotDiskMeasured = true
+			rep.UnderPressure = rep.UnderPressure || free < minBytes
+			if free < minBytes {
+				recheck = func() (bool, error) {
+					free, err := r.diskFree(slotRoot)
+					return free < minBytes, err
 				}
 			}
+		} else if _, statErr := os.Lstat(slotRoot); !os.IsNotExist(statErr) {
+			rep.Errors = append(rep.Errors, "could not measure workspace slot disk space")
 		}
+	}
+	evicted, caches, err := dispatch.CleanWorkspaceSlots(cleanupCtx, home, dispatch.WorkspaceSlotOptions{
+		Now: start, CacheOlderThan: cfg.CompactAfterDuration(), DryRun: dryRun, UnderPressure: recheck,
+	})
+	rep.EvictedSlots = evicted
+	rep.PrunedCaches = append(rep.PrunedCaches, caches...)
+	var slotBytes int64
+	for _, cache := range caches {
+		slotBytes += cache.BytesFreed
+	}
+	if !dryRun && evicted > 0 && slotDiskMeasured {
+		if free, err := r.diskFree(slotRoot); err == nil && free > slotFreeBefore {
+			slotBytes = max(slotBytes, int64(free-slotFreeBefore))
+		}
+	}
+	rep.BytesFreed += slotBytes
+	if err != nil {
+		rep.Errors = append(rep.Errors, sanitizeError(err, home))
 	}
 
 	if dryRun {

@@ -3,12 +3,15 @@
 package dispatch
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/hev/kit/internal/weave"
 )
 
 // TestCompactEndedRunsSafetyBothSides verifies Rule 1 for dispatch compaction:
@@ -58,6 +61,9 @@ func TestCompactEndedRunsSafetyBothSides(t *testing.T) {
 	git(home, "init", "--bare", origin)
 	git(repo, "remote", "add", "origin", origin)
 	write(filepath.Join(repo, "README.md"), "hello\n", 0o600)
+	write(filepath.Join(repo, "AGENTS.md"), "full instructions\n", 0o600)
+	write(filepath.Join(repo, "Cargo.toml"), "[workspace]\n", 0o600)
+	write(filepath.Join(repo, ".gitignore"), "/target/\n__pycache__/\n", 0o600)
 	git(repo, "add", ".")
 	git(repo, "commit", "-m", "initial")
 	git(repo, "push", "origin", "main")
@@ -109,6 +115,24 @@ func TestCompactEndedRunsSafetyBothSides(t *testing.T) {
 	oldFailedDir, oldFailedWT := createRun("old-failed", &Result{ExitCode: 1, Start: oldEnd.Add(-time.Hour), End: oldEnd}, true, true)
 	oldClosedDir, oldClosedWT := createRun("old-closed", &Result{ExitCode: 0, Start: oldEnd.Add(-time.Hour), End: oldEnd, ClosedAt: oldEnd, ClosedBy: "hev"}, true, true)
 
+	write(filepath.Join(oldDoneWT, "target", "artifact"), "build", 0o600)
+	write(filepath.Join(oldFailedWT, "tools", "__pycache__", "cache.pyc"), "bytecode", 0o600)
+	write(filepath.Join(repo, ".git", "info", "exclude"), "/.kit-context\n", 0o600)
+	write(filepath.Join(oldClosedWT, ".kit-context"), "generated context", 0o600)
+	overlay := func(dir, wt, contents string) {
+		t.Helper()
+		if err := WriteJSON(filepath.Join(dir, instructionsState), appliedState{Files: []appliedFile{{
+			Path: "AGENTS.md", Form: FormNarrowed, SHA256: weave.Hash([]byte("narrowed instructions\n")),
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		git(wt, "update-index", "--skip-worktree", "--", "AGENTS.md")
+		write(filepath.Join(wt, "AGENTS.md"), contents, 0o600)
+	}
+	overlay(oldClosedDir, oldClosedWT, "narrowed instructions\n")
+	editedOverlayDir, editedOverlayWT := createRun("edited-overlay", &Result{Outcome: "done", End: oldEnd}, true, false)
+	overlay(editedOverlayDir, editedOverlayWT, "worker edits\n")
+
 	// 2. Protected runs that MUST be kept:
 	// 2a. Recent done (< compact_after)
 	_, recentWT := createRun("recent-done", &Result{ExitCode: 0, Outcome: "done", Start: recentEnd.Add(-time.Hour), End: recentEnd}, true, true)
@@ -119,7 +143,8 @@ func TestCompactEndedRunsSafetyBothSides(t *testing.T) {
 
 	// 2c. Untracked source file
 	_, untrackedWT := createRun("old-untracked", &Result{ExitCode: 0, Outcome: "done", Start: oldEnd.Add(-time.Hour), End: oldEnd}, true, true)
-	write(filepath.Join(untrackedWT, "scratch.go"), "package main\n", 0o600)
+	write(filepath.Join(untrackedWT, "tools", "scratch.go"), "package main\n", 0o600)
+	write(filepath.Join(untrackedWT, "tools", "__pycache__", "cache.pyc"), "bytecode", 0o600)
 
 	// 2d. Unpushed commit
 	_, unpushedWT := createRun("old-unpushed", &Result{ExitCode: 0, Outcome: "done", Start: oldEnd.Add(-time.Hour), End: oldEnd}, false, true)
@@ -180,11 +205,49 @@ func TestCompactEndedRunsSafetyBothSides(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Only aged, ended, non-active checkouts may lose a regenerable cache.
+	for _, wt := range []string{dirtyWT, unpushedWT, recentWT, blockedWT, activeWT, queuedWT, extWT} {
+		write(filepath.Join(wt, "target", "artifact"), "build", 0o600)
+	}
+	outsideCache := t.TempDir()
+	write(filepath.Join(outsideCache, "artifact"), "keep", 0o600)
+	if err := os.Symlink(outsideCache, filepath.Join(untrackedWT, "target")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideCache, filepath.Join(unpushedWT, "target", "external")); err != nil {
+		t.Fatal(err)
+	}
+	// A tracked target file is protected even when the directory is ignored.
+	git(dirtyWT, "add", "-f", "target/artifact")
+
+	unconfirmedDir, _ := createRun("old-unconfirmed", &Result{LaunchUnconfirmed: true, Start: oldEnd}, false, false)
+	resultPath := filepath.Join(unconfirmedDir, "result.json")
+	before, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	assertCaches := func(rep CompactReport, checkouts ...string) {
+		t.Helper()
+		if rep.CacheError != nil || len(rep.PrunedCaches) != len(checkouts) {
+			t.Fatalf("unexpected cache results: %+v, %v", rep.PrunedCaches, rep.CacheError)
+		}
+		for i, wt := range checkouts {
+			path, _ := filepath.Rel(home, filepath.Join(wt, "target"))
+			if got := rep.PrunedCaches[i]; got.Path != filepath.ToSlash(path) || got.BytesFreed != 5 {
+				t.Fatalf("cache result = %+v, want path %s and 5 bytes", got, path)
+			}
+		}
+	}
+
 	// --- Step 1: Dry-run must identify exactly the 3 eligible runs and mutate ZERO files ---
 	dryRep, err := CompactEndedRuns(CompactOptions{
-		OlderThan: 24 * time.Hour,
-		Now:       now,
-		DryRun:    true,
+		OlderThan:    24 * time.Hour,
+		Now:          now,
+		CacheContext: ctx,
+		CacheHome:    home,
+		DryRun:       true,
 	})
 	if err != nil {
 		t.Fatalf("dry-run CompactEndedRuns: %v", err)
@@ -194,11 +257,18 @@ func TestCompactEndedRunsSafetyBothSides(t *testing.T) {
 	if !slices.Equal(dryRep.Compacted, wantCompacted) {
 		t.Fatalf("dry-run compacted = %v, want %v (kept=%+v)", dryRep.Compacted, wantCompacted, dryRep.Kept)
 	}
+	assertCaches(dryRep, unpushedWT)
+	if _, err := os.Stat(filepath.Join(unpushedWT, "target", "artifact")); err != nil {
+		t.Fatalf("dry-run changed a cache: %v", err)
+	}
+	if after, err := os.ReadFile(resultPath); err != nil || string(after) != string(before) {
+		t.Fatalf("dry-run reconciled an unconfirmed launch: %q, %v", after, err)
+	}
 	if dryRep.BytesFreed <= 0 {
 		t.Fatalf("expected positive estimated bytes freed in dry-run, got %d", dryRep.BytesFreed)
 	}
 	// Verify zero files mutated during dry-run.
-	for _, wt := range []string{oldDoneWT, oldFailedWT, oldClosedWT, recentWT, dirtyWT, untrackedWT, unpushedWT, blockedWT, activeWT, queuedWT, extWT} {
+	for _, wt := range []string{oldDoneWT, oldFailedWT, oldClosedWT, recentWT, dirtyWT, untrackedWT, unpushedWT, blockedWT, activeWT, queuedWT, extWT, editedOverlayWT} {
 		if _, err := os.Stat(wt); err != nil {
 			t.Fatalf("dry-run removed worktree %s: %v", wt, err)
 		}
@@ -210,12 +280,23 @@ func TestCompactEndedRunsSafetyBothSides(t *testing.T) {
 
 	// --- Step 2: Real run compacts the 3 eligible runs and keeps all 8 protected runs ---
 	realRep, err := CompactEndedRuns(CompactOptions{
-		OlderThan: 24 * time.Hour,
-		Now:       now,
-		DryRun:    false,
+		OlderThan:    24 * time.Hour,
+		Now:          now,
+		CacheContext: ctx,
+		CacheHome:    home,
+		DryRun:       false,
 	})
 	if err != nil {
 		t.Fatalf("real CompactEndedRuns: %v", err)
+	}
+	assertCaches(realRep, unpushedWT)
+	if _, err := os.Lstat(filepath.Join(unpushedWT, "target")); !os.IsNotExist(err) {
+		t.Fatalf("ended unpushed cache was retained: %v", err)
+	}
+	for _, wt := range []string{dirtyWT, recentWT, blockedWT, activeWT, queuedWT, extWT, untrackedWT} {
+		if _, err := os.Stat(filepath.Join(wt, "target", "artifact")); err != nil {
+			t.Fatalf("protected cache changed in %s: %v", wt, err)
+		}
 	}
 	slices.Sort(realRep.Compacted)
 	if !slices.Equal(realRep.Compacted, wantCompacted) {
@@ -244,9 +325,20 @@ func TestCompactEndedRunsSafetyBothSides(t *testing.T) {
 	}
 
 	// All protected worktrees MUST still exist untouched.
-	for _, wt := range []string{recentWT, dirtyWT, untrackedWT, unpushedWT, blockedWT, activeWT, queuedWT, extWT} {
+	for _, wt := range []string{recentWT, dirtyWT, untrackedWT, unpushedWT, blockedWT, activeWT, queuedWT, extWT, editedOverlayWT} {
 		if _, err := os.Stat(wt); err != nil {
 			t.Fatalf("protected worktree %s was unexpectedly removed: %v", wt, err)
 		}
 	}
+	pressureRep, err := CompactEndedRuns(CompactOptions{
+		OlderThan: 24 * time.Hour, Now: now, CacheContext: ctx, CacheHome: home, UnderPressure: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCaches(pressureRep, recentWT)
+	if _, err := os.Lstat(filepath.Join(recentWT, "target")); !os.IsNotExist(err) {
+		t.Fatalf("pressure did not remove recent ended cache: %v", err)
+	}
+
 }
