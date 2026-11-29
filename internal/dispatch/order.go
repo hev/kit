@@ -38,6 +38,10 @@ type Order struct {
 	// standard base64 of its JSON (hev dispatch --context-file writes it).
 	// order.md carries it; meta.json records its hash instead.
 	ContextRecipe string `json:"-"`
+	// ExpectContext is the bundle digest the first attempt's context must
+	// rebuild to (hev dispatch replay writes it). A launch whose bundle has
+	// another digest is refused instead of running on drifted context.
+	ExpectContext string `json:"-"`
 	Timeout       int    `json:"timeout"`
 	// Skills enables shelf skills for this run, as pack/skill (RFC 0018):
 	// dispatch links exactly these into the worker's harness skill roots
@@ -138,7 +142,7 @@ func Parse(text string) (Order, error) {
 		}
 		v = strings.TrimSpace(v)
 		switch k {
-		case "name", "host", "repo", "base", "harness", "model", "effort", "validation", "reply", "issue", "linear", "timeout", "preview", "every", "until", "max_lifetime", "class", "context", "context_recipe", "trace", "supersedes", "skills", "fallbacks":
+		case "name", "host", "repo", "base", "harness", "model", "effort", "validation", "reply", "issue", "linear", "timeout", "preview", "every", "until", "max_lifetime", "class", "context", "context_recipe", "expect_context", "trace", "supersedes", "skills", "fallbacks":
 		default:
 			return o, fmt.Errorf("unknown key: %s", k)
 		}
@@ -257,6 +261,8 @@ func Parse(text string) (Order, error) {
 			o.Context = v
 		case "context_recipe":
 			o.ContextRecipe = v
+		case "expect_context":
+			o.ExpectContext = v
 		case "skills":
 			// Parsed above.
 		case "trace":
@@ -311,6 +317,14 @@ func Parse(text string) (Order, error) {
 		}
 		if _, err := decodeContextRecipe(o.ContextRecipe); err != nil {
 			return o, err
+		}
+	}
+	if o.ExpectContext != "" {
+		if o.Context == "" && o.ContextRecipe == "" {
+			return o, fmt.Errorf("expect_context requires a context recipe")
+		}
+		if !ValidContextDigest(o.ExpectContext) {
+			return o, fmt.Errorf("invalid expect_context: want a 64-hex bundle digest")
 		}
 	}
 	if _, ok := harness.DispatchFor(o.Harness); !ok {
