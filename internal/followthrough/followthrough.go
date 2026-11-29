@@ -65,10 +65,23 @@ func MatchesReply(rowReply, ownAddress string) bool {
 	_, session, ok := strings.Cut(ownAddress, "/")
 	return ok && session == rowReply
 }
+
+// open reports whether row is a run this session can still follow.
+func open(row dispatch.Row, reply string) bool {
+	return MatchesReply(row.Reply, reply) && !terminal(row) && row.Until != FollowUntil
+}
+
+func terminal(row dispatch.Row) bool {
+	return row.State == "merged" || row.State == "abandoned" || row.State == dispatch.StateClosed
+}
+
+// FollowUntil marks a follow-through orchestrator row in an inventory.
+const FollowUntil = "all followed runs merged or abandoned"
+
+// Collect snapshots every open run for reply. Every host in inv must have
+// answered; use CollectScoped to tolerate unrelated discovery hosts.
 func Collect(inv map[string]dispatch.Response, reply string) ([]Run, error) {
-	rows, err := dispatch.SelectInventoryEvidence(inv, func(row dispatch.Row) bool {
-		return MatchesReply(row.Reply, reply) && row.State != "merged" && row.State != "abandoned" && row.State != dispatch.StateClosed && row.Until != "all followed runs merged or abandoned"
-	})
+	rows, err := dispatch.SelectInventoryEvidence(inv, func(row dispatch.Row) bool { return open(row, reply) })
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +90,74 @@ func Collect(inv map[string]dispatch.Response, reply string) ([]Run, error) {
 		runs = append(runs, Run{r.Host, r.Row.Name, r.Row.Repo, r.Row.Model})
 	}
 	return runs, nil
+}
+
+// Scope says which inventory hosts must answer and, optionally, which runs
+// the snapshot follows. Hosts not in Required are best-effort discovery hosts.
+type Scope struct {
+	Required map[string]bool
+	Runs     []Run // explicit Host/Name targets; empty means every open run
+}
+
+// CollectScoped snapshots the open runs for reply within scope. It fails
+// closed when a required host did not answer or a named run is missing,
+// belongs to another session or is already settled. Unreachable discovery
+// hosts are dropped and returned in skipped (sorted) so the caller can warn.
+// Errors name hosts and runs only, never the transport error text, which can
+// carry addresses or local paths.
+func CollectScoped(inv map[string]dispatch.Response, reply string, scope Scope) (runs []Run, skipped []string, err error) {
+	answered := map[string]dispatch.Response{}
+	for _, host := range dispatch.SortedHosts(inv) {
+		r := inv[host]
+		if r.Error == "" {
+			answered[host] = r
+			continue
+		}
+		if scope.Required[host] {
+			return nil, nil, fmt.Errorf("cannot snapshot %s: required host is unreachable", host)
+		}
+		skipped = append(skipped, host)
+	}
+	for host := range scope.Required {
+		if _, ok := inv[host]; !ok {
+			return nil, nil, fmt.Errorf("cannot snapshot %s: required host was not queried", host)
+		}
+	}
+	if len(scope.Runs) == 0 {
+		runs, err = Collect(answered, reply)
+		return runs, skipped, err
+	}
+	seen := map[string]bool{}
+	for _, target := range scope.Runs {
+		id := target.Host + "/" + target.Name
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		r, ok := answered[target.Host]
+		if !ok {
+			return nil, nil, fmt.Errorf("cannot snapshot %s: host is not available", target.Host)
+		}
+		var row *dispatch.Row
+		for i := range r.Rows {
+			if r.Rows[i].Name == target.Name {
+				row = &r.Rows[i]
+				break
+			}
+		}
+		switch {
+		case row == nil:
+			return nil, nil, fmt.Errorf("run %s not found", id)
+		case row.Until == FollowUntil:
+			return nil, nil, fmt.Errorf("run %s is a follow-through orchestrator", id)
+		case !MatchesReply(row.Reply, reply):
+			return nil, nil, fmt.Errorf("run %s does not reply to %s", id, reply)
+		case terminal(*row):
+			return nil, nil, fmt.Errorf("run %s is already %s", id, row.State)
+		}
+		runs = append(runs, Run{target.Host, row.Name, row.Repo, row.Model})
+	}
+	return runs, skipped, nil
 }
 
 // Driver keeps policy independent of transports and makes round ordering testable.

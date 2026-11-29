@@ -251,3 +251,73 @@ func TestClosedRunIsSettled(t *testing.T) {
 		}
 	}
 }
+
+func scopedInventory() map[string]dispatch.Response {
+	row := func(name, reply, state string) dispatch.Row {
+		return dispatch.Row{Meta: dispatch.Meta{Order: dispatch.Order{Name: name, Repo: "kit", Reply: reply}}, State: state}
+	}
+	return map[string]dispatch.Response{
+		"oven": {Rows: []dispatch.Row{
+			row("task", "desk/foh", "done"),
+			row("merged-task", "desk/foh", "merged"),
+			row("other-session", "desk/else", "done"),
+			{Meta: dispatch.Meta{Order: dispatch.Order{Name: "follow-1", Reply: "desk/foh", Until: FollowUntil}}, State: "running"},
+		}},
+		"win-oven": {Error: "ssh: connect to host 100.107.229.73 port 22: Operation timed out (/home/someone/.ssh/config)"},
+	}
+}
+
+// Rule: only required hosts must answer. An unreachable discovery host is
+// skipped (and reported), an unreachable required host fails closed, and no
+// error carries the transport text, which can hold addresses or local paths.
+func TestCollectScopedRequiredHosts(t *testing.T) {
+	runs, skipped, err := CollectScoped(scopedInventory(), "desk/foh", Scope{Required: map[string]bool{"oven": true}})
+	if err != nil || len(runs) != 1 || runs[0].Host != "oven" || runs[0].Name != "task" || strings.Join(skipped, ",") != "win-oven" {
+		t.Fatalf("discovery host must be skipped: %+v %v %v", runs, skipped, err)
+	}
+	for _, required := range []map[string]bool{{"win-oven": true}, {"oven": true, "win-oven": true}} {
+		_, _, err = CollectScoped(scopedInventory(), "desk/foh", Scope{Required: required})
+		if err == nil || !strings.Contains(err.Error(), "win-oven") {
+			t.Fatalf("required unreachable host must fail closed: %v", err)
+		}
+		for _, leak := range []string{"100.107", "/home/", "ssh:"} {
+			if strings.Contains(err.Error(), leak) {
+				t.Fatalf("error leaks transport detail %q: %v", leak, err)
+			}
+		}
+	}
+	inv := scopedInventory()
+	delete(inv, "oven")
+	if _, _, err = CollectScoped(inv, "desk/foh", Scope{Required: map[string]bool{"oven": true}}); err == nil {
+		t.Fatal("a required host missing from the inventory must fail closed")
+	}
+	// The unscoped Collect keeps failing closed on any unreachable host.
+	if _, err = Collect(scopedInventory(), "desk/foh"); err == nil {
+		t.Fatal("Collect must stay fail-closed")
+	}
+}
+
+// Rule: an explicit run target is followed only if it exists on its host,
+// replies to this session, is not settled and is not an orchestrator.
+func TestCollectScopedExplicitRuns(t *testing.T) {
+	req := map[string]bool{"oven": true}
+	runs, skipped, err := CollectScoped(scopedInventory(), "desk/foh", Scope{Required: req, Runs: []Run{{Host: "oven", Name: "task"}, {Host: "oven", Name: "task"}}})
+	if err != nil || len(runs) != 1 || runs[0].Name != "task" || runs[0].Repo != "kit" || len(skipped) != 1 {
+		t.Fatalf("explicit run must be kept once: %+v %v %v", runs, skipped, err)
+	}
+	for name, want := range map[string]string{"missing": "not found", "merged-task": "already merged", "other-session": "does not reply", "follow-1": "orchestrator"} {
+		_, _, err = CollectScoped(scopedInventory(), "desk/foh", Scope{Required: req, Runs: []Run{{Host: "oven", Name: name}}})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: want %q, got %v", name, want, err)
+		}
+	}
+	_, _, err = CollectScoped(scopedInventory(), "desk/foh", Scope{Required: map[string]bool{"oven": true, "win-oven": true}, Runs: []Run{{Host: "win-oven", Name: "task"}}})
+	if err == nil || !strings.Contains(err.Error(), "win-oven") {
+		t.Fatalf("run on unreachable host must fail closed: %v", err)
+	}
+	// A target whose host was not made required still cannot be read from a failed host.
+	_, _, err = CollectScoped(scopedInventory(), "desk/foh", Scope{Required: req, Runs: []Run{{Host: "win-oven", Name: "task"}}})
+	if err == nil {
+		t.Fatal("run on skipped host must fail closed")
+	}
+}

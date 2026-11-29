@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -445,5 +446,253 @@ func TestFollowReadsV07ExpediterState(t *testing.T) {
 	}
 	if want := "show:expedite-20261117-180405,show:expedite-20261117-180405,show:expedite-20261117-180405,stop:expedite-20261117-180405"; strings.Join(actions, ",") != want {
 		t.Fatal(actions)
+	}
+}
+
+const followScopeSSHError = "ssh: exit status 255: ssh: connect to host 100.107.229.73 port 22: Operation timed out"
+
+type followScopeFixture struct {
+	t       *testing.T
+	config  string
+	offline map[string]bool
+	rows    map[string][]dispatch.Row
+	queried []string
+	started *followthrough.Plan
+	stopped []string
+}
+
+// newFollowScopeFixture configures oven (default_host) and win-oven, both
+// remote, with one open run per host for this session.
+func newFollowScopeFixture(t *testing.T, offline ...string) *followScopeFixture {
+	t.Helper()
+	oldInv, oldRPC, oldStart, oldOwn, oldNow := followInventory, followRPC, followStart, followOwnAddress, followNow
+	t.Cleanup(func() {
+		followInventory, followRPC, followStart, followOwnAddress, followNow = oldInv, oldRPC, oldStart, oldOwn, oldNow
+	})
+	t.Setenv("HOME", t.TempDir())
+	f := &followScopeFixture{t: t, offline: map[string]bool{}, rows: map[string][]dispatch.Row{}}
+	for _, h := range offline {
+		f.offline[h] = true
+	}
+	f.config = filepath.Join(t.TempDir(), "dispatch.toml")
+	if err := os.WriteFile(f.config, []byte("default_host = 'oven'\n[hosts.oven]\nssh = 'oven'\n[hosts.win-oven]\nssh = 'win-oven'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	open := func(name string) dispatch.Row {
+		return dispatch.Row{Meta: dispatch.Meta{Order: dispatch.Order{Name: name, Repo: "kit", Reply: "desk/foh"}}, State: "done"}
+	}
+	f.rows["oven"] = []dispatch.Row{open("task")}
+	f.rows["win-oven"] = []dispatch.Row{open("task")}
+	followOwnAddress = func(context.Context) (string, error) { return "desk/foh", nil }
+	clock := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	followNow = func() time.Time { return clock }
+	followInventory = func(cfg dispatch.Config, host string) map[string]dispatch.Response {
+		out := map[string]dispatch.Response{}
+		for hn := range cfg.Hosts {
+			if host != "" && host != hn {
+				continue
+			}
+			f.queried = append(f.queried, hn)
+			if f.offline[hn] {
+				out[hn] = dispatch.Response{Error: followScopeSSHError}
+				continue
+			}
+			out[hn] = dispatch.Response{Rows: append([]dispatch.Row{}, f.rows[hn]...), Reachable: true}
+		}
+		return out
+	}
+	followStart = func(_ *cobra.Command, _ dispatch.Config, _ dispatch.Host, o dispatch.Order, text, _ string) error {
+		p, err := followPlan(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.started = &p
+		return nil
+	}
+	followRPC = func(_ context.Context, h dispatch.Host, q dispatch.Request) (dispatch.Response, error) {
+		switch q.Action {
+		case "show":
+			p := followthrough.Plan{Name: q.Name, Reply: "desk/foh", Authority: "review", Runs: []followthrough.Run{{Host: h.SSH, Name: "task", Repo: "kit"}}}
+			_, text, err := followOrder(dispatch.Order{Name: q.Name, Host: h.SSH, Repo: "kit", Reply: "desk/foh", Every: "10m", MaxLifetime: "24h"}, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return dispatch.Response{Files: map[string]string{"order.md": text}}, nil
+		case "stop":
+			f.stopped = append(f.stopped, h.SSH+"/"+q.Name)
+		}
+		return dispatch.Response{}, nil
+	}
+	return f
+}
+
+// addOrchestrator puts a running follow-through orchestrator on host.
+func (f *followScopeFixture) addOrchestrator(host, name string) {
+	f.rows[host] = append(f.rows[host], dispatch.Row{Meta: dispatch.Meta{Order: dispatch.Order{Name: name, Reply: "desk/foh", Until: followthrough.FollowUntil}}, State: "running"})
+}
+
+func (f *followScopeFixture) run(args ...string) (stdout, stderr string, err error) {
+	f.t.Helper()
+	f.queried, f.started = nil, nil
+	c := newOrchestrateCommand()
+	var out, errb bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&errb)
+	c.SetArgs(append(append([]string{"follow"}, args...), "--config", f.config))
+	err = c.Execute()
+	return out.String(), errb.String(), err
+}
+
+func (f *followScopeFixture) queriedHosts() string {
+	q := append([]string{}, f.queried...)
+	sort.Strings(q)
+	return strings.Join(q, ",")
+}
+
+func (f *followScopeFixture) followed() string {
+	if f.started == nil {
+		return ""
+	}
+	var ids []string
+	for _, r := range f.started.Runs {
+		ids = append(ids, r.Host+"/"+r.Name)
+	}
+	return strings.Join(ids, ",")
+}
+
+func noLeak(t *testing.T, s string) {
+	t.Helper()
+	for _, leak := range []string{"100.107", "Operation timed out", "ssh:", os.Getenv("HOME")} {
+		if strings.Contains(s, leak) {
+			t.Fatalf("output leaks %q: %s", leak, s)
+		}
+	}
+}
+
+// Rule: --host HOST queries only HOST. An unrelated offline host never
+// blocks the launch; HOST itself offline fails closed.
+func TestFollowHostScopesInventory(t *testing.T) {
+	f := newFollowScopeFixture(t, "win-oven")
+	_, stderr, err := f.run("--host", "oven", "--authority", "merge-on-green")
+	if err != nil || f.queriedHosts() != "oven" || f.followed() != "oven/task" || f.started.Authority != "merge-on-green" {
+		t.Fatalf("--host oven must succeed on oven alone: err=%v queried=%s followed=%s", err, f.queriedHosts(), f.followed())
+	}
+	if strings.Contains(stderr, "win-oven") {
+		t.Fatalf("an unqueried host must not be mentioned: %s", stderr)
+	}
+
+	f = newFollowScopeFixture(t, "oven")
+	_, _, err = f.run("--host", "oven")
+	if err == nil || !strings.Contains(err.Error(), "oven") || f.started != nil {
+		t.Fatalf("--host oven with oven offline must fail closed: %v", err)
+	}
+	noLeak(t, err.Error())
+
+	// The duplicate-orchestrator check still covers the selected host.
+	f = newFollowScopeFixture(t, "win-oven")
+	f.addOrchestrator("oven", "follow-old")
+	if _, _, err = f.run("--host", "oven"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("duplicate orchestrator on the selected host must be refused: %v", err)
+	}
+}
+
+// Rule: --run [HOST/]NAME follows exactly the named runs and requires only
+// their hosts and the orchestrator host.
+func TestFollowRunTargets(t *testing.T) {
+	f := newFollowScopeFixture(t, "win-oven")
+	if _, _, err := f.run("--host", "oven", "--run", "oven/task"); err != nil || f.queriedHosts() != "oven" || f.followed() != "oven/task" {
+		t.Fatalf("--run oven/task must query only oven: err=%v queried=%s", err, f.queriedHosts())
+	}
+	// Unqualified names default to the selected (default) host.
+	if _, _, err := f.run("--run", "task"); err != nil || f.queriedHosts() != "oven" || f.followed() != "oven/task" {
+		t.Fatalf("--run task must default to default_host: err=%v queried=%s", err, f.queriedHosts())
+	}
+
+	_, _, err := f.run("--host", "oven", "--run", "win-oven/task")
+	if err == nil || !strings.Contains(err.Error(), "win-oven") || f.started != nil || f.queriedHosts() != "oven,win-oven" {
+		t.Fatalf("--run on an offline host must fail closed: %v queried=%s", err, f.queriedHosts())
+	}
+	noLeak(t, err.Error())
+
+	for ref, want := range map[string]string{"oven/missing": "not found", "nowhere/task": "not configured", "oven/": "[HOST/]NAME"} {
+		if _, _, err = f.run("--run", ref); err == nil || !strings.Contains(err.Error(), want) || f.started != nil {
+			t.Fatalf("--run %s: want %q, got %v", ref, want, err)
+		}
+	}
+	f.rows["oven"][0].State = "merged"
+	if _, _, err = f.run("--run", "oven/task"); err == nil || !strings.Contains(err.Error(), "already merged") {
+		t.Fatalf("a settled run must be refused: %v", err)
+	}
+
+	// Cross-host targets with both hosts reachable are kept, in order.
+	f = newFollowScopeFixture(t)
+	if _, _, err = f.run("--run", "win-oven/task", "--run", "oven/task"); err != nil || f.followed() != "win-oven/task,oven/task" || f.queriedHosts() != "oven,win-oven" {
+		t.Fatalf("cross-host targets: err=%v followed=%s queried=%s", err, f.followed(), f.queriedHosts())
+	}
+}
+
+// Rule: broad discovery asks every host but requires only the orchestrator
+// host. An unrelated offline host is a warning; default_host offline fails.
+func TestFollowDiscoverySkipsUnrelatedHosts(t *testing.T) {
+	f := newFollowScopeFixture(t, "win-oven")
+	_, stderr, err := f.run()
+	if err != nil || f.followed() != "oven/task" || f.queriedHosts() != "oven,win-oven" {
+		t.Fatalf("discovery must continue past win-oven: err=%v followed=%s", err, f.followed())
+	}
+	if !strings.Contains(stderr, "warning: skipping unreachable host win-oven") {
+		t.Fatalf("missing warning: %q", stderr)
+	}
+	noLeak(t, stderr)
+
+	f = newFollowScopeFixture(t)
+	if _, stderr, err = f.run(); err != nil || f.followed() != "oven/task,win-oven/task" || stderr != "" {
+		t.Fatalf("reachable discovery follows every host: err=%v followed=%s stderr=%q", err, f.followed(), stderr)
+	}
+
+	f = newFollowScopeFixture(t, "oven")
+	_, _, err = f.run()
+	if err == nil || !strings.Contains(err.Error(), "oven") || f.started != nil {
+		t.Fatalf("default_host offline must fail closed: %v", err)
+	}
+	noLeak(t, err.Error())
+
+	// No reachable open runs fails even though the offline host was skipped.
+	f = newFollowScopeFixture(t, "win-oven")
+	f.rows["oven"] = nil
+	if _, _, err = f.run(); err == nil || !strings.Contains(err.Error(), "no open runs") {
+		t.Fatalf("no reachable runs must fail: %v", err)
+	}
+}
+
+// Rule: status and stop without --host warn on unreachable hosts and still
+// act on reachable ones; --host naming an offline host fails closed, as does
+// discovery where every host failed.
+func TestFollowStatusStopSkipUnreachableHosts(t *testing.T) {
+	for _, action := range []string{"status", "stop"} {
+		f := newFollowScopeFixture(t, "win-oven")
+		f.addOrchestrator("oven", "follow-1")
+		stdout, stderr, err := f.run(action)
+		if err != nil || !strings.Contains(stdout, "oven/follow-1 running") || !strings.Contains(stderr, "warning: skipping unreachable host win-oven") {
+			t.Fatalf("%s: err=%v stdout=%q stderr=%q", action, err, stdout, stderr)
+		}
+		noLeak(t, stderr)
+		if action == "stop" && strings.Join(f.stopped, ",") != "oven/follow-1" {
+			t.Fatalf("stop must reach the reachable orchestrator: %v", f.stopped)
+		}
+
+		_, _, err = f.run(action, "--host", "win-oven")
+		if err == nil || !strings.Contains(err.Error(), "win-oven") {
+			t.Fatalf("%s --host win-oven offline must fail closed: %v", action, err)
+		}
+		noLeak(t, err.Error())
+
+		if _, _, err = f.run(action, "--host", "oven"); err != nil {
+			t.Fatalf("%s --host oven: %v", action, err)
+		}
+
+		f = newFollowScopeFixture(t, "oven", "win-oven")
+		if _, _, err = f.run(action); err == nil || !strings.Contains(err.Error(), "every host was unreachable") {
+			t.Fatalf("%s with every host offline must fail: %v", action, err)
+		}
 	}
 }
