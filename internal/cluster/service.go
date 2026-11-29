@@ -193,6 +193,17 @@ func (s *Service) SetActivity(a Activity) error {
 	return n.SetActivity(a)
 }
 
+// SetOwners publishes this node's owner summary once the cluster runs.
+func (s *Service) SetOwners(o OwnerSummary) error {
+	s.mu.Lock()
+	n := s.node
+	s.mu.Unlock()
+	if n == nil {
+		return errors.New("cluster not running")
+	}
+	return n.SetOwners(o)
+}
+
 func (s *Service) Members() []Member {
 	s.mu.Lock()
 	defer s.mu.Unlock()

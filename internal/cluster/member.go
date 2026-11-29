@@ -49,6 +49,16 @@ type Member struct {
 	Since   string    `json:"since"`
 	// Self marks the member this hevd is.
 	Self bool `json:"self,omitempty"`
+	// Owners is the member's open runs and live orchestrators per owner
+	// (HOST/SESSION), largest first. It is absent when the member has not
+	// sent a summary (an older build, or not yet), and [] when nothing is
+	// open there. OwnersStale is set whenever Owners is: true once OwnersAt
+	// is older than ActivityStale. OwnersTruncated means the member had more
+	// than MaxOwners owners and sent the largest.
+	Owners          []OwnerCount `json:"owners,omitzero"`
+	OwnersAt        time.Time    `json:"owners_at,omitzero"`
+	OwnersStale     *bool        `json:"owners_stale,omitempty"`
+	OwnersTruncated bool         `json:"owners_truncated,omitempty"`
 }
 
 // membershipTransport keeps lifecycle calls separate from replicated facts
@@ -66,6 +76,7 @@ type Node struct {
 	bound       string
 	memberCount atomic.Int32
 	*Counters
+	owners   *ownerTable
 	mu       sync.Mutex
 	metaMu   sync.RWMutex
 	life     sync.Mutex
@@ -159,7 +170,7 @@ func start(cfg Config, key []byte, facts Facts, logger *slog.Logger, tune func(*
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	n := &Node{Counters: newCounters(cfg.Name, len(cfg.Seeds) == 0), facts: b, members: map[string]Member{}, departures: map[string]time.Time{}, logger: logger, cfg: cfg, stop: make(chan struct{}), done: make(chan struct{}), retry: time.Second}
+	n := &Node{Counters: newCounters(cfg.Name, len(cfg.Seeds) == 0), facts: b, members: map[string]Member{}, departures: map[string]time.Time{}, owners: newOwnerTable(cfg.Name), logger: logger, cfg: cfg, stop: make(chan struct{}), done: make(chan struct{}), retry: time.Second}
 	n.queue = &memberlist.TransmitLimitedQueue{NumNodes: func() int { return max(1, int(n.memberCount.Load())) }, RetransmitMult: 4}
 	n.changed = func(b []byte) {
 		if len(b) <= maxWire {
@@ -218,6 +229,8 @@ type stateEnvelope struct {
 	Version    int                  `json:"version"`
 	Facts      json.RawMessage      `json:"facts"`
 	Departures map[string]time.Time `json:"departures"`
+	// Owners is absent from builds that predate owner summaries.
+	Owners []ownerWire `json:"owners,omitempty"`
 }
 
 func (n *Node) acceptDeparture(d departure) {
@@ -240,6 +253,12 @@ func (n *Node) acceptDeparture(d departure) {
 	n.mu.Unlock()
 }
 func (n *Node) NotifyMsg(b []byte) {
+	if w, ok := decodeOwnerMessage(b); ok {
+		if w != nil {
+			_ = n.owners.accept(*w, false)
+		}
+		return
+	}
 	if len(b) < 512 {
 		var d departure
 		if json.Unmarshal(b, &d) == nil && d.Leaving != "" {
@@ -260,6 +279,12 @@ func (n *Node) LocalState(join bool) []byte {
 	}
 	n.mu.Unlock()
 	b, _ := json.Marshal(st)
+	// Owner summaries ride in whatever room is left under the receiver's
+	// limit, so an older build never rejects the counters beside them.
+	if ws := n.owners.wire(maxWire + 16384 - len(b) - 16); len(ws) > 0 {
+		st.Owners = ws
+		b, _ = json.Marshal(st)
+	}
 	return b
 }
 func (n *Node) MergeRemoteState(b []byte, join bool) {
@@ -270,6 +295,9 @@ func (n *Node) MergeRemoteState(b []byte, join bool) {
 	if json.Unmarshal(b, &st) != nil || st.Version != 1 || len(st.Departures) > 64 {
 		return
 	}
+	// Owner summaries are advisory and checked one by one; they merge even
+	// when the counter facts beside them are rejected.
+	n.owners.mergeList(st.Owners)
 	if n.merge(st.Facts) != nil {
 		return
 	}
@@ -357,6 +385,7 @@ func (n *Node) Members() []Member {
 			a.Stale = now.Sub(a.At) > ActivityStale
 			v.Activity = &a
 		}
+		n.withOwners(&v, now)
 		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

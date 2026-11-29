@@ -39,6 +39,7 @@ func newClusterCommand() *cobra.Command {
 			var sshOnly bool
 			c.Flags().BoolVar(&sshOnly, "ssh", false, "List SSH dispatch access even when encrypted membership is configured")
 			c.Short = "List cluster members or SSH dispatch access"
+			c.Long = "List cluster members or SSH dispatch access.\n\n" + clusterOwnersHelp
 			c.RunE = func(cmd *cobra.Command, args []string) error {
 				if sshOnly {
 					return listSSH(cmd, args)
@@ -55,6 +56,11 @@ func newClusterCommand() *cobra.Command {
 		}
 	}
 
+	owners := &cobra.Command{Use: "owners", Short: "Total open runs and orchestrators per owner across members", Long: "Total each owner's open runs and live orchestrators across cluster members, from local hevd only (no SSH).\n\n" + clusterOwnersHelp, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		return runClusterCommand(cmd, "owners", "")
+	}}
+	owners.Flags().Bool("json", false, "Print JSON")
+	root.AddCommand(owners)
 	status := &cobra.Command{Use: "status", Short: "Show encrypted hevd membership and usage status", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return runClusterCommand(cmd, "status", "")
 	}}
@@ -89,14 +95,34 @@ func runClusterCommand(cmd *cobra.Command, action, address string) error {
 	return queryCluster(cmd, action, address)
 }
 
+// clusterOwnersHelp documents the owner fields hev/shell reads.
+const clusterOwnersHelp = `Each member in --json carries what reports to whom on it:
+
+  "owners": [{"owner": "macbook/foh-kit-15", "runs": 2, "orchestrators": 1}],
+  "owners_at": "2026-11-29T15:20:00Z",
+  "owners_stale": false
+
+owner is the HOST/SESSION a reply resolves to (a bare session is on the
+machine that sent the order); runs counts open runs executing on that member
+(running, halting, queued, blocked, needs-review) and orchestrators its live
+orchestrators. Work with no reply is left out. owners is absent when the
+member has sent no summary (an older build) and [] when nothing is open.
+Members refresh every 20s; owners_stale is true past 2m, and the counts are
+still shown. "owners_truncated": true means the member kept its largest 64
+owners.`
+
 func queryCluster(cmd *cobra.Command, action, address string) error {
-	r, err := cluster.Query(cmd.Context(), cluster.Request{Action: action, Address: address})
+	wire := action
+	if action == "owners" {
+		wire = "ls"
+	}
+	r, err := cluster.Query(cmd.Context(), cluster.Request{Action: wire, Address: address})
 	if err != nil {
 		return err
 	}
 	asJSON, _ := cmd.Flags().GetBool("json")
 	switch action {
-	case "ls":
+	case "ls", "owners":
 		selected, err := currentWorkspace()
 		if err != nil {
 			return err
@@ -107,6 +133,13 @@ func queryCluster(cmd *cobra.Command, action, address string) error {
 		})
 		if r.Members == nil {
 			r.Members = []cluster.Member{}
+		}
+		if action == "owners" {
+			totals := clusterOwnerTotals(r.Members)
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(totals)
+			}
+			return printClusterOwners(cmd.OutOrStdout(), totals)
 		}
 		if asJSON {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(r.Members)
@@ -131,6 +164,54 @@ func printClusterMembers(out io.Writer, members []cluster.Member) error {
 			name += "*"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s/%s\t%s/%s\t%t/%d\t%s\t%s ago\n", name, m.State, m.Address, m.Version, m.Channel, m.OS, m.Arch, m.Dispatch, m.Cap, m.Activity.Short(), m.Since)
+	}
+	return w.Flush()
+}
+
+// clusterOwnerTotal is one owner's counts summed across members.
+type clusterOwnerTotal struct {
+	cluster.OwnerCount
+	// Members names the members the counts came from; Stale lists those
+	// whose summary is stale.
+	Members []string `json:"members"`
+	Stale   []string `json:"stale,omitempty"`
+}
+
+func clusterOwnerTotals(members []cluster.Member) []clusterOwnerTotal {
+	byOwner := map[string]*clusterOwnerTotal{}
+	for _, m := range members {
+		stale := m.OwnersStale != nil && *m.OwnersStale
+		for _, o := range m.Owners {
+			t := byOwner[o.Owner]
+			if t == nil {
+				t = &clusterOwnerTotal{OwnerCount: cluster.OwnerCount{Owner: o.Owner}, Members: []string{}}
+				byOwner[o.Owner] = t
+			}
+			t.Runs += o.Runs
+			t.Orchestrators += o.Orchestrators
+			t.Members = append(t.Members, m.Name)
+			if stale {
+				t.Stale = append(t.Stale, m.Name)
+			}
+		}
+	}
+	out := make([]clusterOwnerTotal, 0, len(byOwner))
+	for _, t := range byOwner {
+		out = append(out, *t)
+	}
+	slices.SortFunc(out, func(a, b clusterOwnerTotal) int { return strings.Compare(a.Owner, b.Owner) })
+	return out
+}
+
+func printClusterOwners(out io.Writer, totals []clusterOwnerTotal) error {
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "OWNER\tRUNS\tORCHESTRATORS\tMEMBERS")
+	for _, t := range totals {
+		on := strings.Join(t.Members, ",")
+		if len(t.Stale) > 0 {
+			on += " (stale: " + strings.Join(t.Stale, ",") + ")"
+		}
+		fmt.Fprintf(w, "%s\t%d\t%d\t%s\n", t.Owner, t.Runs, t.Orchestrators, on)
 	}
 	return w.Flush()
 }

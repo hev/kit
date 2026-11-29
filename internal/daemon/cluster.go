@@ -71,15 +71,28 @@ func startCluster(ctx context.Context, cache *secrets.Cache, logger *slog.Logger
 		defer close(activityDone)
 		publishActivity(publishCtx, s, cluster.ActivityRefresh, collectActivity)
 	}()
+	ownersDone := make(chan struct{})
+	go func() {
+		defer close(ownersDone)
+		publishOwners(publishCtx, s, cluster.ActivityRefresh, collectOwners)
+	}()
 	stop, e := cluster.Serve(ctx, s)
 	if e != nil {
 		logger.Warn("cluster local endpoint unavailable; daemon continues")
 		cancelPublish()
 		<-publishDone
 		<-activityDone
+		<-ownersDone
 		s.Close()
 		m.Members, m.Reserve = nil, nil
 		return nil, m, func() {}
 	}
-	return s, m, func() { cancelPublish(); <-publishDone; <-activityDone; stop(); s.Close() }
+	return s, m, func() {
+		cancelPublish()
+		<-publishDone
+		<-activityDone
+		<-ownersDone
+		stop()
+		s.Close()
+	}
 }

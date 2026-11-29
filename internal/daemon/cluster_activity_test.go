@@ -76,3 +76,69 @@ func TestPublishActivityRetriesUntilClusterRuns(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestCollectOwnersSummarizesOrCannotTell(t *testing.T) {
+	old := localDispatchOwners
+	t.Cleanup(func() { localDispatchOwners = old })
+	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+	localDispatchOwners = func() ([]dispatch.OwnerCount, error) {
+		return []dispatch.OwnerCount{{Owner: "macbook/foh-hev", Runs: 1}, {Owner: "macbook/foh-kit-15", Runs: 2, Orchestrators: 1}}, nil
+	}
+	s, ok := collectOwners(now)
+	if !ok || !s.At.Equal(now) || len(s.Owners) != 2 || s.Owners[0] != (cluster.OwnerCount{Owner: "macbook/foh-kit-15", Runs: 2, Orchestrators: 1}) {
+		t.Fatalf("%+v %v", s, ok)
+	}
+	// Nothing open: an empty list is published.
+	localDispatchOwners = func() ([]dispatch.OwnerCount, error) { return nil, nil }
+	if s, ok = collectOwners(now); !ok || s.Owners == nil || len(s.Owners) != 0 {
+		t.Fatalf("%+v %v", s, ok)
+	}
+	// Dispatch state unreadable: nothing is published.
+	localDispatchOwners = func() ([]dispatch.OwnerCount, error) { return nil, errors.New("unreadable") }
+	if _, ok = collectOwners(now); ok {
+		t.Fatal("published owners it could not read")
+	}
+}
+
+type ownersSink struct {
+	mu    sync.Mutex
+	calls int
+	fail  int
+}
+
+func (s *ownersSink) SetOwners(cluster.OwnerSummary) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	if s.calls <= s.fail {
+		return errors.New("cluster not running")
+	}
+	return nil
+}
+
+func TestPublishOwnersRetriesUntilClusterRuns(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &ownersSink{fail: 1}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		publishOwners(ctx, s, 50*time.Millisecond, func(t time.Time) (cluster.OwnerSummary, bool) {
+			return cluster.NewOwnerSummary(nil, t), true
+		})
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		s.mu.Lock()
+		calls := s.calls
+		s.mu.Unlock()
+		if calls >= 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d publishes", calls)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+}
