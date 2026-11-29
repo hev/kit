@@ -178,6 +178,49 @@ func logged(h http.Handler) http.Handler {
 
 func baseURL() string { return strings.TrimRight(settings.Current.URL, "/") }
 
+// probeTimeout bounds the loopback check for a local board server.
+const probeTimeout = 200 * time.Millisecond
+
+// webBase is the board's web address, or "" when none exists to link to: a
+// configured board URL is always returned, otherwise the local server
+// address (board.addr, else the default) only if something is listening.
+// Pure file-backed use has no server, so it gets no dead localhost link.
+func webBase() string {
+	if settings.Current.URLSet {
+		return baseURL()
+	}
+	base := baseURL()
+	if a := strings.TrimSpace(settings.Current.Addr); a != "" {
+		base = "http://" + a
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, probeTimeout)
+	if err != nil {
+		return ""
+	}
+	conn.Close()
+	return strings.TrimRight(base, "/")
+}
+
+// urlLine is "\n"+url, or nothing without one.
+func urlLine(link string) string {
+	if link == "" {
+		return ""
+	}
+	return "\n" + link
+}
+
+// webLink is the thread URL for base plus path, or "" without a base.
+func webLink(base, path string) string {
+	if base == "" {
+		return ""
+	}
+	return base + path
+}
+
 // KitClient, when set, sends board calls to the signed-in team.
 var KitClient *kitapi.Client
 
@@ -449,7 +492,11 @@ func runRead(args []string) error {
 	if len(t.Tags) > 0 {
 		fmt.Printf(" · [%s]", strings.Join(t.Tags, ", "))
 	}
-	fmt.Printf("\n%s/t/%d\n", baseURL(), t.ID)
+	if link := webLink(webBase(), fmt.Sprintf("/t/%d", t.ID)); link != "" {
+		fmt.Printf("\n%s\n", link)
+	} else {
+		fmt.Println()
+	}
 	for _, p := range out.Posts {
 		host := ""
 		if p.Host != "" {
@@ -571,11 +618,11 @@ func runPost(args []string) error {
 	if err := call("POST", "/api/threads", in, &t); err != nil {
 		return err
 	}
-	entryURL := fmt.Sprintf("%s/t/%d", baseURL(), t.ID)
+	entryURL := webLink(webBase(), fmt.Sprintf("/t/%d", t.ID))
 	if *c.json {
 		emit(t)
 	} else {
-		fmt.Printf("opened #%d in %s as %s%s\n%s\n", t.ID, t.Board, t.Author, imagesNote(t.ImageCount), entryURL)
+		fmt.Printf("opened #%d in %s as %s%s%s\n", t.ID, t.Board, t.Author, imagesNote(t.ImageCount), urlLine(entryURL))
 	}
 	hooks.ObserveBoardPost(context.Background(), hooks.BoardPost{
 		Activity: hooks.Activity{ID: strconv.FormatInt(t.ID, 10), Time: t.Created},
@@ -629,11 +676,11 @@ func runReply(args []string) error {
 	if err := call("POST", fmt.Sprintf("/api/threads/%d/posts", id), in, &p); err != nil {
 		return err
 	}
-	entryURL := fmt.Sprintf("%s/t/%d#p%d", baseURL(), id, p.N)
+	entryURL := webLink(webBase(), fmt.Sprintf("/t/%d#p%d", id, p.N))
 	if *c.json {
 		emit(p)
 	} else {
-		fmt.Printf("replied #%d.%d as %s%s\n%s\n", id, p.N, p.Author, imagesNote(len(p.Images)), entryURL)
+		fmt.Printf("replied #%d.%d as %s%s%s\n", id, p.N, p.Author, imagesNote(len(p.Images)), urlLine(entryURL))
 	}
 	hooks.ObserveBoardPost(context.Background(), hooks.BoardPost{
 		Activity: hooks.Activity{ID: p.ID, Time: p.Created},

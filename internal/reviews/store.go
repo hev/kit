@@ -139,6 +139,23 @@ func validFile(v string) bool {
 		strings.IndexFunc(v, unicode.IsControl) < 0 && path.Clean(v) == v
 }
 
+// repoLabel keeps a local checkout path from hiding which repository was
+// reviewed: an absolute local path becomes its last element, never a parent
+// directory. Names such as owner/repo pass through unchanged.
+func repoLabel(v string) string {
+	t := strings.TrimSpace(v)
+	if !localPathPattern.MatchString(t) || localPathPattern.FindString(t) != t {
+		return v
+	}
+	t = strings.TrimRight(strings.ReplaceAll(t, `\`, "/"), "/")
+	base := t[strings.LastIndex(t, "/")+1:]
+	if base == "" || base == "." || base == ".." || strings.Contains(base, ":") ||
+		localPathPattern.MatchString(base) {
+		return v
+	}
+	return base
+}
+
 func (s *Store) scrub(fields ...*string) {
 	for _, field := range fields {
 		*field, _ = s.scrubber.Text(*field)
@@ -212,6 +229,7 @@ func (s *Store) Create(r Review) (Review, error) {
 			return Review{}, err
 		}
 	}
+	r.Repo = repoLabel(r.Repo)
 	s.scrub(&r.Repo, &r.Order, &r.PR, &r.Reviewer, &r.Harness, &r.Model, &r.Summary)
 	data, err := encode(r)
 	if err != nil {

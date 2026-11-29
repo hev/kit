@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"html"
 	"io"
@@ -67,11 +68,54 @@ var sCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if _, err := syncSkills(home, machineSkillAudience(home, cmd.OutOrStdout()), false, false, cmd.OutOrStdout()); err != nil {
+		out := cmd.OutOrStdout()
+		// Core status and storage first; the skills summary follows.
+		if err := daemonStatusCmd.RunE(cmd, args); err != nil {
 			return err
 		}
-		return daemonStatusCmd.RunE(cmd, args)
+		verbose, _ := cmd.Flags().GetBool("verbose")
+		var skillOut bytes.Buffer
+		states, err := syncSkills(home, machineSkillAudience(home, &skillOut), false, false, nil)
+		if err != nil {
+			return err
+		}
+		io.WriteString(out, skillOut.String())
+		writeSkillsSummary(out, states, verbose)
+		return nil
 	},
+}
+
+func init() { sCmd.Flags().BoolP("verbose", "v", false, "List every bundled skill") }
+
+// writeSkillsSummary prints one line when every bundled skill is current or
+// none is installed, and per-skill detail for a partly broken install or
+// when verbose.
+func writeSkillsSummary(out io.Writer, states []skillState, verbose bool) {
+	current, missing := 0, 0
+	for _, st := range states {
+		switch st.State {
+		case "current":
+			current++
+		case "missing":
+			missing++
+		}
+	}
+	total := len(states)
+	switch {
+	case total == 0:
+		return
+	case missing == total && !verbose:
+		fmt.Fprintf(out, "skills: 0/%d installed (run hev up or hev skills sync)\n", total)
+	case current == total && !verbose:
+		fmt.Fprintf(out, "skills: %d/%d current\n", current, total)
+	default:
+		fmt.Fprintf(out, "skills: %d/%d current\n", current, total)
+		for _, st := range states {
+			if verbose || st.State != "current" {
+				fmt.Fprintf(out, "  %s/%s: %s\n", st.Harness, st.Name, st.State)
+			}
+		}
+	}
 }
 
 var daemonCmd = &cobra.Command{

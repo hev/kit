@@ -133,6 +133,9 @@ func newDispatchCommand() *cobra.Command {
 	for _, action := range []string{"say", "attach", "ls", "hosts", "show", "logs", "stop", "amend", "rework", "retry", "clean", "validate", "adopt"} {
 		action := action
 		c := &cobra.Command{Use: action, Args: cobra.NoArgs}
+		if action == "logs" {
+			c.Aliases = []string{"log"}
+		}
 		if action != "ls" && action != "hosts" {
 			c.Use += " NAME"
 			c.Args = cobra.ExactArgs(1)
