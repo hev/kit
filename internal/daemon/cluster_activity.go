@@ -13,6 +13,7 @@ import (
 var (
 	localDispatchActivity = dispatch.LocalActivity
 	localAgentCounts      = compat.LocalAgentCounts
+	localDispatchOwners   = dispatch.LocalOwners
 )
 
 // collectActivity builds this node's gossiped summary. Each source that
@@ -29,14 +30,46 @@ func collectActivity(now time.Time) cluster.Activity {
 	return a
 }
 
+// collectOwners builds this node's owner summary. When dispatch state
+// cannot be read it reports false and nothing is published: the last
+// summary ages into stale rather than claiming nothing is open.
+func collectOwners(now time.Time) (cluster.OwnerSummary, bool) {
+	counts, e := localDispatchOwners()
+	if e != nil {
+		return cluster.OwnerSummary{}, false
+	}
+	in := make([]cluster.OwnerCount, 0, len(counts))
+	for _, c := range counts {
+		in = append(in, cluster.OwnerCount{Owner: c.Owner, Runs: c.Runs, Orchestrators: c.Orchestrators})
+	}
+	return cluster.NewOwnerSummary(in, now), true
+}
+
 type activitySink interface {
 	SetActivity(cluster.Activity) error
+}
+
+type ownerSink interface {
+	SetOwners(cluster.OwnerSummary) error
+}
+
+// publishOwners samples and sends this node's owner summary on the same
+// schedule publishActivity keeps.
+func publishOwners(ctx context.Context, s ownerSink, every time.Duration, collect func(time.Time) (cluster.OwnerSummary, bool)) {
+	publishEvery(ctx, every, func(now time.Time) bool {
+		o, ok := collect(now)
+		return ok && s.SetOwners(o) == nil
+	})
 }
 
 // publishActivity samples soon after start (retrying until the cluster is
 // up) and then every interval. Failures are silent: the summary is advisory
 // and its age already tells readers it stopped refreshing.
 func publishActivity(ctx context.Context, s activitySink, every time.Duration, collect func(time.Time) cluster.Activity) {
+	publishEvery(ctx, every, func(now time.Time) bool { return s.SetActivity(collect(now)) == nil })
+}
+
+func publishEvery(ctx context.Context, every time.Duration, publish func(time.Time) bool) {
 	wait := time.Second
 	published := false
 	timer := time.NewTimer(wait)
@@ -47,7 +80,7 @@ func publishActivity(ctx context.Context, s activitySink, every time.Duration, c
 			return
 		case <-timer.C:
 		}
-		if s.SetActivity(collect(time.Now())) == nil {
+		if publish(time.Now()) {
 			published = true
 		}
 		wait = every

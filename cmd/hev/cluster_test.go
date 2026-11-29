@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -103,6 +105,22 @@ func TestClusterCLIThreeMembers(t *testing.T) {
 		}
 		return false
 	})
+	// Owner summaries: alpha and bravo publish, charlie (an older build)
+	// does not.
+	if e := a.SetOwners(cluster.NewOwnerSummary([]cluster.OwnerCount{{Owner: "macbook/foh-kit-15", Runs: 2, Orchestrators: 1}}, at)); e != nil {
+		t.Fatal(e)
+	}
+	if e := b.SetOwners(cluster.NewOwnerSummary([]cluster.OwnerCount{{Owner: "macbook/foh-kit-15", Runs: 1}, {Owner: "mini/foh-x", Orchestrators: 1}}, at)); e != nil {
+		t.Fatal(e)
+	}
+	clusterWait(t, "bravo owners reached alpha", func() bool {
+		for _, m := range a.Members() {
+			if m.Name == "bravo" && len(m.Owners) == 2 {
+				return true
+			}
+		}
+		return false
+	})
 	stop, e := cluster.Serve(ctx, a)
 	if e != nil {
 		t.Fatal(e)
@@ -131,6 +149,102 @@ key_ref = "secret://fixture"
 			t.Fatal("CLI leaked key")
 		}
 		return out.String()
+	}
+	// Readers ask local hevd only: an ssh that would hang (every remote
+	// host unreachable) is never run, and ls --json answers well under the
+	// 200ms the status bar allows.
+	trap := filepath.Join(dir, "bin")
+	if e = os.MkdirAll(trap, 0700); e != nil {
+		t.Fatal(e)
+	}
+	sshCalled := filepath.Join(dir, "ssh-called")
+	if e = os.WriteFile(filepath.Join(trap, "ssh"), []byte("#!/bin/sh\ntouch "+sshCalled+"\nsleep 30\n"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	t.Setenv("PATH", trap+string(os.PathListSeparator)+os.Getenv("PATH"))
+	run("ls", "--json") // warm the process (first cobra and socket setup)
+	var slowest time.Duration
+	var ownersJSON string
+	for range 5 {
+		began := time.Now()
+		ownersJSON = run("ls", "--json")
+		slowest = max(slowest, time.Since(began))
+	}
+	t.Logf("hev cluster ls --json with ssh unreachable: slowest of 5 runs %s", slowest)
+	if slowest >= 200*time.Millisecond {
+		t.Fatalf("cluster ls --json took %s", slowest)
+	}
+	if _, e := os.Stat(sshCalled); e == nil {
+		t.Fatal("cluster ls ran ssh")
+	}
+	// The same through a whole hev process, as the picker runs it.
+	exe, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	procHome := filepath.Join(dir, "home")
+	if e = os.MkdirAll(procHome, 0700); e != nil {
+		t.Fatal(e)
+	}
+	// One warm-up run (first exec pages the binary in), then five timed.
+	var took []time.Duration
+	for i := range 6 {
+		proc := exec.Command(exe, "cluster", "ls", "--json")
+		proc.Env = append(os.Environ(), "HEV_TEST_AS_HEV=1", "HOME="+procHome, "USERPROFILE="+procHome)
+		began := time.Now()
+		out, err := proc.Output()
+		d := time.Since(began)
+		if err != nil {
+			t.Fatalf("hev cluster ls --json process: %v (%s)", err, out)
+		}
+		if !strings.Contains(string(out), `"owners":[{"owner":"macbook/foh-kit-15"`) {
+			t.Fatalf("process output %s", out)
+		}
+		if i > 0 {
+			took = append(took, d)
+		}
+	}
+	slices.Sort(took)
+	t.Logf("hev cluster ls --json as a process with ssh unreachable: %v (median %s)", took, took[len(took)/2])
+	// Under -race process start alone takes over a second (hev version
+	// too), so only the in-process bound above applies there.
+	if !raceBuild && took[len(took)/2] >= 200*time.Millisecond {
+		t.Fatalf("hev cluster ls --json process median %s", took[len(took)/2])
+	}
+	var withOwners []cluster.Member
+	if e = json.Unmarshal([]byte(ownersJSON), &withOwners); e != nil {
+		t.Fatal(e)
+	}
+	for _, m := range withOwners {
+		raw, _ := json.Marshal(m)
+		switch m.Name {
+		case "alpha":
+			if len(m.Owners) != 1 || m.Owners[0] != (cluster.OwnerCount{Owner: "macbook/foh-kit-15", Runs: 2, Orchestrators: 1}) || m.OwnersStale == nil || *m.OwnersStale || !m.OwnersAt.Equal(at) {
+				t.Fatalf("alpha owners %s", raw)
+			}
+		case "bravo":
+			t.Logf("bravo in hev cluster ls --json: %s", raw)
+			if len(m.Owners) != 2 || m.Owners[0].Owner != "macbook/foh-kit-15" {
+				t.Fatalf("bravo owners %s", raw)
+			}
+		case "charlie":
+			if m.Owners != nil || strings.Contains(string(raw), "owners") {
+				t.Fatalf("charlie cannot tell, yet carries owners: %s", raw)
+			}
+		}
+	}
+	// Activity JSON is unchanged beside the new keys.
+	if !strings.Contains(ownersJSON, `"activity":{"agents_working":2,"agents_idle":1,"headless_runs":3,"orchestrators":2,"at":"`+at.Format(time.RFC3339)+`"}`) {
+		t.Fatalf("activity JSON changed: %s", ownersJSON)
+	}
+	owners := run("owners")
+	t.Logf("real CLI owners:\n%s", owners)
+	if !strings.Contains(owners, "OWNER") || !regexp.MustCompile(`macbook/foh-kit-15\s+3\s+1\s+alpha,bravo`).MatchString(owners) || !regexp.MustCompile(`mini/foh-x\s+0\s+1\s+bravo`).MatchString(owners) {
+		t.Fatalf("human owners:\n%s", owners)
+	}
+	var totals []clusterOwnerTotal
+	if e = json.Unmarshal([]byte(run("owners", "--json")), &totals); e != nil || len(totals) != 2 || totals[0].Owner != "macbook/foh-kit-15" || totals[0].Runs != 3 || totals[0].Orchestrators != 1 {
+		t.Fatalf("owners JSON %+v %v", totals, e)
 	}
 	ls := run("ls")
 	status := run("status")
