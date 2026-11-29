@@ -100,7 +100,7 @@ jobs:
 
       # Sigstore-signed provenance for each archive, verifiable by hand with
       # `gh attestation verify <archive> --repo hev/kit`.
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: "dist/kit_*"
 
