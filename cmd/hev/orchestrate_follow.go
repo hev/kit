@@ -14,6 +14,7 @@ import (
 	"github.com/hev/kit/internal/attention"
 	"github.com/hev/kit/internal/dispatch"
 	"github.com/hev/kit/internal/followthrough"
+	"github.com/hev/kit/internal/hostlabel"
 	"github.com/hev/kit/internal/peers"
 	"github.com/hev/kit/internal/version"
 	"github.com/hev/kit/skills"
@@ -88,6 +89,7 @@ func followOrder(o dispatch.Order, p followthrough.Plan) (dispatch.Order, string
 }
 func newFollowCommand() *cobra.Command {
 	var host, path, authority, every, lifetime, repo, evidence, harness, model string
+	var runRefs []string
 	c := &cobra.Command{Use: "follow", Short: "Start a follow-through orchestrator for this session's open runs", Args: cobra.NoArgs}
 	c.PersistentFlags().StringVar(&path, "config", "", "Dispatch configuration")
 	c.PersistentFlags().StringVar(&host, "host", "", "Headless host (otherwise configured default)")
@@ -96,6 +98,7 @@ func newFollowCommand() *cobra.Command {
 	c.Flags().StringVar(&authority, "authority", "review", "review or merge-on-green")
 	c.Flags().StringVar(&every, "every", "10m", "Round interval")
 	c.Flags().StringVar(&lifetime, "max-lifetime", "24h", "Maximum lifetime")
+	c.Flags().StringArrayVar(&runRefs, "run", nil, "Follow only this run, [HOST/]NAME (repeatable; HOST defaults to --host or default_host)")
 	c.Flags().StringVar(&repo, "repo", "", "Repository for the orchestrator worktree (defaults to first followed run)")
 	load := func() (dispatch.Config, error) { path = dispatch.ConfigPath(path); return loadWorkspaceDispatch(path) }
 	c.RunE = func(cmd *cobra.Command, _ []string) error {
@@ -107,11 +110,23 @@ func newFollowCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		inv := followInventory(cfg, "")
+		selected := host
+		if selected == "" {
+			selected = cfg.DefaultHost
+		}
+		h, ok := cfg.Hosts[selected]
+		if !ok {
+			return fmt.Errorf("set --host or default_host for a headless target")
+		}
+		scoped, scope, err := followScope(cfg, host, selected, runRefs)
+		if err != nil {
+			return err
+		}
+		inv := followInventory(scoped, "")
 		// PR merge state is authoritative; dispatch completion alone is not merging.
 		for hn, r := range inv {
 			for i, row := range r.Rows {
-				if !followthrough.MatchesReply(row.Reply, reply) || row.PR == "" {
+				if r.Error != "" || !followthrough.MatchesReply(row.Reply, reply) || row.PR == "" {
 					continue
 				}
 				b, e := exec.CommandContext(cmd.Context(), "gh", "pr", "view", row.PR, "--json", "state").Output()
@@ -128,20 +143,16 @@ func newFollowCommand() *cobra.Command {
 			}
 			inv[hn] = r
 		}
-		runs, err := followthrough.Collect(inv, reply)
+		runs, skipped, err := followthrough.CollectScoped(inv, reply, scope)
 		if err != nil {
 			return err
 		}
+		for _, hn := range skipped {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: skipping unreachable host %s\n", hn)
+			delete(inv, hn)
+		}
 		if len(runs) == 0 {
 			return fmt.Errorf("no open runs for %s", reply)
-		}
-		selected := host
-		if selected == "" {
-			selected = cfg.DefaultHost
-		}
-		h, ok := cfg.Hosts[selected]
-		if !ok {
-			return fmt.Errorf("set --host or default_host for a headless target")
 		}
 		used, err := inventoryNames(inv)
 		if err != nil {
@@ -190,10 +201,18 @@ func newFollowCommand() *cobra.Command {
 			found := false
 			var stopErrors []error
 			inv := followInventory(cfg, host)
+			var unreachable []string
 			for _, hn := range dispatch.SortedHosts(inv) {
 				r := inv[hn]
 				if r.Error != "" {
-					return fmt.Errorf("%s: %s", hn, r.Error)
+					// An explicitly requested host must answer. In discovery an
+					// unrelated asleep host must not hide reachable orchestrators.
+					if host != "" {
+						return fmt.Errorf("%s: host is unreachable", hn)
+					}
+					unreachable = append(unreachable, hn)
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: skipping unreachable host %s\n", hn)
+					continue
 				}
 				for _, row := range r.Rows {
 					if row.Until != "all followed runs merged or abandoned" || (len(args) > 0 && row.Name != args[0] && row.Name != "o-"+args[0]) || (len(args) == 0 && !followthrough.MatchesReply(row.Reply, reply)) {
@@ -250,6 +269,9 @@ func newFollowCommand() *cobra.Command {
 				}
 			}
 			if !found {
+				if len(inv) > 0 && len(unreachable) == len(inv) {
+					return fmt.Errorf("no follow-through orchestrator found; every host was unreachable: %s", strings.Join(unreachable, ", "))
+				}
 				return fmt.Errorf("no follow-through orchestrator found")
 			}
 			return errors.Join(stopErrors...)
@@ -292,6 +314,49 @@ func newFollowCommand() *cobra.Command {
 	round.Flags().StringVar(&evidence, "evidence", "", "Review evidence JSON")
 	c.AddCommand(round)
 	return c
+}
+
+// followScope picks the hosts a new follow-through orchestrator snapshots.
+// Explicit --run targets need their hosts and the orchestrator host; --host
+// alone needs only that host; broad discovery asks every configured host but
+// requires only the orchestrator host, so an unrelated asleep host cannot
+// block the launch. The returned config holds only the hosts to query.
+func followScope(cfg dispatch.Config, host, selected string, refs []string) (dispatch.Config, followthrough.Scope, error) {
+	scope := followthrough.Scope{Required: map[string]bool{selected: true}}
+	if len(refs) > 0 {
+		for _, ref := range refs {
+			hn, name, ok := strings.Cut(ref, "/")
+			if !ok {
+				hn, name = selected, ref
+			}
+			if name == "" || strings.Contains(name, "/") {
+				return cfg, scope, fmt.Errorf("--run %q: want [HOST/]NAME", ref)
+			}
+			resolved := ""
+			for configured := range cfg.Hosts {
+				if hostlabel.Same(configured, hn) {
+					resolved = configured
+					break
+				}
+			}
+			if resolved == "" {
+				return cfg, scope, fmt.Errorf("--run %s/%s: host %s is not configured", hn, name, hn)
+			}
+			scope.Required[resolved] = true
+			scope.Runs = append(scope.Runs, followthrough.Run{Host: resolved, Name: name})
+		}
+	} else if host != "" {
+		scope.Required[host] = true
+	}
+	if len(refs) == 0 && host == "" {
+		return cfg, scope, nil
+	}
+	hosts := map[string]dispatch.Host{}
+	for hn := range scope.Required {
+		hosts[hn] = cfg.Hosts[hn]
+	}
+	cfg.Hosts = hosts
+	return cfg, scope, nil
 }
 
 type followDriver struct {
