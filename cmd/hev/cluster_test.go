@@ -206,7 +206,9 @@ key_ref = "secret://fixture"
 	}
 	slices.Sort(took)
 	t.Logf("hev cluster ls --json as a process with ssh unreachable: %v (median %s)", took, took[len(took)/2])
-	if took[len(took)/2] >= 200*time.Millisecond {
+	// Under -race process start alone takes over a second (hev version
+	// too), so only the in-process bound above applies there.
+	if !raceBuild && took[len(took)/2] >= 200*time.Millisecond {
 		t.Fatalf("hev cluster ls --json process median %s", took[len(took)/2])
 	}
 	var withOwners []cluster.Member
