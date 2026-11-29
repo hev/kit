@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hev/kit/internal/platformops"
 )
 
 func setPolicy(t *testing.T, p Policy) {
@@ -444,5 +446,86 @@ func TestCallerBudgetWaitAdmitsOlderReadersBeforeContinuations(t *testing.T) {
 	}
 	if err := wait(ready.Add(time.Minute+4*time.Second), "active"); err != nil {
 		t.Fatal("an abandoned ticket must expire without blocking subsequent reads", err)
+	}
+}
+
+func TestBudgetStatusLockWait(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HEV_SECRETS_POLICY", filepath.Join(dir, "secrets-policy.json"))
+	lock := filepath.Join(dir, "budget.lock")
+	now := time.Now()
+
+	t.Run("held lock times out", func(t *testing.T) {
+		unlock, err := platformops.LockPath(lock, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+
+		result := make(chan BudgetStatus, 1)
+		go func() { result <- budgetStatus(now) }()
+		select {
+		case status := <-result:
+			if !strings.Contains(status.Error, "timed out waiting for budget.lock") ||
+				strings.Contains(status.Error, dir) {
+				t.Fatalf("expected a lock timeout without the policy directory, got %q", status.Error)
+			}
+		case <-time.After(budgetLockTimeout + 3*time.Second):
+			t.Fatal("budget status must return when the lock wait expires")
+		}
+	})
+
+	t.Run("released lock allows status", func(t *testing.T) {
+		unlock, err := platformops.LockPath(lock, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		released := make(chan struct{})
+		time.AfterFunc(100*time.Millisecond, func() {
+			unlock()
+			close(released)
+		})
+		defer func() { <-released }()
+
+		status := budgetStatus(now)
+		if status.Error != "" || status.Daily != 200 {
+			t.Fatalf("budget status must succeed after lock release, got %+v", status)
+		}
+	})
+}
+
+func TestLedgerLockWaitHonorsCallerContext(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HEV_SECRETS_POLICY", filepath.Join(dir, "secrets-policy.json"))
+	unlock, err := platformops.LockPath(filepath.Join(dir, "budget.lock"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		result <- withLedgerContext(ctx, time.Now(), func(*ledger) error {
+			return errors.New("entered ledger while lock was held")
+		})
+	}()
+	select {
+	case err := <-result:
+		if err != context.Canceled {
+			t.Fatalf("expected caller cancellation, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("caller cancellation did not interrupt the lock wait")
+	}
+
+	deadline, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer stop()
+	if err := withLedgerContext(deadline, time.Now(), func(*ledger) error {
+		return errors.New("entered ledger while lock was held")
+	}); err != context.DeadlineExceeded {
+		t.Fatalf("expected caller deadline, got %v", err)
 	}
 }

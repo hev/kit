@@ -118,6 +118,8 @@ func hostPolicy() (Policy, error) {
 	return p, nil
 }
 
+const budgetLockTimeout = 5 * time.Second
+
 // withLedger locks across processes, reserves before a request, and fails
 // closed on corruption or write failure. No secret, URI or token is stored.
 func withLedger(now time.Time, f func(*ledger) error) error {
@@ -130,9 +132,18 @@ func withLedgerContext(ctx context.Context, now time.Time, f func(*ledger) error
 		return err
 	}
 	lock := filepath.Join(dir, "budget.lock")
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
+	lockCtx := ctx
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		lockCtx, cancel = context.WithTimeout(ctx, budgetLockTimeout)
+		defer cancel()
+	}
+	for ; ; waitForBudget(lockCtx, 20*time.Millisecond) {
+		if err := lockCtx.Err(); err != nil {
+			if callerErr := ctx.Err(); callerErr != nil {
+				return callerErr
+			}
+			return fmt.Errorf("secrets budget: timed out waiting for budget.lock; retry after the lock is released: %w", err)
 		}
 		unlock, err := platformops.LockPath(lock, true)
 		if err == nil {
@@ -140,9 +151,6 @@ func withLedgerContext(ctx context.Context, now time.Time, f func(*ledger) error
 			break
 		}
 		if !platformops.IsLockBusy(err) {
-			return err
-		}
-		if err := waitForBudget(ctx, 20*time.Millisecond); err != nil {
 			return err
 		}
 	}
