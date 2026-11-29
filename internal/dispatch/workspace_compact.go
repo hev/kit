@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -136,17 +137,19 @@ func workspaceHead(wt string, m Meta) (string, error) {
 // checkCompactWorkspace validates every safety guard required before removing
 // a dispatch run's worktree. When dryRun is true it avoids mutating remote-tracking
 // refs (skipping git fetch) so dry-run mutates zero files.
-func checkCompactWorkspace(dir string, m Meta, dryRun bool) (string, string, error) {
+func checkCompactWorkspace(dir string, m Meta, dryRun, respectIgnores bool) (string, string, error) {
 	wt := filepath.Join(dir, "wt")
 	if m.Forward != nil {
 		return "", "", errors.New("run moved to another host")
 	}
-	if processRecordLive(filepath.Join(dir, "harness.json")) {
+	if processRecordMayBeLive(filepath.Join(dir, "harness.json")) {
 		return "", "", errors.New("run still has an active harness")
 	}
 	var result Result
 	if readJSON(filepath.Join(dir, "result.json"), &result) == nil {
-		reconcileLaunch(dir, &result)
+		if !dryRun {
+			reconcileLaunch(dir, &result)
+		}
 		if result.LaunchUnconfirmed {
 			return "", "", errors.New("run launch is unconfirmed")
 		}
@@ -177,7 +180,7 @@ func checkCompactWorkspace(dir string, m Meta, dryRun bool) (string, string, err
 			return "", "", errors.New("checkout HEAD is unpushed")
 		}
 	}
-	status, err := command(wt, "git", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=none")
+	status, err := command(wt, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=none")
 	if err != nil {
 		return "", "", errors.New("cannot inspect tracked checkout changes")
 	}
@@ -188,18 +191,34 @@ func checkCompactWorkspace(dir string, m Meta, dryRun bool) (string, string, err
 	if err != nil {
 		return "", "", errors.New("cannot inspect checkout index")
 	}
+	var hidden []string
 	for _, entry := range strings.Split(flags, "\x00") {
 		if entry != "" && (entry[0] == 'S' || (entry[0] >= 'a' && entry[0] <= 'z')) {
-			return "", "", errors.New("checkout index hides tracked files from status")
+			hidden = append(hidden, entry)
 		}
 	}
-	untracked, err := command(wt, "git", "ls-files", "--others", "--directory", "--no-empty-directory", "-z")
+	if len(hidden) > 0 && (!respectIgnores || !onlyAppliedInstructions(dir, wt, hidden)) {
+		return "", "", errors.New("checkout index hides tracked files from status")
+	}
+	args := []string{"git", "ls-files", "--others", "-z"}
+	if respectIgnores {
+		args = append(args, "--exclude-standard", "--directory", "--no-empty-directory")
+	} else {
+		args = append(args, "--directory", "--no-empty-directory")
+	}
+	untracked, err := command(wt, args...)
 	if err != nil {
 		return "", "", errors.New("cannot inspect untracked checkout files")
 	}
-	for _, path := range strings.Split(untracked, "\x00") {
-		if path != "" && !strings.HasPrefix(path, "target/") && !strings.HasPrefix(path, "node_modules/") {
+	if respectIgnores {
+		if untracked != "" {
 			return "", "", errors.New("checkout has untracked source files")
+		}
+	} else {
+		for _, path := range strings.Split(untracked, "\x00") {
+			if path != "" && !strings.HasPrefix(path, "target/") && !strings.HasPrefix(path, "node_modules/") {
+				return "", "", errors.New("checkout has untracked source files")
+			}
 		}
 	}
 	return common, head, nil
@@ -207,27 +226,36 @@ func checkCompactWorkspace(dir string, m Meta, dryRun bool) (string, string, err
 
 // Callers hold the dispatch root lock and have fenced run launches.
 func compactWorkspace(dir string, m Meta) error {
+	return compactWorkspaceWithIgnores(dir, m, false)
+}
+
+func compactWorkspaceWithIgnores(dir string, m Meta, respectIgnores bool) error {
 	wt := filepath.Join(dir, "wt")
 	if m.Compacted {
 		if _, err := os.Lstat(wt); os.IsNotExist(err) {
 			return nil
 		}
 	}
-	common, head, err := checkCompactWorkspace(dir, m, false)
+	common, head, err := checkCompactWorkspace(dir, m, false, respectIgnores)
 	if err != nil {
 		return err
 	}
 
-	ignore, err := os.CreateTemp(dir, "workspace-excludes-")
-	if err != nil {
-		return errors.New("cannot prepare checkout compaction")
+	remove := []string{"git", "--git-dir=" + common}
+	if !respectIgnores {
+		ignore, err := os.CreateTemp(dir, "workspace-excludes-")
+		if err != nil {
+			return errors.New("cannot prepare checkout compaction")
+		}
+		defer os.Remove(ignore.Name())
+		_, err = ignore.WriteString("/target/\n/node_modules/\n")
+		closeErr := ignore.Close()
+		if err != nil || closeErr != nil {
+			return errors.New("cannot prepare checkout compaction")
+		}
+		remove = append(remove, "-c", "core.excludesFile="+ignore.Name())
 	}
-	defer os.Remove(ignore.Name())
-	_, err = ignore.WriteString("/target/\n/node_modules/\n")
-	closeErr := ignore.Close()
-	if err != nil || closeErr != nil {
-		return errors.New("cannot prepare checkout compaction")
-	}
+	remove = append(remove, "worktree", "remove", "--", wt)
 	if current, err := workspaceHead(wt, m); err != nil || current != head {
 		return errors.New("checkout HEAD changed during compaction")
 	}
@@ -236,7 +264,7 @@ func compactWorkspace(dir string, m Meta) error {
 	if err = WriteJSON(filepath.Join(dir, "meta.json"), m); err != nil {
 		return errors.New("cannot record checkout compaction")
 	}
-	if _, err = command(dir, "git", "--git-dir="+common, "-c", "core.excludesFile="+ignore.Name(), "worktree", "remove", "--", wt); err != nil {
+	if _, err = command(dir, remove...); err != nil {
 		if _, statErr := os.Lstat(wt); statErr == nil {
 			if rollbackErr := WriteJSON(filepath.Join(dir, "meta.json"), prior); rollbackErr != nil {
 				return errors.New("cannot remove checkout or restore its metadata")
@@ -419,9 +447,13 @@ func autoCompactDone(dir string) {
 
 // CompactOptions controls age-bounded compaction of ended dispatch runs.
 type CompactOptions struct {
-	OlderThan time.Duration
-	Now       time.Time
-	DryRun    bool
+	// CacheContext enables pruning in eligible worktrees kept by compaction.
+	CacheContext  context.Context
+	CacheHome     string
+	UnderPressure bool
+	OlderThan     time.Duration
+	Now           time.Time
+	DryRun        bool
 }
 
 // CompactAction describes the outcome for one inspected dispatch run.
@@ -435,10 +467,12 @@ type CompactAction struct {
 
 // CompactReport summarizes a CompactEndedRuns pass.
 type CompactReport struct {
-	Compacted  []string        `json:"compacted"`
-	Kept       []CompactAction `json:"kept,omitempty"`
-	Actions    []CompactAction `json:"actions,omitempty"`
-	BytesFreed int64           `json:"bytes_freed"`
+	PrunedCaches []PrunedCache
+	CacheError   error
+	Compacted    []string        `json:"compacted"`
+	Kept         []CompactAction `json:"kept,omitempty"`
+	Actions      []CompactAction `json:"actions,omitempty"`
+	BytesFreed   int64           `json:"bytes_freed"`
 }
 
 // CompactEndedRuns compacts ended dispatch runs (done, failed, closed) older
@@ -455,19 +489,16 @@ func CompactEndedRuns(opts CompactOptions) (CompactReport, error) {
 	}
 
 	if !opts.DryRun {
-		unlock, err := lockRoot()
+		unlock, err := tryWorkspaceDispatchLock()
 		if err != nil {
-			return rep, err
+			return rep, errors.New("cannot acquire dispatch lock for compaction")
 		}
 		defer unlock()
 	}
 
 	live, err := liveNames()
-	if err == nil {
-		err = addReservations(live)
-	}
 	if err != nil {
-		return rep, err
+		return rep, errors.New("cannot inspect live dispatch runs for compaction")
 	}
 
 	queued := map[string]bool{}
@@ -477,6 +508,8 @@ func CompactEndedRuns(opts CompactOptions) (CompactReport, error) {
 				queued[qe.Request.Name] = true
 			}
 		}
+	} else {
+		return rep, errors.New("cannot inspect dispatch queue for compaction")
 	}
 
 	entries, err := os.ReadDir(root)
@@ -495,7 +528,31 @@ func CompactEndedRuns(opts CompactOptions) (CompactReport, error) {
 		rep.Actions = append(rep.Actions, act)
 	}
 
+	var cacheHome string
+	if filepath.IsAbs(opts.CacheHome) {
+		cacheHome = filepath.Clean(opts.CacheHome)
+	}
+	pruneKept := func(dir string, m Meta, result Result) {
+		if opts.CacheContext == nil || opts.CacheContext.Err() != nil || cacheHome == "" || m.Forward != nil || result.LaunchUnconfirmed {
+			return
+		}
+		if c := steerCounts(dir); c != nil && c.Halting {
+			return
+		}
+		cache, err := pruneCheckoutCache(opts.CacheContext, cacheHome, dir, opts.DryRun)
+		if err != nil && rep.CacheError == nil {
+			rep.CacheError = err
+		}
+		if cache != nil {
+			rep.PrunedCaches = append(rep.PrunedCaches, *cache)
+			rep.BytesFreed += cache.BytesFreed
+		}
+	}
+
 	for _, entry := range entries {
+		if opts.CacheContext != nil && opts.CacheContext.Err() != nil {
+			return rep, errors.New("dispatch checkout cleanup reached its time limit")
+		}
 		name := entry.Name()
 		if !entry.IsDir() || !ValidName(name) {
 			continue
@@ -515,7 +572,10 @@ func CompactEndedRuns(opts CompactOptions) (CompactReport, error) {
 				continue
 			}
 		}
-		if live[name] {
+		if live[name] ||
+			processRecordMayBeLive(filepath.Join(dir, "harness.json")) ||
+			processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) ||
+			processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
 			recordKept(name, "running", "run is active")
 			continue
 		}
@@ -529,7 +589,9 @@ func CompactEndedRuns(opts CompactOptions) (CompactReport, error) {
 			recordKept(name, "unknown", "unreadable result")
 			continue
 		}
-		reconcileLaunch(dir, &result)
+		if !opts.DryRun {
+			reconcileLaunch(dir, &result)
+		}
 		st := State(&result, false)
 		switch st {
 		case "done", "failed", StateClosed:
@@ -548,17 +610,24 @@ func CompactEndedRuns(opts CompactOptions) (CompactReport, error) {
 		}
 		if now.Sub(endedAt) < opts.OlderThan {
 			recordKept(name, st, "newer than compact_after")
+			if opts.UnderPressure {
+				pruneKept(dir, m, result)
+			}
 			continue
 		}
 		if _, statErr := os.Lstat(wt); os.IsNotExist(statErr) {
 			continue
 		}
 
-		wtBytes := dirSizeBounded(wt, 200000)
+		var wtBytes int64
+		if info, err := os.Lstat(wt); err == nil && info.IsDir() {
+			wtBytes = dirSizeBounded(wt, 200000)
+		}
 
 		if opts.DryRun {
-			if _, _, err := checkCompactWorkspace(dir, m, true); err != nil {
+			if _, _, err := checkCompactWorkspace(dir, m, true, true); err != nil {
 				recordKept(name, st, err.Error())
+				pruneKept(dir, m, result)
 				continue
 			}
 			act := CompactAction{Name: name, State: st, Action: "would_compact", BytesFreed: wtBytes}
@@ -568,8 +637,9 @@ func CompactEndedRuns(opts CompactOptions) (CompactReport, error) {
 			continue
 		}
 
-		if err := compactWorkspace(dir, m); err != nil {
+		if err := compactWorkspaceWithIgnores(dir, m, true); err != nil {
 			recordKept(name, st, err.Error())
+			pruneKept(dir, m, result)
 			continue
 		}
 		act := CompactAction{Name: name, State: st, Action: "compacted", BytesFreed: wtBytes}

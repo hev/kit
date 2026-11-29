@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -122,53 +123,14 @@ func leaseWorkspaceSlot(pool string, cap int) (string, *os.File, func(), error) 
 }
 
 func gcWorkspaceSlots(now time.Time) (int, error) {
-	root := workspaceStatePath("workspace-slots")
-	if root == "" {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
 		return 0, errors.New("checkout slot GC needs a home directory")
 	}
-	pools, err := os.ReadDir(root)
-	if os.IsNotExist(err) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, errors.New("cannot list checkout slot pools")
-	}
-	removed := 0
-	for _, pool := range pools {
-		if !pool.IsDir() {
-			continue
-		}
-		dir := filepath.Join(root, pool.Name())
-		slots, err := os.ReadDir(dir)
-		if err != nil {
-			return removed, errors.New("cannot list checkout slots")
-		}
-		for _, entry := range slots {
-			if !isWorkspaceSlot(entry) {
-				continue
-			}
-			slot := filepath.Join(dir, entry.Name())
-			release, err := platformops.LockPath(slot+".lock", true)
-			if platformops.IsLockBusy(err) {
-				continue
-			}
-			if err != nil {
-				return removed, errors.New("cannot lock checkout slot for GC")
-			}
-			info, statErr := os.Lstat(slot)
-			if statErr == nil && info.IsDir() && now.Sub(info.ModTime()) > 7*24*time.Hour {
-				err = os.RemoveAll(slot)
-				if err == nil {
-					removed++
-				}
-			}
-			release()
-			if err != nil {
-				return removed, errors.New("cannot remove idle checkout slot")
-			}
-		}
-	}
-	return removed, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	removed, _, err := CleanWorkspaceSlots(ctx, home, WorkspaceSlotOptions{Now: now})
+	return removed, err
 }
 
 func cargoWorkspaceEnvironment(env []string, wt, slot string) []string {

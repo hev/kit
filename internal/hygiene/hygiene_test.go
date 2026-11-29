@@ -513,3 +513,126 @@ func TestRunEvictsWorkspaceSlotsOnlyWhileUnderPressure(t *testing.T) {
 	assertCache(newer)
 	assertCache(other)
 }
+
+func TestRunCleansOnlyEligibleWorkspaceSlotCaches(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	pool := filepath.Join(home, ".hev", "workspace-slots", "repo")
+	makeSlot := func(name string, age time.Duration) string {
+		t.Helper()
+		slot := filepath.Join(pool, name)
+		for _, cache := range []string{"cargo-target", "target", "other"} {
+			dir := filepath.Join(slot, cache)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "artifact"), []byte("data"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chtimes(slot, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		return slot
+	}
+	evict := makeSlot("slot-0", 8*24*time.Hour)
+	prune := makeSlot("slot-1", 48*time.Hour)
+	fresh := makeSlot("slot-2", time.Hour)
+	locked := makeSlot("slot-3", 9*24*time.Hour)
+	release, err := platformops.LockPath(locked+".lock", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	// An invalid lock cannot be opened and its path must stay out of reports.
+	bad := makeSlot("slot-4", 48*time.Hour)
+	if err := os.Mkdir(bad+".lock", 0700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if runtime.GOOS != "windows" {
+		if err := os.RemoveAll(filepath.Join(prune, "target")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(prune, "target")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(prune, now.Add(-48*time.Hour), now.Add(-48*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outside, "artifact"), []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := DefaultConfig()
+	r := Runner{
+		Home: home, TempDir: t.TempDir(), DispatchDir: home, OS: "linux",
+		Now:      func() time.Time { return now },
+		DiskFree: func(string) (uint64, error) { return cfg.MinFreeBytes(), nil },
+		CompactRuns: func(dispatch.CompactOptions) (dispatch.CompactReport, error) {
+			return dispatch.CompactReport{}, nil
+		},
+	}
+	state := filepath.Join(stateDir(home), "state.json")
+	if err := writeState(home, State{EvictedSlots: 42}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertExists := func(path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("expected %s to remain: %v", path, err)
+		}
+	}
+	wantCaches := 4
+	if runtime.GOOS != "windows" {
+		wantCaches--
+	}
+	for _, dry := range []bool{true, false} {
+		rep, err := r.Run(context.Background(), cfg, dry)
+		if err != nil || rep.EvictedSlots != 1 || len(rep.PrunedCaches) != wantCaches || rep.BytesFreed != int64(wantCaches*4) {
+			t.Fatalf("dry=%t: unexpected cleanup report %+v, %v", dry, rep, err)
+		}
+		if len(rep.Errors) != 1 || rep.Errors[0] != "cannot inspect workspace slot lock" {
+			t.Fatalf("expected a path-free lock error: %v", rep.Errors)
+		}
+		for _, cache := range rep.PrunedCaches {
+			if filepath.IsAbs(cache.Path) || cache.BytesFreed != 4 {
+				t.Fatalf("unexpected cache report: %+v", cache)
+			}
+		}
+		for _, slot := range []string{fresh, locked, bad} {
+			assertExists(filepath.Join(slot, "cargo-target", "artifact"))
+			assertExists(filepath.Join(slot, "target", "artifact"))
+		}
+		assertExists(filepath.Join(prune, "other", "artifact"))
+		if runtime.GOOS != "windows" {
+			assertExists(filepath.Join(prune, "target"))
+			assertExists(filepath.Join(outside, "artifact"))
+		}
+		if dry {
+			assertExists(filepath.Join(evict, "cargo-target", "artifact"))
+			assertExists(filepath.Join(prune, "cargo-target", "artifact"))
+			if _, err := os.Stat(prune + ".lock"); !os.IsNotExist(err) {
+				t.Fatalf("dry run touched slot lock: %v", err)
+			}
+			if after, err := os.ReadFile(state); err != nil || string(after) != string(before) {
+				t.Fatalf("dry run changed state: %q, %v", after, err)
+			}
+		}
+	}
+	for _, path := range []string{evict, filepath.Join(prune, "cargo-target")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("eligible path remains: %v", err)
+		}
+	}
+	persisted, err := readState(home)
+	if err != nil || persisted.EvictedSlots != 1 {
+		t.Fatalf("idle eviction was not persisted: %+v, %v", persisted, err)
+	}
+}

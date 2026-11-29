@@ -91,11 +91,15 @@ func runHygienePass(ctx context.Context, out io.Writer, dryRun, asJSON bool) err
 	if rep.DryRun {
 		compactVerb = "Would compact"
 		pruneVerb = "Would prune"
-		evictVerb = "Could evict under continued pressure"
+		evictVerb = "Could evict"
 	}
 	fmt.Fprintf(out, "%s dispatch runs (%d): %s\n", compactVerb, len(rep.CompactedRuns), joinOrNone(rep.CompactedRuns))
 	fmt.Fprintf(out, "%s tmp dirs (%d): %s\n", pruneVerb, len(rep.PrunedTmpDirs), joinOrNone(rep.PrunedTmpDirs))
 	fmt.Fprintf(out, "%s workspace slots: %d\n", evictVerb, rep.EvictedSlots)
+	fmt.Fprintf(out, "%s Rust build caches: %d\n", pruneVerb, len(rep.PrunedCaches))
+	for _, cache := range rep.PrunedCaches {
+		fmt.Fprintf(out, "  %s (%s)\n", cache.Path, formatBytes(uint64(cache.BytesFreed)))
+	}
 	apfsLine := rep.APFS.Action
 	if rep.APFS.Reason != "" {
 		apfsLine += " (" + rep.APFS.Reason + ")"
