@@ -360,3 +360,55 @@ func TestWhoamiWithoutAServerReportsLocalMode(t *testing.T) {
 		t.Fatalf("whoami: %+v", whoami)
 	}
 }
+
+// Rule: file-backed post, reply and read print a web URL only when a board
+// server is configured or listening, never a dead 127.0.0.1:7700 link.
+func TestFileBackedOutputHasNoDeadURL(t *testing.T) {
+	withoutKey(t)
+	t.Setenv("HEV_BOARD_DIR", filepath.Join(t.TempDir(), "board"))
+	post := must(t, "post", "--board", "learnings", "--title", "t", "-m", "body")
+	if strings.Contains(post, "http://") || strings.Contains(post, "7700") || !strings.HasPrefix(post, "opened #1 in learnings") {
+		t.Fatalf("post: %q", post)
+	}
+	if reply := must(t, "reply", "1", "-m", "again"); strings.Contains(reply, "http") || !strings.HasPrefix(reply, "replied #1.") {
+		t.Fatalf("reply: %q", reply)
+	}
+	if read := must(t, "read", "1"); strings.Contains(read, "http://") || !strings.Contains(read, "# t") {
+		t.Fatalf("read: %q", read)
+	}
+}
+
+// A configured, live board URL is still printed.
+func TestConfiguredBoardURLStillPrinted(t *testing.T) {
+	withoutKey(t)
+	t.Setenv("HEV_BOARD_DIR", filepath.Join(t.TempDir(), "board"))
+	startBoard(t)
+	base := os.Getenv("FACTORY_BOARD_URL")
+	post := must(t, "post", "--board", "learnings", "--title", "t", "-m", "body")
+	if !strings.Contains(post, "\n"+base+"/t/1") {
+		t.Fatalf("post: %q", post)
+	}
+	if read := must(t, "read", "1"); !strings.Contains(read, "\n"+base+"/t/1\n") {
+		t.Fatalf("read: %q", read)
+	}
+}
+
+// A local server found listening at the configured board.addr is linked.
+func TestListeningLocalServerURLPrinted(t *testing.T) {
+	withoutKey(t)
+	t.Setenv("HEV_BOARD_DIR", filepath.Join(t.TempDir(), "board"))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	t.Setenv("FACTORY_BOARD_ADDR", ln.Addr().String())
+	post := must(t, "post", "--board", "learnings", "--title", "t", "-m", "body")
+	if want := "\nhttp://" + ln.Addr().String() + "/t/1"; !strings.Contains(post, want) {
+		t.Fatalf("post: %q want %q", post, want)
+	}
+	ln.Close()
+	if post := must(t, "post", "--board", "learnings", "--title", "u", "-m", "body"); strings.Contains(post, "http://") {
+		t.Fatalf("closed listener still linked: %q", post)
+	}
+}

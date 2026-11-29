@@ -73,3 +73,28 @@ func TestReview10ReworkNoteCheckedLocally(t *testing.T) {
 		t.Fatal("environment read outside Load")
 	}
 }
+
+// Rule: `log` is an alias of `logs`; other names stay unknown.
+func TestDispatchLogAlias(t *testing.T) {
+	cmd := newDispatchCommand()
+	logs, _, _ := cmd.Find([]string{"logs"})
+	for _, name := range []string{"logs", "log"} {
+		c, rest, err := cmd.Find([]string{name, "run1"})
+		if err != nil || c != logs || len(rest) != 1 {
+			t.Fatalf("%s: %v %v %v", name, c, rest, err)
+		}
+	}
+	if err := logs.Args(logs, []string{"a", "b"}); err == nil {
+		t.Fatal("logs accepted two names")
+	}
+	for _, name := range []string{"logz", "lo", "logss"} {
+		if c, _, err := cmd.Find([]string{name}); err == nil && c != cmd {
+			t.Fatalf("%s resolved to %s", name, c.Name())
+		}
+	}
+	cmd.SetArgs([]string{"logz"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("unknown subcommand accepted")
+	}
+}

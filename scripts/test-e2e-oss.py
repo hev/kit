@@ -189,6 +189,15 @@ def main():
 
 
 def r1_up(H):
+    # Fresh HOME: the storage summary comes first and the 9 missing bundled
+    # skills collapse to one line.
+    (H.path / ".claude").mkdir(exist_ok=True)  # a harness home with no hev skills yet
+    fresh = H.run("s").stdout
+    assert ": missing" not in fresh, fresh
+    skill_lines = [l for l in fresh.splitlines() if l.startswith("skills:")]
+    assert len(skill_lines) == 1 and "0/" in skill_lines[0] and "installed" in skill_lines[0], fresh
+    assert str(H.path / ".hev/traces") in fresh and fresh.index(str(H.path / ".hev/traces")) < fresh.index("skills:"), fresh
+    assert "claude/hev-" not in fresh, fresh
     r = H.run("up", "--non-interactive")
     for s in SURFACES:
         assert (H.path / ".hev" / s).is_dir(), f"~/.hev/{s} missing"
@@ -196,6 +205,10 @@ def r1_up(H):
         assert not (H.path / rel).exists(), f"fresh install created legacy {rel}"
     out = H.run("s").stdout
     assert str(H.path / ".hev/traces") in out, out
+    # Installed skills: still one summary line, per-skill detail under -v.
+    if "skills:" in out and "0/" not in out.split("skills:")[1].split("\n")[0]:
+        assert "claude/hev-" not in out, out
+        assert "claude/hev-" in H.run("s", "-v").stdout
     # Refused: a hosted layer. Kept: the local archive.
     assert "layer configured" not in (r.stdout + out).lower(), out
     cfg = H.path / ".hev/config.toml"
@@ -250,13 +263,22 @@ def r2_read_run(H, run, repo):
     assert "e2e-run" in H.run("dispatch", "ls", "--all").stdout
     show = H.run("dispatch", "show", run).stdout
     assert "d/e2e-run" in show, show
-    H.run("dispatch", "logs", run)
+    logs = H.run("dispatch", "logs", run)
+    assert H.run("dispatch", "log", run).stdout == logs.stdout
+    # Refused: a near-miss name is not a subcommand (it is read as an order file).
+    bad = H.run("dispatch", "logz", check=False)
+    assert bad.returncode != 0 and "no such file" in (bad.stdout + bad.stderr), bad.stderr
     # The commit exists on the run's branch in the test repo.
     log = subprocess.run(["git", "log", "--all", "--format=%s"], cwd=repo, env=H.env, check=True,
                          capture_output=True, text=True).stdout
     assert "e2e change" in log, log
     rv = H.run("review", "run", run)
     assert "fake reviewer: sound" in H.run("review", "ls").stdout + rv.stdout, rv.stdout
+    # The repo column names the local repo by basename and never its path.
+    ls = H.run("review", "ls").stdout
+    assert repo.name in ls and "REDACTED" not in ls, ls
+    for leak in (str(repo), str(repo.parent), str(H.path), "/tmp/", "/home/"):
+        assert leak not in ls, (leak, ls)
 
 
 def r3_traces(H, repo):
@@ -296,6 +318,11 @@ def r4_board(H):
     assert "e2e learning" in H.run("board", "search", "walrus").stdout
     assert "e2e learning" not in H.run("board", "search", "zzzquietnomatch").stdout
     assert "walrus board memory" in H.run("board", "read", tid).stdout
+    # No server runs here yet: no dead localhost link from post, read or reply.
+    posted = (H.path / "board-post.out").read_text()
+    assert "opened #" in posted and "127.0.0.1:7700" not in posted and "http://" not in posted, posted
+    assert "127.0.0.1:7700" not in H.run("board", "read", tid).stdout
+    assert "127.0.0.1:7700" not in H.run("board", "reply", tid, "-m", "no url").stdout
     H.run("board", "reply", tid, "-m", "e2e reply on files")
     assert "e2e reply on files" in H.run("board", "read", tid).stdout
     port = free_port()
@@ -306,6 +333,10 @@ def r4_board(H):
     assert "e2e learning" in body, body
     # Read/write: a post through the CLI shows up in the served API.
     H.run("board", "post", "--board", "feedback", "--title", "after serve", "-m", "second post")
+    # A live server named by FACTORY_BOARD_URL is still linked.
+    linked = H.run("board", "post", "--board", "feedback", "--title", "linked", "-m", "third",
+                   env={"FACTORY_BOARD_URL": url}).stdout
+    assert f"{url}/t/" in linked, linked
     assert "after serve" in http_get(url + "/api/threads?limit=10")[1]
     assert any(f.is_file() for f in (H.path / ".hev/board/threads").rglob("*"))
 

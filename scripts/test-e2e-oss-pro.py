@@ -252,6 +252,8 @@ def fresh_oss(A):
     # hev s names the files archive under ~/.hev/traces.
     r = A.run("s")
     assert str(A.path / ".hev/traces") in r.stdout, r.stdout
+    # The skills section is one summary line, not a line per missing skill.
+    assert r.stdout.count(": missing") == 0, r.stdout
 
 
 def _try_get(url):

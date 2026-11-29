@@ -146,3 +146,35 @@ func TestReviewRedactionAndPrivatePersistence(t *testing.T) {
 		}
 	}
 }
+
+// Rule: a local checkout path shows as its last element, never its parents;
+// remote repository names are kept as they are.
+func TestRepoLabel(t *testing.T) {
+	for in, want := range map[string]string{
+		"/tmp/e2e/smoke-repo":        "smoke-repo",
+		"/home/hev/work/smoke-repo/": "smoke-repo",
+		"/Users/adam/src/kit":        "kit",
+		`C:\Users\adam\src\win-repo`: "win-repo",
+		"hev/kit":                    "hev/kit",
+		"github.com/hev/kit":         "github.com/hev/kit",
+		"kit":                        "kit",
+		"/tmp/..":                    "/tmp/..",
+	} {
+		if got := repoLabel(in); got != want {
+			t.Errorf("repoLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+	s := testStore(t)
+	for _, in := range []string{"/tmp/e2e/smoke-repo", "/home/hev/dispatch/x/smoke-repo"} {
+		r, err := s.Create(Review{Repo: in, HeadSHA: testHead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Repo != "smoke-repo" || strings.Contains(r.Repo, "/") {
+			t.Errorf("stored %q -> %q", in, r.Repo)
+		}
+	}
+	if r, _ := s.Create(Review{Repo: "hev/kit", HeadSHA: testHead}); r.Repo != "hev/kit" {
+		t.Errorf("remote name changed: %q", r.Repo)
+	}
+}
