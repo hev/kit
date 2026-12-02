@@ -35,10 +35,12 @@ func TestPIDInventoryAndNotificationRejectStaleRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, record := range map[string]pidRecord{
-		"worker":   {os.Getpid(), identity},
-		"orch-one": {os.Getpid(), identity},
-		"recycled": {os.Getpid(), "stale-" + identity},
-		"dead":     {0, identity},
+		"worker":        {os.Getpid(), identity},
+		"orch-one":      {os.Getpid(), identity},
+		"orch-recycled": {os.Getpid(), "stale-" + identity},
+		"orch-dead":     {0, identity},
+		"recycled":      {os.Getpid(), "stale-" + identity},
+		"dead":          {0, identity},
 	} {
 		dir := filepath.Join(Root(), name)
 		if err := os.MkdirAll(dir, 0700); err != nil {

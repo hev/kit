@@ -28,6 +28,7 @@ var secretPatterns = []secretPattern{
 	{re: regexp.MustCompile(`(?i)\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|secret)"?\s*[=:]\s*"?)[^\s"',&]{8,}`), repl: "${1}" + redacted},
 	// The ChatGPT account header and its JSON form, whatever the value.
 	{re: regexp.MustCompile(`(?i)\b((?:chatgpt[_-]account[_-]id|account[_-]id)"?\s*[=:]\s*"?)[^\s"',&]{4,}`), repl: "${1}" + redacted},
+	{re: regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`), repl: redacted},
 	// JWTs (OAuth access and id tokens).
 	{re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), repl: redacted},
 }

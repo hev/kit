@@ -2,11 +2,11 @@ package dispatch
 
 import (
 	"context"
-	"fmt"
-	"github.com/hev/kit/internal/hostlabel"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hev/kit/internal/hostlabel"
 )
 
 func notificationEnvironment() []string {
@@ -33,22 +33,16 @@ func notificationHost() string { return hostlabel.Self(hostName) }
 // The external CLI requires a live session and accepts its local session name;
 // the native engine also supports a qualified sender after the session exits.
 func notifyValidationResult(ctx context.Context, args []string, m Meta, r Result) error {
-	if memberRun(m) {
-		push, err := queueMemberNotice(args, m, r)
-		if err != nil {
-			// Owner-side templates still run; the teammate can check show.
-			fmt.Fprintf(os.Stderr, "hev: queue member notice for %s: %v\n", m.Name, err)
-		}
-		if !push {
-			return err
-		}
-	}
+	return notifyDetachedResult(ctx, args, m, r)
+}
+
+func notifyDetachedResult(ctx context.Context, args []string, m Meta, r Result) error {
 	if len(args) == 0 {
-		return nil
+		return Notify(ctx, args, m, r)
 	}
 	for _, arg := range args {
 		if m.Reply == "" && strings.Contains(arg, "{reply}") {
-			return nil
+			return Notify(ctx, args, m, r)
 		}
 	}
 	external := strings.TrimSuffix(filepath.Base(args[0]), ".exe") == "peers"
@@ -57,7 +51,7 @@ func notifyValidationResult(ctx context.Context, args []string, m Meta, r Result
 		return Notify(ctx, args, m, r)
 	}
 	sender := notificationHost() + "/d-" + m.Name
-	live := notificationSessionExists(m.Name)
+	live := State(&r, false) != "died" && notificationSessionExists(m.Name)
 	if external && live {
 		sender = "d-" + m.Name
 	}

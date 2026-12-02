@@ -68,6 +68,70 @@ func TestFOHShowMascot(t *testing.T) {
 	}
 }
 
+func TestFOHOnceSelectsGatewayAlias(t *testing.T) {
+	const key = "hev_0123456789abcdef0123456789abcdef"
+	requests := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request foh.ChatRequest
+		if r.URL.Path != "/v1/inference/chat/completions" || r.Header.Get("Authorization") != "Bearer "+key ||
+			json.NewDecoder(r.Body).Decode(&request) != nil {
+			t.Error("expected an authenticated gateway request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		select {
+		case requests <- request.Model:
+		default:
+			t.Error("unexpected gateway request")
+		}
+		if request.Model == "unavailable-alias" {
+			http.Error(w, "alias unavailable", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprintln(w, "data: [DONE]")
+	}))
+	defer srv.Close()
+	home := t.TempDir()
+	configPath := filepath.Join(home, "config.toml")
+	if err := os.WriteFile(configPath, []byte(fmt.Sprintf("[foh]\nbase_url = %q\nmodel = \"claude-opus-5.5\"\n", srv.URL)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ flag, want string }{
+		{"", "claude-opus-5.5"},
+		{"claude-sonnet-5.5", "claude-sonnet-5.5"},
+		{"catalog-model-2", "catalog-model-2"},
+		{"unavailable-alias", "unavailable-alias"},
+		{"openai/gpt", ""},
+	} {
+		args := []string{"foh", "--once", "ping"}
+		if tc.flag != "" {
+			args = append(args, "--model", tc.flag)
+		}
+		_, stderr, code := runHevChild(t, home, []string{"HEV_API_KEY=" + key, "HEV_CONFIG=" + configPath}, args...)
+		if tc.want == "" {
+			if code == 0 || !strings.Contains(stderr, "unsupported FOH model") || len(requests) != 0 {
+				t.Fatalf("unsupported model should fail before network access: %d, %q", code, stderr)
+			}
+			continue
+		}
+		if tc.flag == "unavailable-alias" {
+			if code == 0 || !strings.Contains(stderr, "alias unavailable") {
+				t.Fatalf("gateway model refusal should surface to the user: %d, %q", code, stderr)
+			}
+		} else if code != 0 {
+			t.Fatalf("gateway alias failed: %d, %q", code, stderr)
+		}
+		select {
+		case got := <-requests:
+			if got != tc.want {
+				t.Fatalf("gateway received %q, want %q", got, tc.want)
+			}
+		default:
+			t.Fatal("gateway received no request")
+		}
+	}
+}
+
 func TestFOHOnce(t *testing.T) {
 	const key = "hev_0123456789abcdef0123456789abcdef"
 	var gotModel, gotAuth string

@@ -135,7 +135,7 @@ func (*Client) ID() string { return "gateway" }
 func (c *Client) Secrets() []string { return []string{c.APIKey} }
 
 func validGatewayModel(model string) bool {
-	return model == DefaultModel || model == summaryModel
+	return model == summaryModel || validChatModel(model)
 }
 
 func (c *Client) timeout() time.Duration {
@@ -242,7 +242,7 @@ type streamChunk struct {
 }
 
 // Stream sends req with stream=true and assembles the SSE response, calling
-// onDelta with text and tool names after redacting the assembled response.
+// onDelta with safe text as frames arrive and tool names after assembly.
 func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta)) (ChatResult, error) {
 	if req.Model == "" {
 		req.Model = DefaultModel
@@ -283,6 +283,15 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 		GatewayAdapter: Scrub(resp.Header.Get("X-Hev-Adapter"), c.APIKey),
 	}
 	var text strings.Builder
+	redactor := streamRedactor{key: c.APIKey}
+	emitText := func(s string) {
+		if s != "" {
+			text.WriteString(s)
+			if onDelta != nil {
+				onDelta(Delta{Text: s})
+			}
+		}
+	}
 	calls := map[int]*ToolCall{}
 	sc := bufio.NewScanner(io.LimitReader(resp.Body, maxResponseBytes))
 	sc.Buffer(make([]byte, 64<<10), maxSSELine)
@@ -310,8 +319,7 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 		}
 		for _, choice := range ch.Choices {
 			if s := choice.Delta.Content; s != "" {
-				text.WriteString(s)
-
+				emitText(redactor.write(s, false))
 			}
 			for _, tc := range choice.Delta.ToolCalls {
 				call := calls[tc.Index]
@@ -341,11 +349,8 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	if err := ctx.Err(); err != nil {
 		return res, c.scrub(fmt.Errorf("club kit inference: stream: %w", err))
 	}
-	// Assemble before scrubbing because an SSE frame can split a credential.
-	res.Content = Scrub(text.String(), c.APIKey)
-	if onDelta != nil && res.Content != "" {
-		onDelta(Delta{Text: res.Content})
-	}
+	emitText(redactor.write("", true))
+	res.Content = text.String()
 	idx := make([]int, 0, len(calls))
 	for i := range calls {
 		idx = append(idx, i)

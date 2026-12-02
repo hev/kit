@@ -173,6 +173,12 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 		if err := dispatch.SweepQueueBackstop(); err != nil {
 			logger.Warn("dispatch queue sweep", "error", captureError("sweep dispatch queue", err))
 		}
+		dispatchCtx, cancelDispatch := context.WithTimeout(ctx, 5*time.Second)
+		err := dispatch.SweepDiedRuns(dispatchCtx)
+		cancelDispatch()
+		if err != nil {
+			logger.Warn("dispatch died-run sweep", "error", captureError("sweep died dispatches", err))
+		}
 		if primaryErr != nil {
 			logger.Error("capture target failed", "target", primaryTarget, "error", primaryErr.Error())
 			status.publish(0, primaryStatus, Status{LastRun: time.Now().UTC(), LastError: primaryErr.Error()})
