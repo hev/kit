@@ -164,8 +164,9 @@ See [peers](https://hevkit.com/docs/peers).
 ## Native FOH harness (optional)
 
 `hev foh` is an optional front-of-house harness built into `hev`: a lean Go
-agent loop routed through OpenRouter in a TUI with a model picker (`Ctrl+M`),
-mid-thread model switching, a composable system prompt and first-class
+agent loop running Ergo through the inference gateway using `hev-core` for
+conversation and `hev-core-summarize` for summaries. The TUI has a composable
+system prompt and first-class
 `hev_dispatch`, `hev_peers`, `hev_board`, `hev_traces` and `hev_status` tools
 rendered as cards. Tools run YOLO (no approval prompts); back-of-house work
 stays on `claude`, `codex` and `agy`. See [hev foh](https://hevkit.com/docs/foh-harness).

@@ -16,7 +16,6 @@ const (
 	EventToolStart                   // a tool call is about to run
 	EventToolResult                  // a tool call finished
 	EventSteer                       // a steer was injected
-	EventModel                       // the active model changed
 	EventUsage                       // token usage for one request
 	EventDone                        // the user turn finished
 	EventError                       // the turn failed
@@ -46,10 +45,11 @@ const SteerPrefix = "[steer from the user, mid-turn] "
 
 // Agent is the streaming multi-turn loop.
 type Agent struct {
-	Provider Provider
-	Tools    *Toolset
-	Session  *SessionLog
-	MaxSteps int
+	Provider    Provider
+	Tools       *Toolset
+	Session     *SessionLog
+	MaxSteps    int
+	LiveContext func() string
 
 	mu      sync.Mutex
 	model   string
@@ -71,23 +71,13 @@ func (a *Agent) Model() string {
 	return a.model
 }
 
-// SetModel hot-swaps the model for the next request; history is kept.
-func (a *Agent) SetModel(id string) {
-	id = strings.TrimSpace(id)
-	a.mu.Lock()
-	from := a.model
-	if id == "" || id == from {
-		a.mu.Unlock()
-		return
+// ProviderFor names the gateway serving the session.
+func (a *Agent) ProviderFor(_ string) string {
+	if a.Provider == nil {
+		return ""
 	}
-	a.model = id
-	turn := a.turn
-	a.mu.Unlock()
-	a.Session.Write(Record{Type: "model_switch", Turn: turn, Model: id, Provider: a.ProviderFor(id), From: from, FromProvider: a.ProviderFor(from)})
+	return a.Provider.ID()
 }
-
-// ProviderFor names the provider that serves model.
-func (a *Agent) ProviderFor(model string) string { return providerFor(a.Provider, model) }
 
 // System is the active system prompt.
 func (a *Agent) System() string {
@@ -174,7 +164,7 @@ func (a *Agent) append(msgs ...Message) {
 	}
 }
 
-func (a *Agent) request() ChatRequest {
+func (a *Agent) request(live string) ChatRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	msgs := make([]Message, 0, len(a.history)+1)
@@ -182,6 +172,16 @@ func (a *Agent) request() ChatRequest {
 		msgs = append(msgs, Message{Role: "system", Content: a.system})
 	}
 	msgs = append(msgs, a.history...)
+	// Keep the first system message and all stored history independent of the
+	// current workspace snapshot. Only the newest user message carries it.
+	if live != "" {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role == "user" {
+				msgs[i].Content = "[Current workspace context]\n" + live + "\n\n[User message]\n" + msgs[i].Content
+				break
+			}
+		}
+	}
 	req := ChatRequest{Model: a.model, Messages: msgs}
 	if a.Tools != nil {
 		req.Tools = a.Tools.Specs()
@@ -192,7 +192,7 @@ func (a *Agent) request() ChatRequest {
 // syncSecrets hands every provider credential loaded so far (including
 // refreshed tokens) to the session log and the tool scrubber.
 func (a *Agent) syncSecrets() {
-	for _, v := range providerSecrets(a.Provider) {
+	for _, v := range ProviderSecrets(a.Provider) {
 		a.Session.AddSecret(v)
 		a.Tools.AddSecret(v)
 	}
@@ -209,6 +209,10 @@ func (a *Agent) injectSteers(steers []string, turn int, emit func(Event)) {
 // Run executes one user turn: stream, run tools, inject steers between tool
 // calls, and repeat until the model answers without tool calls.
 func (a *Agent) Run(ctx context.Context, user string, emit func(Event)) error {
+	return a.run(ctx, user, "", emit)
+}
+
+func (a *Agent) run(ctx context.Context, user, workspace string, emit func(Event)) error {
 	if emit == nil {
 		emit = func(Event) {}
 	}
@@ -217,12 +221,15 @@ func (a *Agent) Run(ctx context.Context, user string, emit func(Event)) error {
 	turn := a.turn
 	cur := a.model
 	a.mu.Unlock()
-	router, routed := a.Provider.(*Router)
-	scoped := routed && router.Has(ProviderScopedInference)
-	if scoped {
-		if _, err := router.Resolve(cur); err != nil {
-			return a.fail(turn, err, emit)
-		}
+	if err := validateTextInput(user); err != nil {
+		return a.fail(turn, err, emit)
+	}
+	live := ""
+	if a.LiveContext != nil {
+		live = a.LiveContext()
+	}
+	if workspace != "" {
+		live = strings.TrimSpace(live + "\n" + workspace)
 	}
 	a.syncSecrets()
 	a.append(Message{Role: "user", Content: user})
@@ -235,10 +242,7 @@ func (a *Agent) Run(ctx context.Context, user string, emit func(Event)) error {
 		if err := ctx.Err(); err != nil {
 			return a.fail(turn, err, emit)
 		}
-		req := a.request()
-		if scoped {
-			req.Model = cur
-		}
+		req := a.request(live)
 		res, err := a.Provider.Stream(ctx, req, func(d Delta) {
 			if d.Text != "" {
 				emit(Event{Kind: EventText, Text: d.Text})
@@ -254,7 +258,7 @@ func (a *Agent) Run(ctx context.Context, user string, emit func(Event)) error {
 		provider := a.ProviderFor(model)
 		a.append(Message{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls})
 		usage := res.Usage
-		a.Session.Write(Record{Type: "assistant", Turn: turn, Role: "assistant", Model: model, Provider: provider, Content: res.Content, ToolCalls: res.ToolCalls, Usage: &usage})
+		a.Session.Write(Record{Type: "assistant", Turn: turn, Role: "assistant", Model: model, Provider: provider, Content: res.Content, ToolCalls: res.ToolCalls, Usage: &usage, GatewayModel: res.GatewayModel, GatewayAdapter: res.GatewayAdapter})
 		emit(Event{Kind: EventUsage, Usage: usage, Model: model})
 		if len(res.ToolCalls) == 0 {
 			if steers := a.takeSteers(); len(steers) > 0 {
@@ -268,7 +272,13 @@ func (a *Agent) Run(ctx context.Context, user string, emit func(Event)) error {
 			emit(Event{Kind: EventToolStart, Call: call})
 			result := a.Tools.Run(ctx, call)
 			a.append(Message{Role: "tool", ToolCallID: call.ID, Name: call.Function.Name, Content: result.Content})
-			a.Session.Write(Record{Type: "tool", Turn: turn, Role: "tool", Model: model, Provider: provider, ToolCallID: call.ID, ToolName: call.Function.Name, Content: result.Content, IsError: result.IsError})
+			record := Record{Type: "tool", Turn: turn, Role: "tool", Model: model, Provider: provider, ToolCallID: call.ID, ToolName: call.Function.Name, Content: result.Content, IsError: result.IsError}
+			if !result.IsError && call.Function.Name == "hev_dispatch" && argField(call.Function.Arguments, "action") == "send" {
+				if run, ok := extractDispatchedRun(call.Function.Arguments, result.Content); ok {
+					record.DispatchOrderID = run.Label()
+				}
+			}
+			a.Session.Write(record)
 			emit(Event{Kind: EventToolResult, Call: call, Result: result})
 			steers := a.takeSteers()
 			if len(steers) == 0 {
@@ -288,7 +298,7 @@ func (a *Agent) Run(ctx context.Context, user string, emit func(Event)) error {
 }
 
 func (a *Agent) fail(turn int, err error, emit func(Event)) error {
-	err = scrubErr(err, providerSecrets(a.Provider)...)
+	err = scrubErr(err, ProviderSecrets(a.Provider)...)
 	if errors.Is(err, context.Canceled) {
 		err = fmt.Errorf("turn cancelled: %w", err)
 	}

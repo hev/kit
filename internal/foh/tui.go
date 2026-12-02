@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -17,22 +16,15 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// CatalogLoader returns the model catalog for the picker.
-type CatalogLoader func(ctx context.Context) ([]Model, CatalogSource, error)
-
 // TUIOptions configures the meta-harness TUI.
 type TUIOptions struct {
-	Agent          *Agent
-	HevCommands    []HevSlashCommand
-	Catalog        CatalogLoader
-	CatalogContext context.Context
-	Favorites      *Favorites
-	Composer       PromptComposer
-	Version        string
-	Cwd            string
-	Workspace      string
-	SummaryModel   string
-	Color          bool
+	Agent       *Agent
+	HevCommands []HevSlashCommand
+	Composer    PromptComposer
+	Version     string
+	Cwd         string
+	Workspace   string
+	Color       bool
 }
 
 type entryKind int
@@ -97,23 +89,20 @@ type TUI struct {
 	escMode  escAbsorbMode
 	escUntil time.Time
 
-	chrome         ChromeSnapshot
-	watched        []watchedRun
-	watchedSteers  []watchedSteer
-	peerActivity   string
-	peerBusy       bool
-	peerLog        []peerExchange
-	pendingAuto    []string
-	callArgs       map[string]struct{ tool, action, args string }
-	models         []Model
-	catalogLoading bool
-	catalogSource  CatalogSource
-	picker         *picker
-	resumer        *resumePicker
-	peers          *peersOverlay
-	steerer        *steerOverlay
-	quitting       bool
-	nativePeer     *nativePeers
+	chrome        ChromeSnapshot
+	watched       []watchedRun
+	watchedSteers []watchedSteer
+	peerActivity  string
+	peerBusy      bool
+	peerLog       []peerExchange
+	pendingAuto   []string
+	callArgs      map[string]struct{ tool, action, args string }
+	usage         Usage
+	resumer       *resumePicker
+	peers         *peersOverlay
+	steerer       *steerOverlay
+	quitting      bool
+	nativePeer    *nativePeers
 }
 
 type resumePicker struct {
@@ -135,15 +124,6 @@ type resumeLoadedMsg struct {
 	err     error
 }
 
-// picker is the in-harness model picker overlay.
-type picker struct {
-	query     string
-	cursor    int
-	focusList bool
-	filtered  []Model
-	note      string
-}
-
 type agentEventMsg struct{ ev Event }
 type agentEventsMsg struct {
 	evs  []Event
@@ -151,11 +131,6 @@ type agentEventsMsg struct {
 }
 type agentDoneMsg struct{ err error }
 type shimmerTickMsg struct{}
-type catalogMsg struct {
-	models []Model
-	source CatalogSource
-	err    error
-}
 
 // NewTUI builds the TUI model.
 func NewTUI(opts TUIOptions) *TUI {
@@ -181,9 +156,6 @@ func NewTUI(opts TUIOptions) *TUI {
 	}
 	in.KeyMap.InsertNewline.SetEnabled(false)
 	in.Focus()
-	if opts.Favorites == nil {
-		opts.Favorites = LoadFavorites("")
-	}
 	return &TUI{
 		opts:     opts,
 		input:    in,
@@ -193,9 +165,9 @@ func NewTUI(opts TUIOptions) *TUI {
 	}
 }
 
-// Init loads the catalog and cluster chrome in the background.
+// Init loads cluster chrome in the background.
 func (m *TUI) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, m.loadCatalog(), m.fetchChrome(), m.scheduleChrome(), m.pollPeers())
+	return tea.Batch(textarea.Blink, m.fetchChrome(), m.scheduleChrome(), m.pollPeers())
 }
 
 func (m *TUI) fetchChrome() tea.Cmd {
@@ -233,31 +205,6 @@ func (m *TUI) syncInputHeight() {
 	m.input.SetHeight(h)
 }
 
-func (m *TUI) loadCatalog() tea.Cmd {
-	if m.opts.Catalog == nil || m.catalogLoading {
-		return nil
-	}
-	m.catalogLoading = true
-	load := m.opts.Catalog
-	parent := m.opts.CatalogContext
-	if parent == nil {
-		parent = context.Background()
-	}
-	timeout := 30 * time.Second
-	if m.opts.Agent != nil {
-		if router, ok := m.opts.Agent.Provider.(*Router); ok && router.Has(ProviderScopedInference) {
-			// Scope loads run in parallel, with three bounded stages per scope.
-			timeout = scopeResolveTimeout + scopeVerifyTimeout + catalogTimeout
-		}
-	}
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(parent, timeout)
-		defer cancel()
-		models, src, err := load(ctx)
-		return catalogMsg{models, src, err}
-	}
-}
-
 func shimmerTick() tea.Cmd {
 	return tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg { return shimmerTickMsg{} })
 }
@@ -292,7 +239,7 @@ func waitEvent(ch <-chan Event) tea.Cmd {
 	}
 }
 
-// Update handles keys, agent events and catalog loads.
+// Update handles keys, agent events and overlays.
 func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case nativePeerTick:
@@ -345,14 +292,6 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.scheduleWatch())
 		}
 		return m, tea.Batch(cmds...)
-	case catalogMsg:
-		m.catalogLoading = false
-		m.models, m.catalogSource = msg.models, msg.source
-		if m.picker != nil {
-			m.picker.note = ""
-			m.refilter()
-		}
-		return m, nil
 	case resumeListMsg:
 		if m.resumer != nil {
 			m.resumer.loading = false
@@ -520,9 +459,6 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case agentDoneMsg:
 		return m, m.finishAgentTurn()
 	case tea.MouseMsg:
-		if m.picker != nil {
-			return m, nil
-		}
 		switch msg.Button {
 		case tea.MouseButtonWheelUp:
 			m.scroll += 3
@@ -531,9 +467,6 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyMsg:
-		if m.picker != nil {
-			return m.updatePicker(msg)
-		}
 		if m.resumer != nil {
 			return m.updateResumePicker(msg)
 		}
@@ -687,6 +620,9 @@ func isCSIParam(r rune) bool {
 }
 
 func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Paste && !m.acceptText(string(msg.Runes)) {
+		return m, nil
+	}
 	switch {
 	case msg.Type == tea.KeyCtrlC:
 		if m.busy && m.cancel != nil {
@@ -728,8 +664,6 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cmdCursor, m.cmdStart = 0, 0
 		m.syncInputHeight()
 		return m, nil
-	case msg.Alt && msg.String() == "alt+m":
-		return m, m.openPicker()
 	case msg.String() == "shift+enter" || msg.String() == "alt+enter" || (msg.Alt && msg.Type == tea.KeyEnter) || msg.Type == tea.KeyCtrlJ:
 		m.input.InsertString("\n")
 		m.syncInputHeight()
@@ -737,7 +671,7 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case msg.Type == tea.KeyEnter: // also Ctrl+M: terminals send the same byte
 		text := strings.TrimLeftFunc(m.input.Value(), unicode.IsSpace)
 		if text == "" {
-			return m, m.openPicker()
+			return m, nil
 		}
 		// Resolve slash-command prefix (e.g. "/dis" -> "/dispatch") when selecting from typeahead.
 		if matches := m.matchingCommands(); len(matches) > 0 {
@@ -748,6 +682,9 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cmdCursor, m.cmdStart = 0, 0
 		m.scroll = 0
 		m.syncInputHeight()
+		if !m.acceptText(text) {
+			return m, nil
+		}
 		if strings.HasPrefix(text, "/") || strings.HasPrefix(text, ":") {
 			return m, m.command(text)
 		}
@@ -785,6 +722,14 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.cmdCursor, m.cmdStart = 0, 0
 	m.syncInputHeight()
 	return m, cmd
+}
+
+func (m *TUI) acceptText(text string) bool {
+	if err := validateTextInput(text); err != nil {
+		m.entries = append(m.entries, entry{kind: entryError, text: err.Error()})
+		return false
+	}
+	return true
 }
 
 func (m *TUI) system(text string) {
@@ -830,7 +775,6 @@ var slashCommands = []slashCmd{
 	{Name: "/steer", Summary: "steer a BOH run or orchestrator (--urgent|--halt|--redirect)", TakesArg: true},
 	{Name: "/peers", Summary: "list live peers, view exchanges, or /peers TARGET MSG", TakesArg: true},
 	{Name: "/resume", Summary: "resume a local session (hev, claude, codex, agy, pi)", TakesArg: true},
-	{Name: "/model", Summary: "pick or switch model", TakesArg: true},
 	{Name: "/prompt", Summary: "show the composed system prompt"},
 	{Name: "/reload", Summary: "recompose the system prompt"},
 	{Name: "/clear", Summary: "start a new thread"},
@@ -941,11 +885,11 @@ func (m *TUI) renderCommandSuggestions(width int) string {
 	return lipgloss.NewStyle().Padding(0, 1).Render(strings.Join(lines, "\n"))
 }
 
-const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline · Ctrl+M model picker · PgUp/PgDn or wheel scroll
+const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline · PgUp/PgDn or wheel scroll
 /dispatch [task]          plan & send a dispatch order (watched automatically)
 /peers [target message]   list live peers & exchanges, or message a peer directly
 /resume [query]           resume a local session from hev, claude, codex, agy or pi
-/model [slug]             pick or switch model       /prompt  show composed system prompt
+/prompt                   show composed system prompt
 /reload                   recompose the prompt       /clear   new thread       /help  this help
 /quit                     exit                       Ctrl+O   expand hev cards  Ctrl+C cancel / quit
 Type / to browse hev CLI commands. Use ↑/↓ to select and Tab to complete.`
@@ -1015,12 +959,6 @@ func (m *TUI) command(text string) tea.Cmd {
 			"If this is a simple smoke/test order, compose a concrete order (with ## Acceptance) and dispatch it now via hev_dispatch send. " +
 			"If this is an involved task, draft the full order plan (host, repo, base, harness, ## Acceptance) and confirm with me before sending."
 		return m.startTurn(prompt)
-	case "/model":
-		if arg != "" {
-			m.switchModel(arg)
-			return nil
-		}
-		return m.openPicker()
 	case "/prompt":
 		parts, err := m.opts.Composer.Parts()
 		if err != nil {
@@ -1083,9 +1021,21 @@ func (m *TUI) runAgentTurn(text string) tea.Cmd {
 	ch := make(chan Event, 256)
 	m.events = ch
 	agent := m.opts.Agent
+	var workspace []string
+	if status := renderChrome(m.chrome, false); status != "" {
+		workspace = append(workspace, "cluster activity: "+status)
+	}
+	if len(m.watched) > 0 {
+		var orders []string
+		for _, run := range m.watched {
+			orders = append(orders, run.Label())
+		}
+		workspace = append(workspace, "watched dispatches: "+strings.Join(orders, ", "))
+	}
+	live := Scrub(strings.Join(workspace, "\n"), ProviderSecrets(agent.Provider)...)
 	go func() {
 		defer close(ch)
-		_ = agent.Run(ctx, text, func(ev Event) {
+		_ = agent.run(ctx, text, live, func(ev Event) {
 			select {
 			case ch <- ev:
 			case <-ctx.Done():
@@ -1262,6 +1212,8 @@ func (m *TUI) applyEvent(ev Event) tea.Cmd {
 				return tea.Batch(cmds...)
 			}
 		}
+	case EventUsage:
+		m.usage = ev.Usage
 	case EventSteer:
 		if m.nativePeer != nil && m.nativePeer.steering == ev.Text {
 			m.nativePeer.steering = ""
@@ -1406,25 +1358,6 @@ func (m *TUI) resumePickerView(width, height int) string {
 	return b.String()
 }
 
-// --- model picker ---
-
-func (m *TUI) openPicker() tea.Cmd {
-	m.picker = &picker{}
-	m.refilter()
-	if m.models == nil {
-		m.picker.note = "loading catalog…"
-		return m.loadCatalog()
-	}
-	return nil
-}
-
-func (m *TUI) catalog() []Model {
-	if len(m.models) > 0 {
-		return m.models
-	}
-	return StarterModels
-}
-
 // fuzzyScore scores a subsequence match of q in s; -1 when q does not match.
 func fuzzyScore(q, s string) int {
 	q, s = strings.ToLower(q), strings.ToLower(s)
@@ -1450,151 +1383,6 @@ func fuzzyScore(q, s string) int {
 	}
 	return score
 }
-
-func (m *TUI) refilter() {
-	p := m.picker
-	type scored struct {
-		m     Model
-		score int
-		fav   bool
-		order int
-	}
-	seen := map[string]bool{}
-	var rows []scored
-	add := func(model Model, order int) {
-		if seen[model.ID] {
-			return
-		}
-		seen[model.ID] = true
-		s := fuzzyScore(p.query, model.ID)
-		for _, field := range []string{model.Name, model.ProviderID()} {
-			if n := fuzzyScore(p.query, field); n > s {
-				s = n
-			}
-		}
-		if s >= 0 {
-			rows = append(rows, scored{model, s, m.opts.Favorites.Has(model.ID), order})
-		}
-	}
-	for i, model := range m.catalog() {
-		add(model, i)
-	}
-	// Favorites missing from the catalog still show, under the provider
-	// their ID implies.
-	for i, id := range m.opts.Favorites.IDs {
-		add(Model{ID: id, PromptPrice: -1, CompletionPrice: -1}, len(m.catalog())+i)
-	}
-	sort.SliceStable(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
-		if a.fav != b.fav {
-			return a.fav
-		}
-		if a.score != b.score {
-			return a.score > b.score
-		}
-		return a.order < b.order
-	})
-	p.filtered = p.filtered[:0]
-	for _, r := range rows {
-		p.filtered = append(p.filtered, r.m)
-	}
-	if p.cursor >= len(p.filtered) {
-		p.cursor = max(0, len(p.filtered)-1)
-	}
-}
-
-func (m *TUI) toggleFavorite() {
-	p := m.picker
-	if len(p.filtered) == 0 {
-		return
-	}
-	id := p.filtered[p.cursor].ID
-	on, err := m.opts.Favorites.Toggle(id)
-	switch {
-	case err != nil:
-		p.note = "could not save favorites"
-	case on:
-		p.note = "★ starred " + id
-	default:
-		p.note = "unstarred " + id
-	}
-	m.refilter()
-	for i, model := range p.filtered {
-		if model.ID == id {
-			p.cursor = i
-		}
-	}
-}
-
-func (m *TUI) switchModel(id string) {
-	from := m.opts.Agent.Model()
-	if id == from {
-		m.system("model unchanged: " + id)
-		return
-	}
-	m.opts.Agent.SetModel(id)
-	text := "⇄ model " + from + " → " + id
-	if fp, tp := m.opts.Agent.ProviderFor(from), m.opts.Agent.ProviderFor(id); fp != tp {
-		text += " (" + fp + " → " + tp + ")"
-	}
-	m.entries = append(m.entries, entry{kind: entrySystem, text: text})
-}
-
-func (m *TUI) updatePicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	p := m.picker
-	switch msg.Type {
-	case tea.KeyEsc, tea.KeyCtrlC:
-		m.picker = nil
-		return m, nil
-	case tea.KeyEnter:
-		if len(p.filtered) > 0 {
-			m.switchModel(p.filtered[p.cursor].ID)
-		}
-		m.picker = nil
-		return m, nil
-	case tea.KeyUp, tea.KeyCtrlP:
-		p.cursor = max(0, p.cursor-1)
-	case tea.KeyDown, tea.KeyCtrlN:
-		p.cursor = min(max(0, len(p.filtered)-1), p.cursor+1)
-	case tea.KeyTab:
-		p.focusList = !p.focusList
-	case tea.KeyCtrlF:
-		m.toggleFavorite()
-	case tea.KeyBackspace:
-		if p.query != "" {
-			r := []rune(p.query)
-			p.query = string(r[:len(r)-1])
-			p.cursor = 0
-			m.refilter()
-		}
-		p.focusList = false
-	case tea.KeyRunes, tea.KeySpace:
-		s := string(msg.Runes)
-		if msg.Type == tea.KeySpace {
-			s = " "
-		}
-		if p.focusList {
-			switch s {
-			case "f":
-				m.toggleFavorite()
-				return m, nil
-			case "j":
-				p.cursor = min(max(0, len(p.filtered)-1), p.cursor+1)
-				return m, nil
-			case "k":
-				p.cursor = max(0, p.cursor-1)
-				return m, nil
-			}
-			p.focusList = false
-		}
-		p.query += s
-		p.cursor = 0
-		m.refilter()
-	}
-	return m, nil
-}
-
-// --- view ---
 
 // Hevmind dark palette (hevmind.com/brand):
 // Eight tokens. Burnt orange #E25822 is the only color; everything else is
@@ -1634,7 +1422,7 @@ func (m *TUI) splash() string {
 		"workspace  " + ws,
 		"model      " + userStyle.Render(model) + dimStyle.Render(" via "+m.opts.Agent.ProviderFor(model)),
 		"",
-		dimStyle.Render("Ctrl+M model picker · /prompt · /help"),
+		dimStyle.Render("/prompt · /help"),
 		dimStyle.Render("hev kit runs without permissions. It's your responsibility to secure your compute."),
 	}, "\n"))
 	m.splashCache = lipgloss.JoinHorizontal(lipgloss.Top, mascot, "   ", info)
@@ -1765,52 +1553,6 @@ func (m *TUI) renderEntry(e *entry, width int, streaming bool) string {
 	return ""
 }
 
-func (m *TUI) pickerView(height int) string {
-	p := m.picker
-	var b strings.Builder
-	focus := "search"
-	if p.focusList {
-		focus = "list (f star · j/k move)"
-	}
-	src := string(m.catalogSource)
-	if src == "" {
-		src = string(SourceStarter)
-	}
-	b.WriteString(badge.Render("model picker") + dimStyle.Render(fmt.Sprintf("  %d models · %s · focus %s", len(p.filtered), src, focus)) + "\n")
-	caret := "▏"
-	if m.opts.Color {
-		caret = lipgloss.NewStyle().Foreground(accent).Render(caret)
-	}
-	b.WriteString("search › " + p.query + caret + "\n")
-	rows := max(3, height-4)
-	start := 0
-	if p.cursor >= rows {
-		start = p.cursor - rows + 1
-	}
-	for i := start; i < len(p.filtered) && i < start+rows; i++ {
-		model := p.filtered[i]
-		star := "  "
-		if m.opts.Favorites.Has(model.ID) {
-			star = lipgloss.NewStyle().Foreground(accent).Render("★ ")
-		}
-		cur := "  "
-		line := fmt.Sprintf("%-44s %6s  %s", ansi.Truncate(model.ID, 44, "…"), model.ContextLabel(), model.Badge())
-		if model.ID == m.opts.Agent.Model() {
-			line += "  (active)"
-		}
-		if i == p.cursor {
-			cur = lipgloss.NewStyle().Foreground(accent).Render("› ")
-			line = lipgloss.NewStyle().Bold(true).Render(line)
-		}
-		b.WriteString(cur + star + line + "\n")
-	}
-	if p.note != "" {
-		b.WriteString(sysStyle.Render(p.note) + "\n")
-	}
-	b.WriteString(dimStyle.Render("Enter select · Ctrl+F star · Tab focus list · Esc close"))
-	return b.String()
-}
-
 func (m *TUI) horizontalRule(width int) string {
 	line := strings.Repeat("─", max(10, width))
 	if !m.opts.Color {
@@ -1912,14 +1654,18 @@ func (m *TUI) statusChromeBar(width int) string {
 		if m.busy {
 			left = dimStyle.Render("Enter steers · Ctrl+C cancels")
 		} else {
-			left = dimStyle.Render("/dispatch · Ctrl+M model · Shift+Enter newline · /help")
+			left = dimStyle.Render("/dispatch · Shift+Enter newline · /help")
 		}
+	}
+	if m.usage.PromptTokens > 0 {
+		hit := 100 * float64(m.usage.CachedTokens) / float64(m.usage.PromptTokens)
+		right = fmt.Sprintf("%d in / %d out · %.0f%% cached · ", m.usage.PromptTokens, m.usage.CompletionTokens, hit) + right
 	}
 	lw := lipgloss.Width(left)
 	rw := lipgloss.Width(right)
 	gap := inner - lw - rw
 	if gap < 2 {
-		return " " + ansi.Truncate(left+"  "+right, inner, "…")
+		return " " + ansi.Truncate(left, max(0, inner-rw-2), "…") + "  " + ansi.Truncate(right, min(rw, inner-2), "…")
 	}
 	return " " + left + strings.Repeat(" ", gap) + right
 }
@@ -1954,12 +1700,6 @@ func (m *TUI) View() string {
 	}
 	if status := m.peerStatus(innerWidth); status != "" {
 		footer = status + "\n" + footer
-	}
-	if m.picker != nil {
-		header := " " + m.headerBar()
-		room := max(3, m.height-lipgloss.Height(header)-lipgloss.Height(footer)-2)
-		body := lipgloss.NewStyle().Padding(0, 1).Render(m.pickerView(room))
-		return header + "\n\n" + body + "\n" + footer
 	}
 	if m.resumer != nil {
 		header := " " + m.headerBar()

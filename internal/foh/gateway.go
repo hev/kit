@@ -51,10 +51,39 @@ type FunctionSpec struct {
 
 // Usage is the token accounting the provider reports for one request.
 type Usage struct {
-	PromptTokens     int     `json:"prompt_tokens"`
-	CompletionTokens int     `json:"completion_tokens"`
-	TotalTokens      int     `json:"total_tokens"`
-	Cost             float64 `json:"cost,omitempty"`
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+	CachedTokens     int `json:"cached_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens"`
+	ReasoningTokens  int `json:"reasoning_tokens"`
+}
+
+func (u *Usage) UnmarshalJSON(data []byte) error {
+	type totals Usage
+	wire := struct {
+		*totals
+		Prompt struct {
+			Cached  *int `json:"cached_tokens"`
+			Written *int `json:"cache_write_tokens"`
+		} `json:"prompt_tokens_details"`
+		Completion struct {
+			Reasoning *int `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
+	}{totals: (*totals)(u)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.Prompt.Cached != nil {
+		u.CachedTokens = *wire.Prompt.Cached
+	}
+	if wire.Prompt.Written != nil {
+		u.CacheWriteTokens = *wire.Prompt.Written
+	}
+	if wire.Completion.Reasoning != nil {
+		u.ReasoningTokens = *wire.Completion.Reasoning
+	}
+	return nil
 }
 
 // ChatRequest is one streamed completion request.
@@ -66,11 +95,13 @@ type ChatRequest struct {
 
 // ChatResult is an assembled streamed response.
 type ChatResult struct {
-	Model        string
-	Content      string
-	ToolCalls    []ToolCall
-	FinishReason string
-	Usage        Usage
+	Model          string
+	Content        string
+	ToolCalls      []ToolCall
+	FinishReason   string
+	GatewayModel   string
+	GatewayAdapter string
+	Usage          Usage
 }
 
 // Delta is one streamed piece of a response: text or a tool call fragment.
@@ -87,65 +118,24 @@ const (
 	maxResponseBytes      = 32 << 20
 )
 
-// Client is an OpenRouter (OpenAI-compatible) streaming client. It is the
-// openrouter Provider.
+// Client is a streaming client for the FOH inference gateway.
 type Client struct {
 	BaseURL string
-	// Catalog lists the models; nil uses a default cache-backed Catalog.
-	Catalog *Catalog
 	APIKey  string
 	HTTP    *http.Client
-	// Timeout bounds each request; zero uses DefaultRequestTimeout.
 	Timeout time.Duration
-	// Referer and Title identify kit to OpenRouter's app attribution.
-	Referer, Title string
 }
 
-func refuseRedirect(*http.Request, []*http.Request) error {
-	return http.ErrUseLastResponse
-}
-
-// NewClient returns a client for baseURL with key.
 func NewClient(baseURL, key string) *Client {
-	key = strings.TrimSpace(key)
-	httpClient := &http.Client{}
-	if isKitScopedKey(key) {
-		httpClient.CheckRedirect = refuseRedirect
-	}
-	return &Client{BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), APIKey: key, HTTP: httpClient,
-		Referer: "https://hevkit.com", Title: "hev foh"}
+	return &Client{BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), APIKey: strings.TrimSpace(key)}
 }
 
-func (c *Client) isHostedInference() bool {
-	return isHostedInferenceKey(c.APIKey)
-}
+func (*Client) ID() string { return "gateway" }
 
-func (c *Client) backendName() string {
-	if c.isHostedInference() {
-		return "club kit inference"
-	}
-	return "openrouter"
-}
-
-// ID is ProviderOpenRouter.
-func (c *Client) ID() string { return ProviderOpenRouter }
-
-// Secrets is the API key, for scrubbing.
 func (c *Client) Secrets() []string { return []string{c.APIKey} }
 
-// Models lists the cached OpenRouter catalog, each model stamped openrouter.
-func (c *Client) Models(ctx context.Context, refresh bool) ([]Model, CatalogSource, error) {
-	cat := c.Catalog
-	if cat == nil {
-		cat = &Catalog{Client: c}
-	}
-	models, src, err := cat.Models(ctx, refresh)
-	out := make([]Model, len(models))
-	for i, m := range models {
-		m.Provider = ProviderOpenRouter
-		out[i] = m
-	}
-	return out, src, err
+func validGatewayModel(model string) bool {
+	return model == DefaultModel || model == summaryModel
 }
 
 func (c *Client) timeout() time.Duration {
@@ -156,18 +146,12 @@ func (c *Client) timeout() time.Duration {
 }
 
 func (c *Client) httpClient() *http.Client {
+	client := http.Client{}
 	if c.HTTP != nil {
-		if c.isHostedInference() && c.HTTP.CheckRedirect == nil {
-			cp := *c.HTTP
-			cp.CheckRedirect = refuseRedirect
-			return &cp
-		}
-		return c.HTTP
+		client = *c.HTTP
 	}
-	if c.isHostedInference() {
-		return &http.Client{CheckRedirect: refuseRedirect}
-	}
-	return http.DefaultClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
 }
 
 func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -178,15 +162,7 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 	if err != nil {
 		return nil, c.scrub(err)
 	}
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-	if c.Referer != "" {
-		req.Header.Set("HTTP-Referer", c.Referer)
-	}
-	if c.Title != "" {
-		req.Header.Set("X-Title", c.Title)
-	}
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	return req, nil
 }
 
@@ -218,10 +194,10 @@ func extractErrorMessage(b []byte) string {
 
 // statusError reads a bounded, scrubbed error body.
 func (c *Client) statusError(resp *http.Response) error {
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
-	msg := extractErrorMessage(b)
-	if !c.isHostedInference() {
-		return c.scrub(fmt.Errorf("openrouter: %s: %s", resp.Status, msg))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
+	msg := ""
+	if err == nil && len(b) <= maxErrorBody {
+		msg = extractErrorMessage(b)
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return c.scrub(fmt.Errorf("club kit inference: %s: redirect refused to protect credentials", resp.Status))
@@ -266,20 +242,28 @@ type streamChunk struct {
 }
 
 // Stream sends req with stream=true and assembles the SSE response, calling
-// onDelta for each text fragment and each tool call start.
+// onDelta with text and tool names after redacting the assembled response.
 func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta)) (ChatResult, error) {
+	if req.Model == "" {
+		req.Model = DefaultModel
+	}
+	if !validGatewayModel(req.Model) {
+		return ChatResult{}, errors.New("unsupported FOH gateway model")
+	}
+	if err := validateChatInput(req.Messages); err != nil {
+		return ChatResult{}, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 	body, err := json.Marshal(struct {
 		ChatRequest
 		Stream        bool `json:"stream"`
 		StreamOptions any  `json:"stream_options"`
-		Usage         any  `json:"usage"`
-	}{req, true, map[string]bool{"include_usage": true}, map[string]bool{"include": true}})
+	}{req, true, map[string]bool{"include_usage": true}})
 	if err != nil {
 		return ChatResult{}, err
 	}
-	hreq, err := c.newRequest(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(body))
+	hreq, err := c.newRequest(ctx, http.MethodPost, "/v1/inference/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return ChatResult{}, err
 	}
@@ -293,7 +277,11 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	if resp.StatusCode/100 != 2 {
 		return ChatResult{}, c.statusError(resp)
 	}
-	res := ChatResult{Model: req.Model}
+	res := ChatResult{
+		Model:          req.Model,
+		GatewayModel:   Scrub(resp.Header.Get("X-Hev-Model"), c.APIKey),
+		GatewayAdapter: Scrub(resp.Header.Get("X-Hev-Adapter"), c.APIKey),
+	}
 	var text strings.Builder
 	calls := map[int]*ToolCall{}
 	sc := bufio.NewScanner(io.LimitReader(resp.Body, maxResponseBytes))
@@ -301,7 +289,7 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	for sc.Scan() {
 		line := sc.Text()
 		if !strings.HasPrefix(line, "data:") {
-			continue // comments (": OPENROUTER PROCESSING"), event names, blanks
+			continue // comments, event names, blanks
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
@@ -312,10 +300,10 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 			continue
 		}
 		if ch.Error != nil {
-			return res, c.scrub(fmt.Errorf("%s: %s", c.backendName(), ch.Error.Message))
+			return res, c.scrub(fmt.Errorf("club kit inference: %s", ch.Error.Message))
 		}
 		if ch.Model != "" {
-			res.Model = ch.Model
+			res.Model = Scrub(ch.Model, c.APIKey)
 		}
 		if ch.Usage != nil {
 			res.Usage = *ch.Usage
@@ -323,9 +311,7 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 		for _, choice := range ch.Choices {
 			if s := choice.Delta.Content; s != "" {
 				text.WriteString(s)
-				if onDelta != nil {
-					onDelta(Delta{Text: s})
-				}
+
 			}
 			for _, tc := range choice.Delta.ToolCalls {
 				call := calls[tc.Index]
@@ -337,29 +323,29 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 					call.ID = tc.ID
 				}
 				if tc.Function.Name != "" {
-					started := call.Function.Name == ""
 					call.Function.Name += tc.Function.Name
-					if started && onDelta != nil {
-						onDelta(Delta{ToolName: call.Function.Name})
-					}
 				}
 				call.Function.Arguments += tc.Function.Arguments
 			}
 			if choice.FinishReason != nil {
-				res.FinishReason = *choice.FinishReason
+				res.FinishReason = Scrub(*choice.FinishReason, c.APIKey)
 			}
 		}
 	}
 	if err := sc.Err(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return res, c.scrub(fmt.Errorf("%s: stream: %w", c.backendName(), ctxErr))
+			return res, c.scrub(fmt.Errorf("club kit inference: stream: %w", ctxErr))
 		}
-		return res, c.scrub(fmt.Errorf("%s: stream: %w", c.backendName(), err))
+		return res, c.scrub(fmt.Errorf("club kit inference: stream: %w", err))
 	}
 	if err := ctx.Err(); err != nil {
-		return res, c.scrub(fmt.Errorf("%s: stream: %w", c.backendName(), err))
+		return res, c.scrub(fmt.Errorf("club kit inference: stream: %w", err))
 	}
-	res.Content = text.String()
+	// Assemble before scrubbing because an SSE frame can split a credential.
+	res.Content = Scrub(text.String(), c.APIKey)
+	if onDelta != nil && res.Content != "" {
+		onDelta(Delta{Text: res.Content})
+	}
 	idx := make([]int, 0, len(calls))
 	for i := range calls {
 		idx = append(idx, i)
@@ -372,6 +358,12 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 		}
 		if call.Function.Arguments == "" {
 			call.Function.Arguments = "{}"
+		}
+		call.ID = Scrub(call.ID, c.APIKey)
+		call.Function.Name = Scrub(call.Function.Name, c.APIKey)
+		call.Function.Arguments = Scrub(call.Function.Arguments, c.APIKey)
+		if onDelta != nil && call.Function.Name != "" {
+			onDelta(Delta{ToolName: call.Function.Name})
 		}
 		res.ToolCalls = append(res.ToolCalls, call)
 	}

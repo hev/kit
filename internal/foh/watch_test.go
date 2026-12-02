@@ -84,7 +84,7 @@ func TestTUIScrollAndSlashTypeahead(t *testing.T) {
 	// 1. Typing "/" shows all slash commands.
 	typeText(m, "/")
 	v := plain(m)
-	for _, want := range []string{"/dispatch", "/model", "/prompt", "/help"} {
+	for _, want := range []string{"/dispatch", "/prompt", "/help"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("typeahead for '/' missing %q:\n%s", want, v)
 		}

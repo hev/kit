@@ -144,13 +144,13 @@ func TestHevSlashPaletteAndNativePrecedence(t *testing.T) {
 	}
 	typeText(m, "/")
 	matches := m.matchingCommands()
-	if len(matches) != 33 || !slices.Equal(matches[:len(slashCommands)], slashCommands) ||
-		matches[10].Group != "Cluster:" || matches[32].Group != "Other:" {
+	if len(matches) != len(slashCommands)+23 || !slices.Equal(matches[:len(slashCommands)], slashCommands) ||
+		matches[len(slashCommands)].Group != "Cluster:" || matches[len(matches)-1].Group != "Other:" {
 		t.Fatalf("palette order or deduplication wrong: %+v", matches)
 	}
 	for i := range matches {
 		rows := strings.Split(m.renderCommandSuggestions(100), "\n")
-		if len(rows) != 9 || !strings.Contains(rows[8], "… 25 more · type to filter") {
+		if len(rows) != 9 || !strings.Contains(rows[8], fmt.Sprintf("… %d more · type to filter", len(matches)-8)) {
 			t.Fatalf("at cursor %d, palette rows = %v", i, rows)
 		}
 		if !slices.ContainsFunc(rows[:8], func(row string) bool {
@@ -183,7 +183,5 @@ func TestHevSlashPaletteAndNativePrecedence(t *testing.T) {
 	if cmd := submit(m, "/help"); cmd != nil || m.entries[len(m.entries)-1].detail != helpText {
 		t.Fatal("Cobra shadowed native /help")
 	}
-	if cmd := submit(m, "/model"); cmd != nil || m.picker == nil {
-		t.Fatal("Cobra shadowed native /model")
-	}
+
 }
