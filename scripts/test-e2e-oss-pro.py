@@ -414,9 +414,8 @@ def coworker_and_boh(B, BOH, stub, root):
     stop(bserve)
     accounts = {q["account"] for q in stub.requests if q["namespace"] == "team-board"}
     assert {"alice", "bob", "boh"} <= accounts, accounts
-    # Wait for the run's supervisor to leave the private tmux server.
-    wait_for(lambda: subprocess.run(["tmux", "has-session", "-t", "d-boh-admitted"], env=BOH.env,
-                                    capture_output=True).returncode != 0, "supervisor exits")
+    # Wait for the run's supervisor to release its process record.
+    wait_for(lambda: not (BOH.path / ".hev/orders/boh-admitted/supervisor.json").exists(), "supervisor exits")
 
 
 def pty_session(H, args, answers, timeout=60):

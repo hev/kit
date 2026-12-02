@@ -161,21 +161,19 @@ func TestR167ReworkDuringFinishingSupervisor(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "order.md"), []byte(good), 0600)
 	_ = WriteJSON(filepath.Join(dir, "meta.json"), Meta{Order: o, Start: time.Now().UTC()})
 	_ = WriteJSON(filepath.Join(dir, "result.json"), Result{Start: time.Now().UTC(), End: time.Now().UTC(), ExitCode: 0})
-	// The finishing supervisor still owns d-done1 while its deferred sweep runs.
-	if out, err := tmuxCommand("new-session", "-d", "-s", "d-done1", "sleep 60").CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
+	// The finishing supervisor still owns its slot while its deferred sweep runs.
+	if err := writePID(dir); err != nil {
+		t.Fatal(err)
 	}
-	defer tmuxCommand("kill-session", "-t", "=d-done1").Run()
 	live, _ := liveNames()
-	t.Logf("tmux live=%v", live)
 	_ = addReservations(live)
 	t.Logf("after addReservations live=%v", live)
 	_, err := Handle(Request{Action: "rework", Name: "done1", Note: "again"})
-	t.Logf("rework while session alive: %v", err)
+	t.Logf("rework while supervisor alive: %v", err)
 	_, statErr := os.Stat(filepath.Join(dir, "result.json"))
 	t.Logf("result.json present after failed rework: %v", statErr == nil)
 	if err == nil || !strings.Contains(err.Error(), "stop running order before rework") {
-		t.Errorf("rework admitted while the run's tmux session is still alive: %v", err)
+		t.Errorf("rework admitted while the run's supervisor is still alive: %v", err)
 	}
 }
 
@@ -283,6 +281,12 @@ func TestR167ConcurrentSweepersRespectCapAndFIFO(t *testing.T) {
 	// and the rest wait in their original order.
 	got := slices.Sorted(slices.Values(started))
 	if want := slices.Sorted(slices.Values(order[:2])); !slices.Equal(got, want) {
+		for _, name := range order[:2] {
+			var result Result
+			if readJSON(filepath.Join(Root(), name, "result.json"), &result) == nil {
+				t.Logf("%s admission result: %s", name, result.Error)
+			}
+		}
 		t.Errorf("expected FIFO heads %v to start, got %v", order[:2], started)
 	}
 	rest, _ := queueEntries()

@@ -14,10 +14,7 @@ import (
 
 func TestPeerSendLiveAndEndedNeverReworks(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	tmux := filepath.Join(bin, "tmux")
-	os.WriteFile(tmux, []byte("#!/bin/sh\necho d-example\n"), 0700)
+	liveFixture(t, "example")
 	dir := filepath.Join(Root(), "example")
 	os.MkdirAll(filepath.Join(dir, "wt"), 0700)
 	WriteJSON(filepath.Join(dir, "meta.json"), Meta{Order: Order{Name: "example"}, Branch: "d/example"})
@@ -27,7 +24,9 @@ func TestPeerSendLiveAndEndedNeverReworks(t *testing.T) {
 	if err != nil || r.Message != "delivered to run inbox" {
 		t.Fatal(r, err)
 	}
-	os.WriteFile(tmux, []byte("#!/bin/sh\nexit 0\n"), 0700)
+	if err := os.Remove(filepath.Join(dir, "supervisor.json")); err != nil {
+		t.Fatal(err)
+	}
 	r, err = Handle(Request{Action: "peer-send", Name: "example", Note: "ended message"})
 	if err != nil || !strings.Contains(r.Message, "held") {
 		t.Fatal(r, err)
@@ -165,12 +164,8 @@ func TestValidationNotificationDetachedSender(t *testing.T) {
 			t.Setenv("PEERS_SELF", "oven")
 			t.Setenv("HEV_PEERS_BACKEND", "external-backend")
 			t.Setenv("NOTIFY_LOG", log)
-			tmux := "#!/bin/sh\nexit 1\n"
 			if live {
-				tmux = "#!/bin/sh\necho d-example\n"
-			}
-			if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(tmux), 0700); err != nil {
-				t.Fatal(err)
+				liveFixture(t, "example")
 			}
 			script := `#!/bin/sh
 [ -z "$TMUX_PANE" ] && [ -z "$PEERS_FROM" ] || exit 1

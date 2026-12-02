@@ -20,8 +20,7 @@ func interruptHarness(dir string) error {
 	return syscall.Kill(p.PID, syscall.SIGINT)
 }
 
-// startDetached starts c in its own session so it outlives the supervisor's
-// tmux session.
+// startDetached starts c in its own session so it outlives its launching supervisor.
 func startDetached(c *exec.Cmd) error {
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := c.Start(); err != nil {

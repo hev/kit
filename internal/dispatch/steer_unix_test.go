@@ -386,11 +386,7 @@ func TestSteerOrchestratorHaltWithoutHooksInterrupts(t *testing.T) {
 // hev steer notes all land in the same receipt flow, once each.
 func TestLegacyMessagesAreNoteReceipts(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nif [ \"$3\" = list-sessions ]; then echo d-say-receipts; fi\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	liveFixture(t, "say-receipts")
 	name := "say-receipts"
 	dir := filepath.Join(Root(), name)
 	os.MkdirAll(filepath.Join(dir, "wt"), 0700)

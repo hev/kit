@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,7 +16,7 @@ import (
 
 // TestSwarmEndToEnd runs a whole swarm through real dispatch admission on a
 // temporary root: real git worktrees and branches against a local origin, a
-// fake harness in the test's private tmux server, and the reconcile tick
+// fake supervisor in its own process, and the reconcile tick
 // with the swarm's own identity. No model is called.
 func TestSwarmEndToEnd(t *testing.T) {
 	swarmHome(t)
@@ -41,18 +42,34 @@ func TestSwarmEndToEnd(t *testing.T) {
 	git(repo, "remote", "add", "origin", origin)
 	git(repo, "push", "-u", "origin", "main")
 
-	// The fake harness is a tmux session that runs until its run is stopped
-	// or the test finishes it.
 	oldLauncher := runLauncher
 	t.Cleanup(func() { runLauncher = oldLauncher })
 	launched := map[string]int{}
+	children := map[string]*exec.Cmd{}
 	runLauncher = func(dir, name string) error {
 		launched[name]++
 		_ = os.Remove(filepath.Join(dir, "finish"))
-		script := fmt.Sprintf("while [ ! -e %s ] && [ ! -e %s ]; do sleep 0.05; done", Quote(filepath.Join(dir, "stop")), Quote(filepath.Join(dir, "finish")))
-		return tmuxCommand("new-session", "-d", "-s", "d-"+name, "-c", filepath.Join(dir, "wt"), script).Run()
+		c := exec.Command("/bin/sh", "-c", `
+attempts=0
+while [ "$attempts" -lt 600 ]; do
+    attempts=$((attempts + 1))
+    if [ -e stop ]; then
+        printf '%s\n' '{"exit_code":143,"stopped":true,"end":"2026-01-01T00:00:00Z"}' > result.json.tmp
+        mv result.json.tmp result.json
+        exit
+    fi
+    [ ! -e finish ] || exit
+    sleep 0.05
+done
+`)
+		c.Dir = dir
+		if err := startDetachedSupervisor(c, dir); err != nil {
+			return err
+		}
+		children[name] = c
+		t.Cleanup(func() { _ = c.Process.Kill() })
+		return nil
 	}
-	t.Cleanup(func() { _ = tmuxCommand("kill-server").Run() })
 	gone := func(name string) {
 		t.Helper()
 		for i := 0; i < 100; i++ {
@@ -94,7 +111,7 @@ func TestSwarmEndToEnd(t *testing.T) {
 		if e := WriteJSON(filepath.Join(dir, "result.json"), Result{ExitCode: 1, Start: time.Now().UTC(), End: time.Now().UTC(), Branch: "d/" + name, Error: "harness exited 1"}); e != nil {
 			t.Fatal(e)
 		}
-		if e := tmuxCommand("kill-session", "-t", "=d-"+name).Run(); e != nil {
+		if e := children[name].Process.Kill(); e != nil {
 			t.Fatal(e)
 		}
 		gone(name)

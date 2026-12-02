@@ -237,8 +237,7 @@ def dispatch_worker(H, repo):
     wait_for(lambda: (run_dir / "status.md").exists() and (run_dir / "status.md").read_text().strip().endswith("done"),
              "worker status done")
     wait_for(lambda: (run_dir / "result.json").exists(), "result.json")
-    wait_for(lambda: subprocess.run(["tmux", "has-session", "-t", "d-e2e-run"], env=H.env,
-                                    capture_output=True).returncode != 0, "supervisor exits")
+    wait_for(lambda: not (run_dir / "supervisor.json").exists(), "supervisor exits")
     return "e2e-run"
 
 

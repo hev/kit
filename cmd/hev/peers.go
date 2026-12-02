@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/hev/kit/internal/dispatch"
 	"github.com/hev/kit/internal/hooks"
 	"github.com/hev/kit/internal/peers"
 	"github.com/hev/kit/internal/peers/compat"
@@ -84,6 +85,14 @@ func newPeersCommand(pinned bool) *cobra.Command {
 		}
 		if len(args) > 0 && (args[0] == "list" || args[0] == "show") {
 			args = append([]string{map[string]string{"list": "ls", "show": "read"}[args[0]]}, args[1:]...)
+		}
+		scope.Dispatch = func(action, name, note string) (string, error) {
+			q := dispatch.Request{Action: action, Name: name, Note: note}
+			if scope.Enabled {
+				q.WorkspaceName = selected.Name
+			}
+			r, err := dispatch.Handle(q)
+			return r.Log, err
 		}
 		if code := compat.MainScoped(args, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr(), func(m compat.Message) {
 			hooks.ObservePeerMessage(c.Context(), hooks.PeerMessage{

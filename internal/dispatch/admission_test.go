@@ -120,6 +120,13 @@ func TestTargetRepoAdmissionAllowsFetch(t *testing.T) {
 			if _, err := command("", "git", "clone", origin, repo); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := command(origin, "git", "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "--allow-empty", "-m", "Remote change"); err != nil {
+				t.Fatal(err)
+			}
+			want, err := command(origin, "git", "rev-parse", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
 			cfg := filepath.Join(t.TempDir(), "dispatch.toml")
 			t.Setenv("HEV_DISPATCH_CONFIG", cfg)
 			policy := ""
@@ -139,8 +146,11 @@ func TestTargetRepoAdmissionAllowsFetch(t *testing.T) {
 			if err == nil || strings.Contains(err.Error(), "not admitted") {
 				t.Fatalf("expected missing base after admission: %v", err)
 			}
-			if _, err = os.Stat(filepath.Join(repo, ".git", "FETCH_HEAD")); err != nil {
-				t.Fatalf("fetch not reached: %v", err)
+			if got, err := command(repo, "git", "rev-parse", "origin/main"); err != nil || got != want {
+				t.Fatalf("fetch did not update the remote tracking ref: %s, %v", got, err)
+			}
+			if _, err := os.Stat(filepath.Join(repo, ".git", "FETCH_HEAD")); !os.IsNotExist(err) {
+				t.Fatalf("parallel admission must not write FETCH_HEAD: %v", err)
 			}
 		})
 	}

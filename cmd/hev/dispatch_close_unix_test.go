@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/dispatch"
+	"github.com/hev/kit/internal/testenv"
 )
 
 const oldTrace = "0d98d96d1f5acba898a8b922b80f0a92"
@@ -25,11 +26,7 @@ func closeHost(t *testing.T) string {
 	for _, k := range []string{"TRACEPARENT", "HEV_TRACE_ID", "HEV_ORCHESTRATOR"} {
 		t.Setenv(k, "")
 	}
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho d-busy\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testenv.LiveSupervisor(t, filepath.Join(dispatch.Root(), "busy"))
 	cfg := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.WriteFile(cfg, []byte("[hosts.here]\nlocal = true\ncap = 1\n"), 0600); err != nil {
 		t.Fatal(err)

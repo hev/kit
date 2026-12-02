@@ -21,7 +21,7 @@ import (
 // process's console or job object: not an SSH session's, and not the job an
 // orchestrator round's harness runs in. hev registers the task, runs it,
 // confirms the supervisor's process record, and removes the task when the
-// supervisor exits or is stopped. Other platforms use tmux and never call
+// supervisor exits or is stopped. Unix uses detached processes and never calls
 // these functions; the logic is shared so every platform tests it.
 
 // taskScheduler is Task Scheduler on Windows; tests replace it.

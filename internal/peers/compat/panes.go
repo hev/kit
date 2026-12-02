@@ -16,7 +16,9 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"encoding/json"
 	"github.com/hev/kit/internal/harness"
+	"github.com/hev/kit/internal/hevpaths"
 )
 
 // Row is one pane, managed runner or headless run (the reference's row dict).
@@ -31,6 +33,7 @@ type Row struct {
 	AgentPID                  int
 	Headless                  bool
 	Dispatch                  string
+	DetachedRun               bool
 	Role                      string
 	TmuxIdentity              string
 	Managed                   *Obj
@@ -287,6 +290,7 @@ func (p *P) panes(includeExcluded bool) []*Row {
 			orphans = append(orphans, pid)
 		}
 	}
+	rows = p.withDetachedRuns(rows)
 	where := p.cwds(orphans)
 	for _, pid := range orphans {
 		rows = append(rows, &Row{ID: fmt.Sprintf("pid:%d", pid), Session: fmt.Sprintf("pid:%d", pid), PID: pid,
@@ -308,6 +312,50 @@ func (p *P) panes(includeExcluded bool) []*Row {
 // --- reading a pane's state ---------------------------------------------------
 
 var workingRE = regexp.MustCompile(`^. ([\p{L}]+)… \((\d+)([smh])`)
+
+var detachedRunName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// The order directory provides an address even when no terminal was created.
+func (p *P) withDetachedRuns(rows []*Row) []*Row {
+	if p.scope.Dispatch == nil {
+		return rows
+	}
+	root := hevpaths.Dir(hevpaths.Orders)
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !detachedRunName.MatchString(name) || strings.HasPrefix(name, "o-") {
+			continue
+		}
+		session := "d-" + name
+		found := false
+		for _, row := range rows {
+			if row.Session == session {
+				found = true
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		dir := filepath.Join(root, name)
+		var meta struct {
+			Harness  string           `json:"harness"`
+			Imported bool             `json:"imported"`
+			Forward  *json.RawMessage `json:"forward"`
+		}
+		body, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+		if err != nil || json.Unmarshal(body, &meta) != nil || meta.Harness == "" || meta.Imported || meta.Forward != nil {
+			continue
+		}
+		row := &Row{ID: session, Session: session, Dispatch: name, DetachedRun: true,
+			Agent: meta.Harness, Cwd: filepath.Join(dir, "wt"), Headless: true, Role: "boh"}
+		if !p.scope.Enabled || p.scope.Workspace.AllowsHost(p.selfLabel()) && p.scope.AllowsLocal(row) {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
 
 func isWorking(line string) bool {
 	if strings.Contains(strings.ToLower(line), "esc to interrupt") {

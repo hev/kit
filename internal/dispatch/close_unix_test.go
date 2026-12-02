@@ -120,9 +120,7 @@ func TestCloseRefusesRunningAndUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho d-busy\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	liveFixture(t, "busy")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if _, err := Handle(Request{Action: "close", Name: "busy", Note: "x"}); err == nil || !strings.Contains(err.Error(), "stop running order before close") {
 		t.Fatalf("running: %v", err)

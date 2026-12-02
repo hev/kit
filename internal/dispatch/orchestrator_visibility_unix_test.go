@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,7 +22,7 @@ func TestOrchestratorProcessHelper(t *testing.T) {
 	}
 	// The supervisor delivers queued notices; never exec a real transport here.
 	d.Notify = func(context.Context, OrchestratorNotice) error { return nil }
-	if e := SuperviseOrchestrator(context.Background(), "release-train", d); e != nil {
+	if e := SuperviseOrchestratorProcess(context.Background(), "release-train", d); e != nil {
 		t.Fatal(e)
 	}
 }
@@ -37,11 +36,9 @@ func waitOrch(t *testing.T, condition func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
-func TestOrchestratorTmuxRestSayAndStopLifecycle(t *testing.T) {
-	if _, e := exec.LookPath("tmux"); e != nil {
-		t.Skip("tmux unavailable")
-	}
+func TestOrchestratorDetachedRestSayAndStopLifecycle(t *testing.T) {
 	orchHome(t)
+	rejectTmux(t)
 	s := applyOrch(t)
 	s.Harness = "codex"
 	// Update the applied harness without changing other validated defaults.
@@ -63,19 +60,21 @@ func TestOrchestratorTmuxRestSayAndStopLifecycle(t *testing.T) {
 	if _, e := launchOrchestratorDetached(exe, s.Name); e != nil {
 		t.Fatal(e)
 	}
-	t.Cleanup(func() { _ = tmuxCommand("kill-session", "-t", "=o-"+s.Name).Run() })
+	dir := OrchestratorDir(s.Name)
+	t.Cleanup(func() {
+		if p, live := liveProcessRecord(filepath.Join(dir, "supervisor.json")); live {
+			if proc, err := os.FindProcess(p.PID); err == nil {
+				_ = proc.Kill()
+			}
+		}
+	})
+	if n, err := LiveOrchestrators(); err != nil || n != 1 {
+		t.Fatalf("immediate orchestrator inventory: %d, %v", n, err)
+	}
 	waitOrch(t, func() bool {
 		st, e := orchestratorState(s.Name)
 		return e == nil && st.Rounds == 1 && st.State == "waiting" && !st.Next.IsZero()
 	})
-	out, e := tmuxCommand("display-message", "-p", "-t", "=o-"+s.Name+":", "#{@peers-role}|#{pane_title}").Output()
-	if e != nil || strings.TrimSpace(string(out)) != "orchestrator|"+s.Goal {
-		t.Fatal(string(out), e)
-	}
-	pane, e := tmuxCommand("capture-pane", "-p", "-t", "=o-"+s.Name+":").Output()
-	if e != nil || !strings.Contains(string(pane), "next wake:") {
-		t.Fatal("rest placeholder missing", string(pane), e)
-	}
 	if e := SayOrchestrator(s.Name, "inspect early"); e != nil {
 		t.Fatal(e)
 	}
@@ -90,7 +89,7 @@ func TestOrchestratorTmuxRestSayAndStopLifecycle(t *testing.T) {
 	if e := OrchestratorControl(s.Name, "stop", ""); e != nil {
 		t.Fatal(e)
 	}
-	waitOrch(t, func() bool { return tmuxCommand("has-session", "-t", "=o-"+s.Name).Run() != nil })
+	waitOrch(t, func() bool { return !supervisorLive(dir) })
 	st, e := orchestratorState(s.Name)
 	if e != nil || st.State != "stopped" {
 		t.Fatal(st, e)

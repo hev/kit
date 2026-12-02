@@ -36,7 +36,7 @@ func (p *P) sendTo(target string, rows []*Row, header, message, sender string, f
 	if pane.Agent == "" {
 		return nil, "", refuse("%s is a plain shell, not an agent; use tmux send-keys if you really mean to type there", target)
 	}
-	if pane.Agent == "pi" && (pane.Dispatch != "" || pane.Headless || !p.inboxOn(pane.Session)) {
+	if pane.Agent == "pi" && !pane.DetachedRun && (pane.Dispatch != "" || pane.Headless || !p.inboxOn(pane.Session)) {
 		return nil, "", refuse("%s runs PI; peers requires a registered inbox session and never types into PI (including --force)", target)
 	}
 	if !participates(pane.Role) {
@@ -101,6 +101,10 @@ func (p *P) sendTo(target string, rows []*Row, header, message, sender string, f
 		cp.inboxReceipt = receipt
 		pane = &cp
 		st = "inbox"
+	case pane.DetachedRun:
+		if _, err := p.scope.Dispatch("peer-send", pane.Dispatch, text); err != nil {
+			return nil, "", err
+		}
 	case pane.Dispatch != "":
 		if !which("hev") {
 			return nil, "", refuse("%s is hev dispatch run %s, but hev isn't on PATH here", target, pane.Dispatch)
@@ -238,7 +242,7 @@ func (p *P) cmdSend(args []string) {
 	remoteFrom := os.Getenv("PEERS_REMOTE_FROM")
 	args[0] = p.relayAlias(args[0], p.panes(false))
 	host, target := splitHost(args[0])
-	if host != "" {
+	if host != "" && host != p.selfLabel() && host != p.hostLabel {
 		w, err := p.whoami(p.panes(false))
 		if err != nil && remoteFrom == "" {
 			p.die(err.Error())

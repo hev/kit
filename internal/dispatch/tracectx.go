@@ -116,8 +116,7 @@ func DetectCaller() Caller {
 }
 
 // CallerSession names the caller's own terminal session, such as a FOH tmux
-// session. The CLI sets it: dispatch's own tmux use is confined to its
-// private socket, and the caller's session lives on the caller's server.
+// session on the caller's own server. The CLI sets it.
 var CallerSession func() string
 
 // InheritedTrace is the trace context of the calling process, as set by a
