@@ -61,6 +61,8 @@ func writeProcessRecord(path string, pid int) error {
 func writePID(dir string) error {
 	return writeProcessRecord(filepath.Join(dir, "supervisor.json"), os.Getpid())
 }
+func processRecordLiveContext(_ context.Context, path string) bool { return processRecordLive(path) }
+
 func processRecordLive(path string) bool {
 	var p pidRecord
 	if readJSON(path, &p) != nil {

@@ -113,6 +113,7 @@ type Result struct {
 	Error             string    `json:"error,omitempty"`
 	RepeatReason      string    `json:"repeat_reason,omitempty"`
 	NotifyError       string    `json:"notify_error,omitempty"`
+	DiedNoticeStart   time.Time `json:"died_notice_start,omitzero"`
 	// Outcome is the worker's final marker: done, blocked or needs-decision.
 	Outcome   string     `json:"outcome,omitempty"`
 	Key       string     `json:"key,omitempty"`
@@ -274,6 +275,17 @@ func notify(ctx context.Context, args []string, m Meta, r Result, native bool) e
 }
 
 func noticeSummary(m Meta, r Result) string {
+	if State(&r, false) == "died" {
+		host := m.Host
+		if host == "" {
+			host = notificationHost()
+		}
+		branch := r.Branch
+		if branch == "" {
+			branch = m.Branch
+		}
+		return fmt.Sprintf("supervisor died on %s for %s (branch %s). Last status: hev dispatch show %s --host %s. Log: hev dispatch logs %s --host %s", host, m.Name, branch, m.Name, host, m.Name, host)
+	}
 	summary := fmt.Sprintf("exit=%d", r.ExitCode)
 	if outcome := outcomeSummary(r); outcome != "" {
 		summary = outcome + "; " + summary
@@ -357,6 +369,10 @@ func superviseRound(name string) (superviseErr error) {
 
 	defer os.Remove(filepath.Join(dir, "harness.json"))
 	resultPath := filepath.Join(dir, "result.json")
+	// Record the attempt before harness setup, which can itself be interrupted.
+	if e := WriteJSON(resultPath, r); e != nil {
+		return e
+	}
 	wt := filepath.Join(dir, "wt")
 	log, e := os.OpenFile(filepath.Join(dir, "log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if e != nil {

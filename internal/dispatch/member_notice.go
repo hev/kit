@@ -38,11 +38,11 @@ func memberNoticeDir(sender string) string {
 	return filepath.Join(Root(), ".member-notices", hex.EncodeToString([]byte(sender)))
 }
 
-func lockMemberNotices(dir string) (func(), error) {
+func lockMemberNotices(dir string, nonblocking bool) (func(), error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
-	return platformops.LockPath(filepath.Join(dir, "notices.lock"), false)
+	return platformops.LockPath(filepath.Join(dir, "notices.lock"), nonblocking)
 }
 
 // queueMemberNotice records the notice a push would carry and reports whether
@@ -79,7 +79,7 @@ func queueMemberNotice(args []string, m Meta, r Result) (bool, error) {
 		n.Attention = &a
 	}
 	dir := memberNoticeDir(m.Sender)
-	unlock, e := lockMemberNotices(dir)
+	unlock, e := lockMemberNotices(dir, state == "died")
 	if e != nil {
 		return push, e
 	}
@@ -163,7 +163,7 @@ func PendingMemberNotices(sender string) ([]OrchestratorNotice, error) {
 	if !exists(dir) {
 		return []OrchestratorNotice{}, nil
 	}
-	unlock, e := lockMemberNotices(dir)
+	unlock, e := lockMemberNotices(dir, false)
 	if e != nil {
 		return nil, e
 	}
@@ -194,7 +194,7 @@ func AckMemberNotices(sender string, ids []string) error {
 	if !exists(dir) {
 		return nil
 	}
-	unlock, e := lockMemberNotices(dir)
+	unlock, e := lockMemberNotices(dir, false)
 	if e != nil {
 		return e
 	}
