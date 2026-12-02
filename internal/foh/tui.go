@@ -967,7 +967,7 @@ func (m *TUI) command(text string) tea.Cmd {
 			return nil
 		}
 		if arg == "" {
-			m.system("Use /model <alias> to choose " + chatModelChoices)
+			m.system("Use /model <alias> to select a gateway model. The default is " + DefaultModel + ".")
 		} else if err := m.opts.Agent.setModel(arg); err != nil {
 			m.system(err.Error())
 		} else {

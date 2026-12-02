@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -169,18 +170,16 @@ func validateClientTarget(baseURL, key string) error {
 	return validateHostedBaseURL(baseURL)
 }
 
-const chatModelChoices = "hev-core, claude-opus-5.5, or claude-sonnet-5.5"
+var (
+	gatewayAliasPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$`)
+	errChatModel        = errors.New("unsupported FOH model: use an unqualified gateway alias, such as hev-core")
+)
 
+// The gateway owns the alias catalog. Limit user selections to plain alias
+// names so they cannot name another provider or expose a credential.
 func validChatModel(model string) bool {
-	switch model {
-	case DefaultModel, "claude-opus-5.5", "claude-sonnet-5.5":
-		return true
-	default:
-		return false
-	}
+	return len(model) <= 64 && model != summaryModel && gatewayAliasPattern.MatchString(model) && Scrub(model) == model
 }
-
-var errChatModel = errors.New("unsupported FOH model: choose " + chatModelChoices)
 
 // ResolveModel validates startup selection, including explicit credential scopes.
 func (c Config) ResolveModel(flag string) (string, error) {

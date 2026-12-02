@@ -70,7 +70,7 @@ func TestFOHShowMascot(t *testing.T) {
 
 func TestFOHOnceSelectsGatewayAlias(t *testing.T) {
 	const key = "hev_0123456789abcdef0123456789abcdef"
-	requests := make(chan string, 3)
+	requests := make(chan string, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request foh.ChatRequest
 		if r.URL.Path != "/v1/inference/chat/completions" || r.Header.Get("Authorization") != "Bearer "+key ||
@@ -84,6 +84,10 @@ func TestFOHOnceSelectsGatewayAlias(t *testing.T) {
 		default:
 			t.Error("unexpected gateway request")
 		}
+		if request.Model == "unavailable-alias" {
+			http.Error(w, "alias unavailable", http.StatusBadRequest)
+			return
+		}
 		fmt.Fprintln(w, "data: [DONE]")
 	}))
 	defer srv.Close()
@@ -95,6 +99,8 @@ func TestFOHOnceSelectsGatewayAlias(t *testing.T) {
 	for _, tc := range []struct{ flag, want string }{
 		{"", "claude-opus-5.5"},
 		{"claude-sonnet-5.5", "claude-sonnet-5.5"},
+		{"catalog-model-2", "catalog-model-2"},
+		{"unavailable-alias", "unavailable-alias"},
 		{"openai/gpt", ""},
 	} {
 		args := []string{"foh", "--once", "ping"}
@@ -108,7 +114,11 @@ func TestFOHOnceSelectsGatewayAlias(t *testing.T) {
 			}
 			continue
 		}
-		if code != 0 {
+		if tc.flag == "unavailable-alias" {
+			if code == 0 || !strings.Contains(stderr, "alias unavailable") {
+				t.Fatalf("gateway model refusal should surface to the user: %d, %q", code, stderr)
+			}
+		} else if code != 0 {
 			t.Fatalf("gateway alias failed: %d, %q", code, stderr)
 		}
 		select {

@@ -64,6 +64,15 @@ func TestFOHModelSelectionWithKeyScopes(t *testing.T) {
 	}
 }
 
+func TestFOHRejectsNonAliasModelNames(t *testing.T) {
+	t.Setenv("HEV_FOH_MODEL", "")
+	for _, model := range []string{"openai/gpt", "provider:model", summaryModel, "sk-" + strings.Repeat("a", 32), strings.Repeat("a", 65)} {
+		if _, err := (Config{}).ResolveModel(model); !errors.Is(err, errChatModel) || strings.Contains(err.Error(), model) {
+			t.Fatalf("expected a safe invalid-model error, got %v", err)
+		}
+	}
+}
+
 func TestFOHModelSwitchKeepsCredentialScope(t *testing.T) {
 	const current = "scope/work/hev-core"
 	agent := NewAgent(nil, nil, current, "")
