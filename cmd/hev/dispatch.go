@@ -278,11 +278,10 @@ func newDispatchCommand() *cobra.Command {
 						return err
 					}
 					if r.AttachHost == nil {
-						break
+						return dispatchAttach(cmd, name, r.LogPath)
 					}
 					h = *r.AttachHost
 				}
-				return dispatchAttach(cmd, h, name)
 			}
 
 			q := dispatch.Request{Action: action, Name: name, Cap: h.Cap}
@@ -589,8 +588,12 @@ func startDispatch(cmd *cobra.Command, c dispatch.Config, h dispatch.Host, o dis
 	return nil
 }
 
-func dispatchAttach(cmd *cobra.Command, _ dispatch.Host, name string) error {
-	fmt.Fprintf(cmd.OutOrStdout(), "Log: ~/dispatch/%s/log\nUse hev dispatch logs %s -f\n", name, name)
+func dispatchAttach(cmd *cobra.Command, name, logPath string) error {
+	if logPath == "" {
+		// Older receivers return the route without the log location.
+		logPath = "~/dispatch/" + name + "/log"
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Log: %s\nUse hev dispatch logs %s -f\n", logPath, name)
 	return nil
 }
 

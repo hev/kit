@@ -133,6 +133,7 @@ type Response struct {
 	SecretMeter     *secrets.MeterReading `json:"secret_meter,omitempty"`
 	SecretSummary   []secrets.SummaryRow  `json:"secret_summary,omitempty"`
 	AttachHost      *Host                 `json:"attach_host,omitempty"`
+	LogPath         string                `json:"log_path,omitempty"`
 	ImportRefused   bool                  `json:"import_refused,omitempty"`
 	History         *History              `json:"history,omitempty"`
 	Offset          int64                 `json:"offset,omitempty"`
@@ -714,6 +715,15 @@ func Handle(q Request) (r Response, handleErr error) {
 			return r, err
 		}
 		r.AttachHost = m.Forward
+		if m.Forward == nil {
+			logPath := filepath.Join(dir, "log")
+			if home, err := os.UserHomeDir(); err == nil {
+				if rel, err := filepath.Rel(home, logPath); err == nil && filepath.IsLocal(rel) {
+					logPath = "~/" + filepath.ToSlash(rel)
+				}
+			}
+			r.LogPath = logPath
+		}
 		return r, nil
 	}
 	if readJSON(filepath.Join(dir, "meta.json"), &m) == nil && m.Forward != nil {

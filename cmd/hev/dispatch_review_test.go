@@ -11,14 +11,17 @@ import (
 func TestAttachDirectsEveryHostToLogs(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("TMUX", "inside-tmux")
-	for _, host := range []dispatch.Host{{Local: true}, {OS: "linux", SSH: "example"}, {OS: "windows"}} {
+	for _, tc := range []struct{ path, want string }{
+		{"~/.hev/orders/sample/log", "~/.hev/orders/sample/log"},
+		{"", "~/dispatch/sample/log"},
+	} {
 		var out bytes.Buffer
 		cmd := &cobra.Command{}
 		cmd.SetOut(&out)
-		if err := dispatchAttach(cmd, host, "sample"); err != nil {
+		if err := dispatchAttach(cmd, "sample", tc.path); err != nil {
 			t.Fatal(err)
 		}
-		if got := out.String(); got != "Log: ~/dispatch/sample/log\nUse hev dispatch logs sample -f\n" {
+		if got := out.String(); got != "Log: "+tc.want+"\nUse hev dispatch logs sample -f\n" {
 			t.Fatal(got)
 		}
 	}

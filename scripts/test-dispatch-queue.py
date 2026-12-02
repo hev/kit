@@ -79,7 +79,8 @@ with tempfile.TemporaryDirectory(prefix="kq-", dir="/tmp") as tmp:
         # was still running with a gated harness.
         assert any(r["name"] == "first" and r["state"] == "running" for r in inventory())
         wait_for(lambda: starts() == ["first"], "first start")
-        assert "Use hev dispatch logs first -f" in cli("attach", "first")
+        assert cli("attach", "first").splitlines() == [
+            "Log: ~/.hev/orders/first/log", "Use hev dispatch logs first -f"]
         assert "position 1" in submit("second")
         assert "position 2" in submit("third")
         rows = inventory()
