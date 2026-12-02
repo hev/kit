@@ -400,20 +400,28 @@ func TestTUITextOnlyAndGatewayStatus(t *testing.T) {
 	p := &scripted{replies: []ChatResult{{Content: "ack"}}}
 	m, _ := newTestTUI(t, p)
 	m.Update(key(tea.KeyCtrlM))
-	if cmd := submit(m, "/model openai/gpt"); cmd != nil || !strings.Contains(plain(m), "unknown command /model") {
-		t.Fatal("model picker still available")
+	if cmd := submit(m, "/model openai/gpt"); cmd != nil || !strings.Contains(plain(m), "unsupported FOH model") || m.opts.Agent.Model() != DefaultModel {
+		t.Fatal("provider-qualified model changed the active alias")
 	}
 	typeText(m, "Describe ")
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("data:image/png;base64,cG5n")})
 	if m.input.Value() != "Describe " || !strings.Contains(plain(m), "Ergo accepts text only") {
 		t.Fatal("image paste changed the draft or failed to show a refusal")
 	}
-	if cmd := submit(m, "this image: ![photo](https://example.com/photo.png)"); cmd != nil || m.busy {
-		t.Fatal("image attachment started inference")
+	m.input.Reset()
+	if cmd := submit(m, "/model claude-sonnet-5.5"); cmd != nil || m.opts.Agent.Model() != "claude-sonnet-5.5" {
+		t.Fatal("gateway alias did not become active")
 	}
-	drain(t, m, submit(m, "Describe photo.png based on its name"))
-	if len(p.requests) != 1 {
-		t.Fatalf("wanted one text request, got %d", len(p.requests))
+	const link = "this image: ![photo](https://example.com/photo.png)"
+	m.input.Reset()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune(link)})
+	if m.input.Value() != link {
+		t.Fatal("pasted markdown link was rejected")
+	}
+	_, cmd := m.Update(key(tea.KeyEnter))
+	drain(t, m, cmd)
+	if len(p.requests) != 1 || p.requests[0].Model != "claude-sonnet-5.5" || p.requests[0].Messages[len(p.requests[0].Messages)-1].Content != link {
+		t.Fatal("markdown link did not reach the selected gateway alias")
 	}
 	m.applyEvent(Event{Kind: EventUsage, Usage: Usage{PromptTokens: 100, CompletionTokens: 12, CachedTokens: 75}})
 	if got := ansi.Strip(m.statusChromeBar(80)); !strings.Contains(got, "100 in / 12 out · 75% cached") {

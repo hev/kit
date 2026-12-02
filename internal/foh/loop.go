@@ -71,6 +71,24 @@ func (a *Agent) Model() string {
 	return a.model
 }
 
+// setModel changes the alias within the current gateway and credential scope.
+func (a *Agent) setModel(alias string) error {
+	if !validChatModel(alias) {
+		return errChatModel
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.model = withModelAlias(a.model, alias)
+	return nil
+}
+
+func withModelAlias(model, alias string) string {
+	if i := strings.LastIndexByte(model, '/'); strings.HasPrefix(model, scopedModelPrefix) && i >= len(scopedModelPrefix) {
+		return model[:i+1] + alias
+	}
+	return alias
+}
+
 // ProviderFor names the gateway serving the session.
 func (a *Agent) ProviderFor(_ string) string {
 	if a.Provider == nil {

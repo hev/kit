@@ -22,7 +22,7 @@ const (
 )
 
 var (
-	ErrScopeSelection  = errors.New("select a configured account and workspace via --model scope/<name>/hev-core")
+	ErrScopeSelection  = errors.New("select a configured account and workspace: set [foh].model or pass --model scope/<name>/hev-core (replace <name> with a [[foh.key_scopes]] name)")
 	scopeNamePattern   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	hostedTokenPattern = regexp.MustCompile(`^(hev|hvl)_[A-Za-z0-9]{32}$`)
 )
@@ -82,10 +82,14 @@ func validScopeID(id string) bool {
 func (*scopedInference) ID() string { return "club-kit-scoped" }
 
 func (p *scopedInference) scope(model string) (KeyScope, string, error) {
+	return selectScope(p.scopes, model)
+}
+
+func selectScope(scopes []KeyScope, model string) (KeyScope, string, error) {
 	selector, ok := strings.CutPrefix(strings.TrimSpace(model), scopedModelPrefix)
 	name, upstream, hasModel := strings.Cut(selector, "/")
 	if ok && hasModel && validGatewayModel(upstream) {
-		for _, scope := range p.scopes {
+		for _, scope := range scopes {
 			if name == scope.Name {
 				return scope, upstream, nil
 			}

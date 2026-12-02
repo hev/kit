@@ -775,6 +775,7 @@ var slashCommands = []slashCmd{
 	{Name: "/steer", Summary: "steer a BOH run or orchestrator (--urgent|--halt|--redirect)", TakesArg: true},
 	{Name: "/peers", Summary: "list live peers, view exchanges, or /peers TARGET MSG", TakesArg: true},
 	{Name: "/resume", Summary: "resume a local session (hev, claude, codex, agy, pi)", TakesArg: true},
+	{Name: "/model", Summary: "select a gateway model alias", TakesArg: true},
 	{Name: "/prompt", Summary: "show the composed system prompt"},
 	{Name: "/reload", Summary: "recompose the system prompt"},
 	{Name: "/clear", Summary: "start a new thread"},
@@ -889,6 +890,7 @@ const helpText = `Enter send (steers while a turn runs) Â· Shift+Enter newline Â
 /dispatch [task]          plan & send a dispatch order (watched automatically)
 /peers [target message]   list live peers & exchanges, or message a peer directly
 /resume [query]           resume a local session from hev, claude, codex, agy or pi
+/model <alias>            select a gateway model alias
 /prompt                   show composed system prompt
 /reload                   recompose the prompt       /clear   new thread       /help  this help
 /quit                     exit                       Ctrl+O   expand hev cards  Ctrl+C cancel / quit
@@ -959,6 +961,18 @@ func (m *TUI) command(text string) tea.Cmd {
 			"If this is a simple smoke/test order, compose a concrete order (with ## Acceptance) and dispatch it now via hev_dispatch send. " +
 			"If this is an involved task, draft the full order plan (host, repo, base, harness, ## Acceptance) and confirm with me before sending."
 		return m.startTurn(prompt)
+	case "/model":
+		if m.busy {
+			m.system("wait for the current turn to finish before /model")
+			return nil
+		}
+		if arg == "" {
+			m.system("Use /model <alias> to choose " + chatModelChoices)
+		} else if err := m.opts.Agent.setModel(arg); err != nil {
+			m.system(err.Error())
+		} else {
+			m.system("model set to " + m.opts.Agent.Model())
+		}
 	case "/prompt":
 		parts, err := m.opts.Composer.Parts()
 		if err != nil {
