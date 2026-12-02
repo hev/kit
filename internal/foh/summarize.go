@@ -98,10 +98,7 @@ func (m *TUI) summarizeCardAsync(callID, tool, action, rawOutput string) tea.Cmd
 		return nil
 	}
 	p := m.opts.Agent.Provider
-	model := summaryModel
-	if _, scoped := p.(*scopedInference); scoped {
-		model = strings.TrimSuffix(m.opts.Agent.Model(), DefaultModel) + summaryModel
-	}
+	model := withModelAlias(m.opts.Agent.Model(), summaryModel)
 	snippet := truncateLine(trimmed, 3000)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

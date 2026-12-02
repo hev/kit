@@ -42,7 +42,7 @@ See https://hevkit.com/docs/foh-harness.`,
 
 func init() {
 	f := fohCmd.Flags()
-	f.String("model", "", "Gateway scope selector (scope/<name>/hev-core); default model hev-core")
+	f.String("model", "", "Gateway alias or scope/<name>/<alias>; defaults to hev-core")
 	f.String("prompt", "", "Extra system prompt file appended to the composed prompt")
 	f.String("once", "", "Run one non-interactive turn with this message and exit")
 	f.Bool("show-mascot", false, "Print the mascot and exit")
@@ -103,13 +103,13 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 	workspace := foh.WorkspaceName()
 	host, _ := os.Hostname()
 	composer := foh.PromptComposer{Cwd: cwd, ConfigPrompt: cfg.SystemPrompt, ExtraPath: promptFlag}
-	liveContext := func() string {
+	liveContext := func(activeModel string) string {
 		ws := workspace
 		if ws == "" {
 			ws = "default"
 		}
 		return fmt.Sprintf("host: %s\ncwd: %s\nworkspace: %s\nmodel: %s\nkit: %s\ndocs: %s\nllms_txt: %s\ntime: %s",
-			host, cwd, ws, model, version.String(), cfg.ResolvedDocsURL(), cfg.DocsLLMsURL(), time.Now().UTC().Format(time.RFC3339))
+			host, cwd, ws, activeModel, version.String(), cfg.ResolvedDocsURL(), cfg.DocsLLMsURL(), time.Now().UTC().Format(time.RFC3339))
 	}
 	system, err := composer.Compose()
 	if err != nil {
@@ -124,7 +124,7 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 	tools := foh.NewToolset(cwd, nil, secrets...)
 	tools.DocsURL = cfg.ResolvedDocsURL()
 	agent := foh.NewAgent(gateway, tools, model, system)
-	agent.LiveContext = liveContext
+	agent.LiveContext = func() string { return liveContext(agent.Model()) }
 	agent.Session = session
 	session.Write(foh.Record{Type: "meta", Model: model, Provider: agent.ProviderFor(model), Cwd: cwd,
 		Content: "hev foh " + version.String()})

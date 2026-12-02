@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -85,11 +86,11 @@ func LoadConfig(path string) (Config, error) {
 	}
 	for _, key := range md.Undecoded() {
 		if len(key) > 2 && key[0] == "foh" && key[1] == "key_scopes" {
-			return Config{}, errors.New("unknown field in [[foh.key_scopes]]")
+			return Config{}, fmt.Errorf("unknown field %q in [[foh.key_scopes]]", Scrub(key[2], file.Kit.Key))
 		}
 		// Old configuration may still contain settings for the removed providers.
 		if len(key) > 1 && key[0] == "foh" && key[1] != "codex" && key[1] != "summary_model" {
-			return Config{}, errors.New("unknown field in [foh]")
+			return Config{}, fmt.Errorf("unknown field %q in [foh]", Scrub(key[1], file.Kit.Key))
 		}
 	}
 	cfg := file.FOH
@@ -169,12 +170,20 @@ func validateClientTarget(baseURL, key string) error {
 	return validateHostedBaseURL(baseURL)
 }
 
-// ResolveModel validates the startup model or configured scope.
+var (
+	gatewayAliasPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$`)
+	errChatModel        = errors.New("unsupported FOH model: use an unqualified gateway alias, such as hev-core")
+)
+
+// The gateway owns the alias catalog. Limit user selections to plain alias
+// names so they cannot name another provider or expose a credential.
+func validChatModel(model string) bool {
+	return len(model) <= 64 && model != summaryModel && gatewayAliasPattern.MatchString(model) && Scrub(model) == model
+}
+
+// ResolveModel validates startup selection, including explicit credential scopes.
 func (c Config) ResolveModel(flag string) (string, error) {
 	model := DefaultModel
-	if len(c.KeyScopes) == 1 {
-		model = scopedModelPrefix + c.KeyScopes[0].Name + "/" + DefaultModel
-	}
 	for _, candidate := range []string{flag, os.Getenv("HEV_FOH_MODEL"), c.Model} {
 		if candidate = strings.TrimSpace(candidate); candidate != "" {
 			model = candidate
@@ -182,16 +191,20 @@ func (c Config) ResolveModel(flag string) (string, error) {
 		}
 	}
 	if len(c.KeyScopes) > 0 {
-		selector, _ := strings.CutSuffix(model, "/"+DefaultModel)
-		for _, scope := range c.KeyScopes {
-			if selector == scopedModelPrefix+scope.Name {
-				return selector + "/" + DefaultModel, nil
-			}
+		if len(c.KeyScopes) == 1 && validChatModel(model) {
+			return scopedModelPrefix + c.KeyScopes[0].Name + "/" + model, nil
+		}
+		// Continue accepting a bare scope selector as shorthand for hev-core.
+		if selector, ok := strings.CutPrefix(model, scopedModelPrefix); ok && !strings.Contains(selector, "/") {
+			model += "/" + DefaultModel
+		}
+		if _, alias, err := selectScope(c.KeyScopes, model); err == nil && validChatModel(alias) {
+			return model, nil
 		}
 		return "", ErrScopeSelection
 	}
-	if model != DefaultModel {
-		return "", errors.New("FOH requires the hev-core model")
+	if !validChatModel(model) {
+		return "", errChatModel
 	}
 	return model, nil
 }
