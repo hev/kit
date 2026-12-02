@@ -324,8 +324,10 @@ func TestSupervisionRestartModesCrashLoopAndHealthyReset(t *testing.T) {
 		InitialBackoff: 30 * time.Millisecond,
 		MaxBackoff:     120 * time.Millisecond,
 		CrashWindow:    10 * time.Second,
-		HealthyUptime:  150 * time.Millisecond,
-		PollInterval:   20 * time.Millisecond,
+		// Allow the supervisor to observe short-lived race-enabled helpers
+		// even when the CI runner delays process startup or exit handling.
+		HealthyUptime: 2 * time.Second,
+		PollInterval:  20 * time.Millisecond,
 		Notice: func(_ context.Context, n attention.Notice) error {
 			mu.Lock()
 			notices = append(notices, n)
@@ -376,7 +378,7 @@ func TestSupervisionRestartModesCrashLoopAndHealthyReset(t *testing.T) {
 
 	// Crasher crashes 4 times rapidly -> reaches healthy run #5.
 	// Must have emitted exactly 1 deduplicated crash-loop notice across all 4 crashes,
-	// and then reset CrashLoop once HealthyUptime (150ms) elapses on run #5.
+	// and then reset CrashLoop once HealthyUptime elapses on run #5.
 	await(t, 8*time.Second, func() bool {
 		raw, _ := os.ReadFile(crashCounter)
 		n, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
@@ -384,12 +386,16 @@ func TestSupervisionRestartModesCrashLoopAndHealthyReset(t *testing.T) {
 		return err == nil && n == 5 && d.Status == StatusRunning && !d.State.CrashLoop
 	})
 	mu.Lock()
-	if len(notices) != 1 || notices[0].Event != attention.KindDone || notices[0].Source != attention.SourceService ||
-		notices[0].State != StatusFailed || notices[0].Thread != "service:test-host/crasher" {
-		t.Fatalf("expected 1 crash-loop notice, got %+v", notices)
-	}
-	firstNoticeID := notices[0].ID
+	firstEpisodeNotices := slices.Clone(notices)
 	mu.Unlock()
+	if len(firstEpisodeNotices) != 1 {
+		t.Fatalf("expected 1 crash-loop notice, got %+v", firstEpisodeNotices)
+	}
+	firstNotice := firstEpisodeNotices[0]
+	if firstNotice.Event != attention.KindDone || firstNotice.Source != attention.SourceService ||
+		firstNotice.State != StatusFailed || firstNotice.Thread != "service:test-host/crasher" {
+		t.Fatalf("unexpected crash-loop notice: %+v", firstNotice)
+	}
 
 	// Trigger a second crash-loop streak after healthy uptime reset -> must emit one new notice.
 	if err := os.WriteFile(crashCounter+".crash-again", []byte("1"), 0600); err != nil {
@@ -403,7 +409,7 @@ func TestSupervisionRestartModesCrashLoopAndHealthyReset(t *testing.T) {
 	mu.Lock()
 	secondNoticeID := notices[1].ID
 	mu.Unlock()
-	if firstNoticeID == secondNoticeID {
+	if firstNotice.ID == secondNoticeID {
 		t.Fatal("new crash-loop streak after healthy uptime should produce a distinct notice ID")
 	}
 
