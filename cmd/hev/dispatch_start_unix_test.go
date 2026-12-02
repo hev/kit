@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/hev/kit/internal/dispatch"
+	"github.com/hev/kit/internal/testenv"
 	"github.com/hev/kit/pkg/workidentity"
 )
 
@@ -38,11 +39,7 @@ func TestDispatchStartSharedCapacityOutput(t *testing.T) {
 	}
 
 	t.Setenv("HOME", t.TempDir())
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho d-busy\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testenv.LiveSupervisor(t, filepath.Join(dispatch.Root(), "busy"))
 	cfg := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.WriteFile(cfg, []byte("[hosts.here]\nlocal = true\ncap = 1\n"), 0600); err != nil {
 		t.Fatal(err)

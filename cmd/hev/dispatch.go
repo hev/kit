@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -590,29 +589,9 @@ func startDispatch(cmd *cobra.Command, c dispatch.Config, h dispatch.Host, o dis
 	return nil
 }
 
-func dispatchAttach(cmd *cobra.Command, h dispatch.Host, name string) error {
-	if attachUsesWindows(h, runtime.GOOS) {
-		fmt.Fprintf(cmd.OutOrStdout(), "Log: ~/dispatch/%s/log\nUse hev dispatch logs %s -f\n", name, name)
-		return nil
-	}
-	c := attachCommand(cmd.Context(), h, name, os.Getenv("TMUX") != "")
-	c.Stdin, c.Stdout, c.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
-	return c.Run()
-}
-
-func attachCommand(ctx context.Context, h dispatch.Host, name string, nested bool) *exec.Cmd {
-	if !h.Local {
-		return exec.CommandContext(ctx, "ssh", "-t", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", h.SSH, dispatch.RemoteCommand(h, "tmux attach -t "+dispatch.Quote("d-"+name)))
-	}
-	action := "attach"
-	if nested {
-		action = "switch-client"
-	}
-	return exec.CommandContext(ctx, "tmux", action, "-t", "d-"+name)
-}
-
-func attachUsesWindows(h dispatch.Host, clientOS string) bool {
-	return h.OS == "windows" || (h.Local && clientOS == "windows")
+func dispatchAttach(cmd *cobra.Command, _ dispatch.Host, name string) error {
+	fmt.Fprintf(cmd.OutOrStdout(), "Log: ~/dispatch/%s/log\nUse hev dispatch logs %s -f\n", name, name)
+	return nil
 }
 
 func effectiveOrderHost(text, host string) string {

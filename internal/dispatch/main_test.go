@@ -43,6 +43,10 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// Reject accidental CLI invocations before they can run the suite again.
+	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "orchestrate") {
+		os.Exit(2)
+	}
 	// Helpers inherit the parent test HOME and may exit or be killed without
 	// returning from m.Run. Do not allocate resources they cannot clean up.
 	if os.Getenv("DISPATCH_SIGNAL_HELPER") == "1" || os.Getenv("ORCH_PROCESS_HELPER") == "1" {

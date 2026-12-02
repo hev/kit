@@ -12,15 +12,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDispatchPeerStableAcrossRealRework(t *testing.T) {
 	e, _ := fixture(t)
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("PEERS_TEST_SUPERVISOR", "1")
 	dir := filepath.Join(dispatch.Root(), "example")
 	os.MkdirAll(filepath.Join(dir, "wt"), 0700)
 	dispatch.WriteJSON(filepath.Join(dir, "meta.json"), dispatch.Meta{Order: dispatch.Order{Name: "example", Harness: "codex"}, Branch: "d/example"})
@@ -63,4 +60,21 @@ func TestDispatchPeerStableAcrossRealRework(t *testing.T) {
 	if !bytes.Contains(b, []byte(`"run":true`)) {
 		t.Fatal(string(b))
 	}
+}
+
+// Handle launches the current executable on rework. Only the explicit fixture
+// may enter the bounded substitute supervisor.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "dispatch" {
+		if os.Getenv("PEERS_TEST_SUPERVISOR") != "1" || strings.Join(os.Args[1:], " ") != "dispatch supervise -- example" {
+			os.Exit(2)
+		}
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(dispatch.Root(), "example", "supervisor.json")); err == nil {
+				os.Exit(0)
+			}
+		}
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
 }

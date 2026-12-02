@@ -507,6 +507,9 @@ func OrchestratorControl(name, action, to string) error {
 		return e
 	}
 	flushAttention()
+	if action == "resume" {
+		return orchestratorLaunch(name)
+	}
 	// A supervisor removes its own scheduled task (Windows) as it exits;
 	// without one, stop and retire withdraw what its launch left: the task,
 	// the launch file and its environment, and the exit record.
@@ -582,7 +585,7 @@ func orchestratorControl(spec OrchestratorSpec, action, to string) error {
 			return e
 		}
 		_ = orchestratorLifecycle(spec, st, "resumed", "resumed:"+time.Now().UTC().Format(time.RFC3339Nano))
-		return orchestratorLaunch(name)
+		return nil
 	case "retire":
 		if strings.TrimSpace(to) == "" {
 			return fmt.Errorf("retire requires --to SESSION")

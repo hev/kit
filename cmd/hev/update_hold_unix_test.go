@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hev/kit/internal/dispatch"
+	"github.com/hev/kit/internal/testenv"
 	"github.com/hev/kit/internal/update"
 	"github.com/hev/kit/internal/version"
 )
@@ -94,16 +96,13 @@ func TestUpdateHoldCommands(t *testing.T) {
 	}
 }
 
-// The daemon's own scheduled check, wired as on a host: a dispatch run's tmux
-// session defers it, then a hold does, and past max_defer it updates anyway.
+// The daemon's own scheduled check, wired as on a host: a dispatch run's supervisor
+// record defers it, then a hold does, and past max_defer it updates anyway.
 func TestDaemonAutoUpdateDefersForRunningRunThenMaxDeferral(t *testing.T) {
 	link, _ := updateSandbox(t)
 	localDispatchSender(t)
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	// tmux lists one live dispatch run session.
-	os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho d-kit-hooks-steering-20261116\necho foh-hev-7\n"), 0o700)
-	os.MkdirAll(filepath.Join(os.Getenv("HOME"), "dispatch", "kit-hooks-steering-20261116"), 0o700)
+	dir := filepath.Join(dispatch.Root(), "kit-hooks-steering-20261116")
+	testenv.LiveSupervisor(t, dir)
 	os.MkdirAll(filepath.Dir(os.Getenv("HEV_CONFIG")), 0o700)
 	os.WriteFile(os.Getenv("HEV_CONFIG"), []byte("[update]\nchannel = \"edge\"\nauto = true\nmax_defer = \"2h\"\n"), 0o600)
 	now := time.Date(2026, 11, 17, 8, 0, 0, 0, time.UTC)
@@ -127,7 +126,9 @@ func TestDaemonAutoUpdateDefersForRunningRunThenMaxDeferral(t *testing.T) {
 	t.Logf("hev s: %s", strings.TrimSpace(s.String()))
 
 	// The run ends; a hold still defers.
-	os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho 'no server running' >&2\nexit 1\n"), 0o700)
+	if err := os.Remove(filepath.Join(dir, "supervisor.json")); err != nil {
+		t.Fatal(err)
+	}
 	u, _ := newHostUpdater("cli", nil)
 	u.SetHold(0, "0.7 rollout")
 	now = now.Add(10 * time.Minute)
@@ -150,15 +151,12 @@ func TestDaemonAutoUpdateDefersForRunningRunThenMaxDeferral(t *testing.T) {
 
 // A dispatch run may be named orch-NAME (only an orch- directory without
 // meta.json is an orchestrator). The daemon's scheduled check defers for such
-// a run's live tmux session like any other run.
+// a run's live supervisor like any other run.
 func TestDaemonAutoUpdateDefersForOrchNamedRun(t *testing.T) {
 	link, _ := updateSandbox(t)
 	localDispatchSender(t)
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho d-orch-named-run\n"), 0o700)
-	dir := filepath.Join(os.Getenv("HOME"), "dispatch", "orch-named-run")
-	os.MkdirAll(dir, 0o700)
+	dir := filepath.Join(dispatch.Root(), "orch-named-run")
+	testenv.LiveSupervisor(t, dir)
 	os.WriteFile(filepath.Join(dir, "meta.json"), []byte(`{"name":"orch-named-run"}`), 0o600)
 	os.MkdirAll(filepath.Dir(os.Getenv("HEV_CONFIG")), 0o700)
 	os.WriteFile(os.Getenv("HEV_CONFIG"), []byte("[update]\nchannel = \"edge\"\nauto = true\nmax_defer = \"2h\"\n"), 0o600)

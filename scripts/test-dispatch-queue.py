@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Isolated Unix FIFO acceptance: real CLI/git/tmux, gated fake harness."""
+"""Isolated Unix FIFO acceptance: real CLI/git, gated fake harness."""
 import concurrent.futures
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
 import sys
@@ -19,16 +18,14 @@ with tempfile.TemporaryDirectory(prefix="kq-", dir="/tmp") as tmp:
     env.pop("TMUX", None)
     bin_dir = root / "bin"
     bin_dir.mkdir()
-    socket = str(root / "tmux.sock")
-    real_tmux = shutil.which("tmux")
-    assert real_tmux
     def script(name, body):
         p = bin_dir / name
         p.write_text("#!/bin/sh\n" + body)
         p.chmod(0o700)
-    script("tmux", f'exec "{real_tmux}" -S "{socket}" "$@"\n')
+    script("tmux", ': > "$HOME/tmux-called"\nexit 99\n')
     script("gh", "exit 1\n")
     script("codex", 'name=$(basename "$(dirname "$PWD")")\n'
+           'echo "$name"\n'
            'echo "$name" >> "$HOME/starts"\n'
            'while [ ! -f "$HOME/release-$name" ]; do sleep 0.05; done\n')
     env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
@@ -38,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix="kq-", dir="/tmp") as tmp:
     source = root / "source"
     source.mkdir()
     def run(*args, cwd=None):
-        return subprocess.check_output(args, cwd=cwd, env=env, text=True, stderr=subprocess.STDOUT)
+        return subprocess.check_output(args, cwd=cwd, env=env, text=True, stderr=subprocess.STDOUT, timeout=30)
     run("git", "init", "-b", "main", cwd=source)
     run("git", "-c", "user.name=Test", "-c", "user.email=test@example.test",
         "commit", "--allow-empty", "-m", "initial", cwd=source)
@@ -60,16 +57,29 @@ with tempfile.TemporaryDirectory(prefix="kq-", dir="/tmp") as tmp:
     def starts():
         p = root / "starts"
         return p.read_text().splitlines() if p.exists() else []
-    def sessions():
-        # Each supervisor is the only process of its private-tmux session
-        # d-<name>; the session (and the server, once empty) ends when it exits.
-        r = subprocess.run([real_tmux, "-S", socket, "list-sessions", "-F", "#{session_name}"], capture_output=True, text=True)
-        return r.stdout.split() if r.returncode == 0 else []
+    def supervisors():
+        return list((root / ".hev/orders").glob("*/supervisor.json"))
+    def peers(*args):
+        # Keep the peers adapter on a genuinely empty PATH. The dispatch
+        # commands above separately prove they never call the failing stub.
+        empty_path = root / "empty-path"
+        empty_path.mkdir(exist_ok=True)
+        peer_env = dict(env, PATH=str(empty_path), HEV_PEERS_ENGINE="", HEV_PEERS_BACKEND="")
+        return subprocess.check_output([hev, "peers", *args], env=peer_env,
+                                       text=True, stderr=subprocess.STDOUT, timeout=15)
+    def alive(pid):
+        result = subprocess.run(["ps", "-p", str(pid), "-o", "stat="],
+                                capture_output=True, text=True, timeout=5)
+        return result.returncode == 0 and not result.stdout.lstrip().startswith("Z")
     def inventory():
         return json.loads(cli("ls", "--json"))["local"]["rows"]
     try:
         assert "started first" in submit("first")
+        # submit captured stdout/stderr and returned while the detached child
+        # was still running with a gated harness.
+        assert any(r["name"] == "first" and r["state"] == "running" for r in inventory())
         wait_for(lambda: starts() == ["first"], "first start")
+        assert "Use hev dispatch logs first -f" in cli("attach", "first")
         assert "position 1" in submit("second")
         assert "position 2" in submit("third")
         rows = inventory()
@@ -79,12 +89,16 @@ with tempfile.TemporaryDirectory(prefix="kq-", dir="/tmp") as tmp:
         wait_for(lambda: starts() == ["first", "second"], "completion starts second")
         (root / "release-second").touch()
         wait_for(lambda: starts() == ["first", "second", "third"], "completion starts third")
+        assert "d-third" in peers("ls", "--json")
+        assert "third" in peers("read", "d-third")
+        peers("send", "d-third", "message without tmux", "--from", "d-first")
+        assert "message without tmux" in (root / ".hev/orders/third/inbox.md").read_text()
         # Kill the actual supervisor while its harness is still gated. A
         # backstop invocation must recover capacity and stop the orphan.
         assert "position 1" in submit("after-crash")
         supervisor = json.loads((root / ".hev/orders/third/supervisor.json").read_text())["pid"]
         os.kill(supervisor, signal.SIGKILL)
-        wait_for(lambda: subprocess.run([real_tmux, "-S", socket, "has-session", "-t", "d-third"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0, "dead supervisor session")
+        wait_for(lambda: not alive(supervisor), "dead supervisor")
         cli("sweep")
         wait_for(lambda: starts()[-1:] == ["after-crash"], "backstop starts after crash")
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -94,21 +108,21 @@ with tempfile.TemporaryDirectory(prefix="kq-", dir="/tmp") as tmp:
         assert "cancelled queued" in cli("stop", "cancel-one")
         assert "cancelled queued" in cli("stop", "cancel-two")
         assert not [r for r in inventory() if r["state"] == "queued"]
-        (root / "release-after-crash").touch()
+        assert "stopping after-crash" in cli("stop", "after-crash")
         wait_for(lambda: (root / ".hev/orders/after-crash/result.json").exists() and json.loads((root / ".hev/orders/after-crash/result.json").read_text()).get("end", "0001").startswith("20"), "last result")
         assert starts() == ["first", "second", "third", "after-crash"], starts()
         # result.json's end is not the supervisor's exit: it still writes the
         # attention notice, removes its records and drains the queue in HOME.
         # Removing HOME under it fails rmtree, so wait for every supervisor.
-        wait_for(lambda: not sessions(), "supervisors exit after the last result")
+        wait_for(lambda: not [path for path in supervisors() if path.parent.name != "third"], "supervisors exit after the last result")
         print("PASS: FIFO completion, positions/list, killed-supervisor sweep, concurrent enqueue, cancel")
     finally:
         for name in ["first", "second", "third", "after-crash"]:
             (root / ("release-" + name)).touch()
         # After a failure, let released supervisors finish before the backstop.
         deadline = time.monotonic() + 30
-        while sessions() and time.monotonic() < deadline:
+        while any(alive(json.loads(path.read_text())["pid"]) for path in supervisors() if path.exists()) and time.monotonic() < deadline:
             time.sleep(0.05)
-        subprocess.run([real_tmux, "-S", socket, "kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        assert not (root / "tmux-called").exists(), "dispatch invoked tmux"
         # Remove the temporary worktrees/branches through their owner repo.
-        subprocess.run(["git", "-C", str(repo), "worktree", "prune"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["git", "-C", str(repo), "worktree", "prune"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)

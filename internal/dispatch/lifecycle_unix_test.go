@@ -104,11 +104,7 @@ func TestSupervisorStopsDescendantsAndPreservesNotifyFailure(t *testing.T) {
 
 func TestAdmissionQueuesBeforeCreatingRunRecord(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if e := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho d-existing\n"), 0700); e != nil {
-		t.Fatal(e)
-	}
+	liveFixture(t, "existing")
 	_, e := Handle(Request{Action: "start", Name: "example", Order: good, Meta: Meta{Order: Order{Name: "example"}}, Cap: 1})
 	if e != nil {
 		t.Fatal(e)

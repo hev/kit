@@ -5,7 +5,6 @@ package dispatch
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,7 +15,6 @@ type traceFlow struct {
 	t      *testing.T
 	name   string
 	dir    string
-	live   bool
 	caller Caller
 }
 
@@ -48,14 +46,8 @@ func newTraceFlow(t *testing.T) *traceFlow {
 	}
 	t.Setenv("HEV_DISPATCH_CONFIG", cfg)
 	f := &traceFlow{t: t, name: "traced", dir: filepath.Join(Root(), "traced"), caller: Caller{Session: "foh-test", Harness: "claude", HarnessSession: "foh-session-1", Host: "laptop"}}
-	oldTmux, oldLaunch, oldAmend := tmuxCommand, runLauncher, amendLaunch
-	t.Cleanup(func() { tmuxCommand, runLauncher, amendLaunch = oldTmux, oldLaunch, oldAmend })
-	tmuxCommand = func(args ...string) *exec.Cmd {
-		if f.live && len(args) > 0 && args[0] == "list-sessions" {
-			return exec.Command("echo", "d-"+f.name)
-		}
-		return exec.Command("true")
-	}
+	oldLaunch, oldAmend := runLauncher, amendLaunch
+	t.Cleanup(func() { runLauncher, amendLaunch = oldLaunch, oldAmend })
 	runLauncher = func(dir, name string) error { return nil }
 	amendLaunch = func(dir, name string) error { return nil }
 	order := strings.Replace(strings.Replace(good, "repo: kit", "repo: "+filepath.ToSlash(repo)+"\nvalidation: browser", 1), "name: example", "name: traced", 1)
@@ -156,14 +148,18 @@ func TestTraceFollowUpAsks(t *testing.T) {
 	f.relaunched(next, f.lastAsk(next, trace, "say", "plan B"), m.SpanID)
 
 	// A say to a live run is delivered to its inbox: an ask, no new attempt.
-	f.live = true
+	if err := writePID(f.dir); err != nil {
+		t.Fatal(err)
+	}
 	f.do(Request{Action: "say", Note: "status please"})
 	m, next = next, f.meta()
 	f.lastAsk(next, trace, "say", "status please")
 	if next.SpanID != m.SpanID {
 		t.Fatal("a live say started a new attempt")
 	}
-	f.live = false
+	if err := os.Remove(filepath.Join(f.dir, "supervisor.json")); err != nil {
+		t.Fatal(err)
+	}
 
 	f.finish()
 	b, _ := os.ReadFile(filepath.Join(f.dir, "order.md"))

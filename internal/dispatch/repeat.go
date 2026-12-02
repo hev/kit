@@ -245,6 +245,16 @@ func archiveRoundLog(dir string, n int) error {
 // SuperviseOrchestrator uses the repeating-run scheduler's missed-tick policy.
 // It is opt-in, serial, and persists every boundary; no daemon is installed.
 func SuperviseOrchestrator(ctx context.Context, name string, d OrchestratorDriver) error {
+	return superviseOrchestrator(ctx, name, d, false)
+}
+
+// SuperviseOrchestratorProcess is the CLI entry point for the detached child.
+// Its launcher may already have published this process's identity.
+func SuperviseOrchestratorProcess(ctx context.Context, name string, d OrchestratorDriver) error {
+	return superviseOrchestrator(ctx, name, d, true)
+}
+
+func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDriver, adoptRecord bool) error {
 	if parent := currentOrchestratorIdentity(); parent != "" {
 		if e := admitOrchestratorChild(parent, name); e != nil {
 			return e
@@ -278,7 +288,9 @@ func SuperviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 	if err != nil {
 		return err
 	}
-	if processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) {
+	record := filepath.Join(dir, "supervisor.json")
+	var owner pidRecord
+	if processRecordMayBeLive(record) && (!adoptRecord || readJSON(record, &owner) != nil || owner.PID != os.Getpid()) {
 		unlock()
 		return fmt.Errorf("orchestrator already running")
 	}

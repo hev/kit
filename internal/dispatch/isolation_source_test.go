@@ -23,23 +23,7 @@ func TestNoUnisolatedTmuxCommands(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var defaultConstructor ast.Node
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				value, ok := spec.(*ast.ValueSpec)
-				if ok && path == "process_unix.go" && len(value.Names) == 1 && value.Names[0].Name == "tmuxCommand" {
-					defaultConstructor = value
-				}
-			}
-		}
 		ast.Inspect(file, func(node ast.Node) bool {
-			if node == defaultConstructor {
-				return false
-			}
 			call, ok := node.(*ast.CallExpr)
 			if !ok {
 				return true
@@ -72,7 +56,7 @@ func TestNoUnisolatedTmuxCommands(t *testing.T) {
 				return value
 			}
 			if literal(offset) == "tmux" && (!strings.HasSuffix(path, "_test.go") || literal(offset+1) != "-S") {
-				t.Errorf("%s: tmux bypasses private socket; use tmuxCommand", fset.Position(call.Pos()))
+				t.Errorf("%s: dispatch must not use tmux outside private-socket integration tests", fset.Position(call.Pos()))
 			}
 			return true
 		})

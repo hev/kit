@@ -279,7 +279,7 @@ func newOrchestrateCommand() *cobra.Command {
 		}
 		// Only source plugins may see plugin-only values from here on.
 		dispatch.HoldPluginOnlyEnv()
-		err = dispatch.SuperviseOrchestrator(cmd.Context(), args[0], dispatch.DefaultOrchestratorDriver())
+		err = dispatch.SuperviseOrchestratorProcess(cmd.Context(), args[0], dispatch.DefaultOrchestratorDriver())
 		done(err)
 		return err
 	}}

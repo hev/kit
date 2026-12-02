@@ -73,6 +73,20 @@ func TestNativeSendAndListWithoutTmux(t *testing.T) {
 		messages[1].Mode != nativeinbox.Interrupt || messages[1].From != "another-peer" || messages[1].Body != "steer" {
 		t.Fatalf("delivery mismatch: %+v, %v", messages, err)
 	}
+	// An empty PATH prevents falling back to an installed tmux.
+	if runtime.GOOS != "windows" {
+		if err := os.Remove(filepath.Join(home, ".local", "bin", "tmux")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", t.TempDir())
+	}
+	run("send", peer.Name, "without tmux")
+	if messages, err := store.Drain(peer, 1); err != nil || len(messages) != 1 || messages[0].Body != "without tmux" {
+		t.Fatalf("delivery without tmux: %+v, %v", messages, err)
+	}
+	if got := run("read", "fixture/"+peer.Name); !strings.Contains(got, peer.Name) || !strings.Contains(got, "idle") {
+		t.Fatalf("native read: %q", got)
+	}
 	for _, state := range []string{"idle", "working"} {
 		if err := store.Update(peer, state == "working"); err != nil {
 			t.Fatal(err)

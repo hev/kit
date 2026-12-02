@@ -52,7 +52,7 @@ fi
         for p in binary.iterdir():
             p.chmod(0o700)
         def run(*args):
-            result = subprocess.run(args, env=env, text=True, capture_output=True)
+            result = subprocess.run(args, env=env, text=True, capture_output=True, timeout=30)
             assert result.returncode == 0, (args, result.stdout, result.stderr)
             return result.stdout
         def wait_for(check):
@@ -125,11 +125,8 @@ Test intake only.
             assert sorted(p.name for p in (state_dir / "source-markers").iterdir()) == markers, "render wrote a receipt"
             run(hev, "orchestrate", "stop", "intake")
             wait_for(lambda: state().get("state") == "stopped")
-            def placeholder_gone():
-                sessions = subprocess.run([real_tmux, "-S", socket, "list-sessions", "-F", "#S"], env=env, text=True, capture_output=True)
-                return "o-intake" not in sessions.stdout
-            wait_for(placeholder_gone)
-            # A model-enabled source round uses the same fake harness and session path.
+            wait_for(lambda: not (state_dir / "supervisor.json").exists())
+            # A model-enabled source round uses the same detached launch path.
             agent_spec = root / "agent.md"
             run("tmux", "new-session", "-d", "-s", "owner", "sleep 120")
             run(hev, "peers", "inbox", "on", "owner")
@@ -143,7 +140,7 @@ Test intake only.
                 except (FileNotFoundError, json.JSONDecodeError):
                     return False
             wait_for(observer_complete)
-            wait_for(lambda: subprocess.run([real_tmux, "-S", socket, "has-session", "-t", "=o-observer"], env=env, capture_output=True).returncode != 0)
+            wait_for(lambda: not (agent_dir / "supervisor.json").exists())
             packet = json.loads((agent_dir / "rounds/001/packet.json").read_text())
             assert packet["source"]["events"][0]["id"] == "TASK-1", packet
             replies = list((agent_dir / "notices/reply").glob("*.json"))
@@ -162,7 +159,7 @@ Test intake only.
             inbox = run(hev, "peers", "inbox", "--session", "owner", "--all", "--json")
             assert inbox.count("Decision needed: approve next step.") == 1, inbox
             assert inbox.count("stopped") == 1, inbox
-            print("PASS: durable owner notices, reply delivered once, stop notice, show/ls notice status; apply, fake source -> scoped dispatch, fake harness, cursor, JSON inventories, early say, replay idempotency, render preview, stop removes placeholder, agent:on packet")
+            print("PASS: durable owner notices, reply delivered once, stop notice, show/ls notice status; apply, fake source -> scoped dispatch, fake harness, cursor, JSON inventories, early say, replay idempotency, render preview, stop clears supervisor record, agent:on packet")
         finally:
             sessions = subprocess.run([real_tmux, "-S", socket, "list-sessions", "-F", "#{session_id}"],
                                       env=env, text=True, capture_output=True, timeout=5)

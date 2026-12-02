@@ -16,28 +16,29 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/dispatch"
+	"github.com/hev/kit/internal/testenv"
 )
 
 func TestHEVDRunInboxLiveAndEnded(t *testing.T) {
 	e, _ := fixture(t)
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	path := filepath.Join(bin, "tmux")
 	dir := filepath.Join(dispatch.Root(), "example")
 	os.MkdirAll(filepath.Join(dir, "wt"), 0700)
 	dispatch.WriteJSON(filepath.Join(dir, "meta.json"), dispatch.Meta{Order: dispatch.Order{Name: "example"}})
+	testenv.LiveSupervisor(t, dir)
 	for i, live := range []bool{true, true, false} {
-		script := "#!/bin/sh\nexit 0\n"
 		want := "held for ended run"
 		if live {
-			script = "#!/bin/sh\necho d-example\n"
 			want = "delivered to run inbox"
 		}
 		if i == 1 {
 			want = "queued for next round"
 			dispatch.WriteJSON(filepath.Join(dir, "schedule.json"), dispatch.Schedule{Rounds: 1, Next: time.Date(2026, 1, 1, 12, 34, 0, 0, time.UTC)})
 		}
-		os.WriteFile(path, []byte(script), 0700)
+		if !live {
+			if err := os.Remove(filepath.Join(dir, "supervisor.json")); err != nil {
+				t.Fatal(err)
+			}
+		}
 		b, _ := json.Marshal(enqueue{Target: "example", From: "remote/sender", Message: want})
 		req := httptest.NewRequest("POST", "/v1/peers/enqueue", bytes.NewReader(b))
 		req.Header.Set("Authorization", "Bearer secret")

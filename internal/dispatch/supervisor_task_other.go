@@ -4,7 +4,7 @@ package dispatch
 
 import "fmt"
 
-// Supervisors run in tmux here; there is no Task Scheduler.
+// Unix supervisors are detached processes without a Task Scheduler.
 var supervisorTasks taskScheduler = noTaskScheduler{}
 
 type noTaskScheduler struct{}

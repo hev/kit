@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/hev/kit/internal/dispatch"
+	"github.com/hev/kit/internal/testenv"
 )
 
 func TestDispatchAmendInputsAndShow(t *testing.T) {
@@ -19,11 +20,8 @@ func TestDispatchAmendInputsAndShow(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			bin := t.TempDir()
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nif [ \"$1\" = list-sessions ]; then echo d-example; fi\nexit 0\n"), 0700); err != nil {
-				t.Fatal(err)
-			}
-			dir := filepath.Join(home, "dispatch", "example")
+			dir := filepath.Join(dispatch.Root(), "example")
+			testenv.LiveSupervisor(t, dir)
 			if err := os.MkdirAll(filepath.Join(dir, "wt"), 0700); err != nil {
 				t.Fatal(err)
 			}

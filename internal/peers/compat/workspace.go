@@ -14,6 +14,7 @@ type Scope struct {
 	Workspace  workspace.Selection
 	Workspaces map[string]workspace.Workspace
 	Enabled    bool
+	Dispatch   func(action, name, note string) (string, error)
 }
 
 func (s Scope) AllowsLocal(row *Row) bool {

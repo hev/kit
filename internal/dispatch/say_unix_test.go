@@ -11,12 +11,7 @@ import (
 
 func TestSayLiveAndEnded(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	tmux := filepath.Join(bin, "tmux")
-	if err := os.WriteFile(tmux, []byte("#!/bin/sh\nif [ \"$3\" = list-sessions ]; then echo d-example; fi\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	liveFixture(t, "example")
 	dir := filepath.Join(Root(), "example")
 	if err := os.MkdirAll(filepath.Join(dir, "wt"), 0700); err != nil {
 		t.Fatal(err)
@@ -47,7 +42,7 @@ func TestSayLiveAndEnded(t *testing.T) {
 	if err != nil || r.Files["inbox.md"] != string(b) {
 		t.Fatalf("%+v %v", r, err)
 	}
-	if err := os.WriteFile(tmux, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+	if err := os.Remove(filepath.Join(dir, "supervisor.json")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "order.md"), []byte("original"), 0600); err != nil {
@@ -85,36 +80,9 @@ func TestSayLiveAndEnded(t *testing.T) {
 
 func TestInventoryIncludesUninitializedDirectories(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 0\n"), 0700)
 	os.MkdirAll(filepath.Join(Root(), "reserved"), 0700)
 	r, err := Handle(Request{Action: "list"})
 	if err != nil || len(r.Names) != 1 || r.Names[0] != "reserved" {
 		t.Fatalf("%+v %v", r, err)
-	}
-}
-
-func TestSayRechecksLivenessUnderLock(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	dir := filepath.Join(Root(), "example")
-	os.MkdirAll(filepath.Join(dir, "wt"), 0700)
-	WriteJSON(filepath.Join(dir, "meta.json"), Meta{Order: Order{Name: "example"}})
-	os.WriteFile(filepath.Join(dir, "order.md"), []byte("original"), 0600)
-	// The initial snapshot says live, but the locked snapshot says ended.
-	script := "#!/bin/sh\nif [ \"$3\" = list-sessions ] && [ ! -e '" + bin + "/seen' ]; then touch '" + bin + "/seen'; echo d-example; fi\n"
-	os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0700)
-	r, err := Handle(Request{Action: "say", Name: "example", Note: "after exit", Cap: 1})
-	if err != nil || r.Message != "started example" {
-		t.Fatalf("%+v %v", r, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "inbox.md")); !os.IsNotExist(err) {
-		t.Fatal("appended to ended run")
-	}
-	b, _ := os.ReadFile(filepath.Join(dir, "order.md"))
-	if !strings.Contains(string(b), "## Rework\n\nafter exit") {
-		t.Fatal(string(b))
 	}
 }

@@ -4,7 +4,6 @@ package dispatch
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 func setupChild(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
@@ -36,12 +36,14 @@ func processIdentity(pid int) (string, error) {
 			return "", err
 		}
 		fields := strings.Fields(string(data)[strings.LastIndex(string(data), ")")+1:])
-		if len(fields) < 20 {
+		if len(fields) < 20 || fields[0] == "Z" || fields[0] == "X" {
 			return "", fmt.Errorf("invalid process stat")
 		}
 		return fields[19], nil
 	}
-	out, err := helperExec("ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
 	if err != nil {
 		return "", err
 	}
@@ -58,16 +60,32 @@ func writeProcessRecord(path string, pid int) error {
 	}
 	return WriteJSON(path, pidRecord{PID: pid, Created: identity})
 }
-func processRecordLive(path string) bool {
+func liveProcessRecord(path string) (pidRecord, bool) {
 	var p pidRecord
 	if readJSON(path, &p) != nil || p.PID <= 0 || p.Created == "" {
-		return false
+		return p, false
 	}
 	identity, err := processIdentity(p.PID)
-	return err == nil && identity == p.Created && syscall.Kill(p.PID, 0) == nil
+	return p, err == nil && identity == p.Created && syscall.Kill(p.PID, 0) == nil
 }
+
+func processRecordLive(path string) bool {
+	_, live := liveProcessRecord(path)
+	return live
+}
+
 func writePID(dir string) error {
-	return writeProcessRecord(filepath.Join(dir, "supervisor.json"), os.Getpid())
+	unlock, err := lockDirectory(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	path := filepath.Join(dir, "supervisor.json")
+	var p pidRecord
+	if readJSON(path, &p) == nil && p.PID == os.Getpid() && processRecordLive(path) {
+		return nil
+	}
+	return writeProcessRecord(path, os.Getpid())
 }
 func terminationSignals() []os.Signal {
 	return []os.Signal{syscall.SIGINT, syscall.SIGHUP, syscall.SIGTERM}
@@ -77,8 +95,8 @@ func recordHarness(dir string, c *exec.Cmd) error {
 }
 func stopHarness(dir string) error {
 	path := filepath.Join(dir, "harness.json")
-	var p pidRecord
-	if !processRecordLive(path) || readJSON(path, &p) != nil {
+	p, live := liveProcessRecord(path)
+	if !live {
 		return nil
 	}
 	err := syscall.Kill(-p.PID, syscall.SIGKILL)
@@ -88,64 +106,66 @@ func stopHarness(dir string) error {
 	return err
 }
 
-// tmuxCommand is replaced by the test suite to require a private socket.
-var tmuxCommand = newTmuxCommand
-
-func newTmuxCommand(args ...string) *exec.Cmd {
-	return helperCommand(context.Background(), "tmux", args...)
-}
-
 func liveNames() (map[string]bool, error) {
-	out, e := tmuxCommand("list-sessions", "-F", "#S").CombinedOutput()
-	if errors.Is(e, exec.ErrNotFound) {
-		// No tmux, so no run session can be live.
-		return map[string]bool{}, nil
+	root := Root()
+	names := map[string]bool{}
+	dirs, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return names, nil
 	}
-	if e != nil {
-		// tmux exits when its last session closes (exit-empty). A query that
-		// connected just before that loses the server mid-reply and reports
-		// "server exited unexpectedly" instead of "no server running". Either
-		// way the server, and every session it held, is gone.
-		if strings.Contains(string(out), "no server running") || strings.Contains(string(out), "server exited unexpectedly") || strings.Contains(string(out), "no sessions") || strings.Contains(string(out), "No such file") {
-			return map[string]bool{}, nil
-		}
-		return nil, fmt.Errorf("tmux: %w: %s", e, out)
+	if err != nil {
+		return nil, err
 	}
-	m := map[string]bool{}
-	for _, s := range strings.Fields(string(out)) {
-		if strings.HasPrefix(s, "d-") {
-			m[strings.TrimPrefix(s, "d-")] = true
+	for _, dir := range dirs {
+		if dir.IsDir() && !orchestratorStateDir(dir.Name()) && supervisorLive(filepath.Join(root, dir.Name())) {
+			names[dir.Name()] = true
 		}
 	}
-	return m, nil
+	return names, nil
 }
+
 func launch(dir, name string) error {
-	exe, e := os.Executable()
-	if e != nil {
-		return e
+	exe, err := os.Executable()
+	if err != nil {
+		return err
 	}
-	// A pre-existing tmux server may carry plugin-only names in its environment.
-	unset := "unset HEV_ORCHESTRATOR"
-	for _, n := range pluginOnlyEnvNames() {
-		unset += " " + Quote(n)
-	}
-	cmd := unset + "; exec " + Quote(exe) + " dispatch supervise -- " + Quote(name)
-	args := []string{"new-session", "-d", "-s", "d-" + name, "-c", filepath.Join(dir, "wt")}
 	env, err := launchEnvironment(dir)
 	if err != nil {
 		return err
 	}
-	for _, value := range env {
-		args = append(args, "-e", value)
-	}
-	args = append(args, cmd)
-	c := tmuxCommand(args...)
-	c.Env = childEnvironment("")
-	if e = c.Run(); e != nil {
-		return fmt.Errorf("tmux launch: %w", e)
-	}
-	return e
+	c := exec.Command(exe, "dispatch", "supervise", "--", name)
+	c.Dir = filepath.Join(dir, "wt")
+	c.Env = append(childEnvironment(""), env...)
+	return startDetachedSupervisor(c, dir)
 }
+
+func startDetachedSupervisor(c *exec.Cmd, dir string) error {
+	// Serialize publishing the record with the child's own registration.
+	unlock, err := lockDirectory(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	log, err := os.OpenFile(filepath.Join(dir, "supervisor.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	c.Stdout, c.Stderr = log, log
+	// Nil stdin connects to /dev/null.
+	if err := c.Start(); err != nil {
+		return err
+	}
+	if err := writeProcessRecord(filepath.Join(dir, "supervisor.json"), c.Process.Pid); err != nil {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+		return err
+	}
+	go func() { _ = c.Wait() }()
+	return nil
+}
+
 func lockRoot() (func(), error) { return lockDirectory(Root()) }
 
 func lockDirectory(dir string) (func(), error) {
@@ -173,16 +193,7 @@ func startChild(c *exec.Cmd) (func(), error) {
 func configureHarnessCommandLine(c *exec.Cmd) {}
 
 func notificationSessionExists(name string) bool {
-	out, err := tmuxCommand("list-panes", "-t", "=d-"+name+":", "-F", "#{session_name}").Output()
-	if err != nil {
-		return false
-	}
-	for _, session := range strings.Fields(string(out)) {
-		if session == "d-"+name {
-			return true
-		}
-	}
-	return false
+	return ValidName(name) && supervisorLive(filepath.Join(Root(), name))
 }
 
 // signalProcessGroup sends SIGKILL to a process group. Tests replace it to

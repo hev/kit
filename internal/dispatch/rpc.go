@@ -1079,7 +1079,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if e = admitTargetRepo(repo, m.Repo, m.Host); e != nil {
 				return r, e
 			}
-			if _, e = command("", "git", "-C", repo, "fetch", "origin"); e != nil {
+			if _, e = command("", "git", "-C", repo, "fetch", "--no-write-fetch-head", "origin"); e != nil {
 				return r, e
 			}
 			gitArgs := []string{"-C", repo, "worktree", "add", "-b", m.Branch, filepath.Join(dir, "wt"), "origin/" + m.Base}

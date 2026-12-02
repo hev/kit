@@ -76,7 +76,7 @@ func empty() *string { s := ""; return &s }
 
 func (p *P) runRemoteOrExit(target string, argv []string, stdinText string) string {
 	host, rest := splitHost(target)
-	if host == "" {
+	if host == "" || host == p.selfLabel() || host == p.hostLabel {
 		return rest
 	}
 	for i, a := range argv {
@@ -601,7 +601,27 @@ func (p *P) cmdRead(args []string) {
 		p.die("read TARGET [-n LINES]")
 	}
 	target := p.runRemoteOrExit(args[0], []string{"read", args[0], "-n", strconv.Itoa(n)}, "")
-	pane := p.resolve(target, p.panes(false))
+	pane := p.resolve(target, p.withNative(p.panes(false)))
+	if pane.Native != nil {
+		if !p.allowsNative(*pane.Native) {
+			p.die("native peer is unavailable in this workspace")
+		}
+		fmt.Fprintf(p.out, "%s  %s  %s\n", pane.Session, pane.Agent, pane.Native.State)
+		return
+	}
+	if pane.DetachedRun {
+		log, err := p.scope.Dispatch("logs", pane.Dispatch, "")
+		if err != nil {
+			p.die(err.Error())
+		}
+		raw := splitlines(log)
+		lines := renderEvents(raw, n)
+		if len(lines) == 0 {
+			lines = lastN(raw, n)
+		}
+		fmt.Fprintln(p.out, strings.Join(lines, "\n"))
+		return
+	}
 	if pane.Managed != nil {
 		fmt.Fprintln(p.out, strings.Join(lastN(p.managedScreen(pane), n), "\n"))
 		return

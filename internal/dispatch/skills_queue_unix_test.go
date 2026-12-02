@@ -4,7 +4,6 @@ package dispatch
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -14,11 +13,7 @@ import (
 func TestQueuedOrderSkillsCheckedOnArrival(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	shelfHost(t)
-	bin := t.TempDir()
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho d-existing\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	liveFixture(t, "existing")
 	order := func(name, skills string) string {
 		return "---\nname: " + name + "\nhost: buildbox\nrepo: kit\nissue: TASK-1\nskills: [" + skills + "]\n---\n## Acceptance\n- done\n"
 	}
