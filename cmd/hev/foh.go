@@ -22,12 +22,10 @@ import (
 var fohCmd = &cobra.Command{
 	Use:     "kit",
 	Aliases: []string{"foh"},
-	Short:   "Optional native agent harness (OpenRouter or Codex subscription)",
-	Long: `hev kit's optional native agent harness: a lean Go agent loop and
-Bubble Tea TUI routed through OpenRouter or an OpenAI/Codex ChatGPT
-subscription (codex/... models), with an in-harness model picker, a composable
-system prompt and first-class hev tools (dispatch, peers, board, traces,
-status).
+	Short:   "Native Ergo agent harness",
+	Long: `hev kit's native agent harness runs Ergo through the inference gateway,
+with a composable system prompt and first-class hev tools (dispatch, peers,
+board, traces, status).
 
 Type / to browse CLI commands. Run /cluster or /board search "swim failover"
 directly and use Ctrl+O to expand command output. /review hands the terminal
@@ -36,16 +34,15 @@ to the review tool. /secrets accepts diagnostic commands only.
 hev kit runs without permissions. It's your responsibility to secure your
 compute.
 
-Set OPENROUTER_API_KEY (or HEV_API_KEY, or [foh].api_key_ref in
-~/.hev/config.toml), or sign in to Codex with a ChatGPT plan (codex login).
-Claude subscription logins are never used. See https://hevkit.com/docs/foh-harness.`,
+Sign in with hev login or configure HEV_API_KEY or [foh].api_key_ref.
+See https://hevkit.com/docs/foh-harness.`,
 	Args: cobra.NoArgs,
 	RunE: runFOH,
 }
 
 func init() {
 	f := fohCmd.Flags()
-	f.String("model", "", "Model ID: an OpenRouter slug or codex/NAME (default [foh].model, HEV_FOH_MODEL or the first favorite)")
+	f.String("model", "", "Gateway scope selector (scope/<name>/hev-core); default model hev-core")
 	f.String("prompt", "", "Extra system prompt file appended to the composed prompt")
 	f.String("once", "", "Run one non-interactive turn with this message and exit")
 	f.Bool("show-mascot", false, "Print the mascot and exit")
@@ -90,41 +87,30 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 	modelFlag, _ := cmd.Flags().GetString("model")
 	promptFlag, _ := cmd.Flags().GetString("prompt")
 	once, _ := cmd.Flags().GetString("once")
-	favorites := foh.LoadFavorites("")
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
-	router, secrets, err := fohProviders(ctx, cfg, cmd.ErrOrStderr())
+	model, err := cfg.ResolveModel(modelFlag)
 	if err != nil {
 		return err
 	}
-	fallback := ""
-	if codex := router.Provider(foh.ProviderCodexSub); codex != nil {
-		if models, _, _ := codex.Models(ctx, false); len(models) > 0 {
-			fallback = models[0].ID
-		}
+	gateway, err := cfg.Gateway(ctx)
+	if err != nil {
+		return err
 	}
-	startupFavorites := favorites.IDs
-	if len(cfg.KeyScopes) > 0 {
-		startupFavorites = nil
-	}
-	model := cfg.ResolveModel(modelFlag, startupFavorites, func(id string) bool { return router.Has(foh.ProviderOf(id)) }, fallback)
+	secrets := foh.ProviderSecrets(gateway)
 	cwd, _ := os.Getwd()
 	workspace := foh.WorkspaceName()
 	host, _ := os.Hostname()
-	var agent *foh.Agent
-	composer := foh.PromptComposer{Cwd: cwd, ConfigPrompt: cfg.SystemPrompt, ExtraPath: promptFlag, Header: func() string {
-		m := model
-		if agent != nil {
-			m = agent.Model()
-		}
+	composer := foh.PromptComposer{Cwd: cwd, ConfigPrompt: cfg.SystemPrompt, ExtraPath: promptFlag}
+	liveContext := func() string {
 		ws := workspace
 		if ws == "" {
 			ws = "default"
 		}
 		return fmt.Sprintf("host: %s\ncwd: %s\nworkspace: %s\nmodel: %s\nkit: %s\ndocs: %s\nllms_txt: %s\ntime: %s",
-			host, cwd, ws, m, version.String(), cfg.ResolvedDocsURL(), cfg.DocsLLMsURL(), time.Now().UTC().Format(time.RFC3339))
-	}}
+			host, cwd, ws, model, version.String(), cfg.ResolvedDocsURL(), cfg.DocsLLMsURL(), time.Now().UTC().Format(time.RFC3339))
+	}
 	system, err := composer.Compose()
 	if err != nil {
 		return err
@@ -137,21 +123,18 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 	defer session.Close()
 	tools := foh.NewToolset(cwd, nil, secrets...)
 	tools.DocsURL = cfg.ResolvedDocsURL()
-	agent = foh.NewAgent(router, tools, model, system)
+	agent := foh.NewAgent(gateway, tools, model, system)
+	agent.LiveContext = liveContext
 	agent.Session = session
 	session.Write(foh.Record{Type: "meta", Model: model, Provider: agent.ProviderFor(model), Cwd: cwd,
-		Content: "hev foh " + version.String() + " providers: " + strings.Join(router.Providers(), ",")})
+		Content: "hev foh " + version.String()})
 
 	if strings.TrimSpace(once) != "" {
 		return runFOHOnce(ctx, agent, once, out, cmd.ErrOrStderr())
 	}
 	tui := foh.NewTUI(foh.TUIOptions{
-		Agent: agent, HevCommands: hevSlashCommands(rootCmd), Favorites: favorites, Composer: composer, Version: version.String(),
-		Cwd: cwd, Workspace: workspace, SummaryModel: cfg.SummaryModel, Color: color,
-		CatalogContext: ctx,
-		Catalog: func(ctx context.Context) ([]foh.Model, foh.CatalogSource, error) {
-			return router.Models(ctx, false)
-		},
+		Agent: agent, HevCommands: hevSlashCommands(rootCmd), Composer: composer, Version: version.String(),
+		Cwd: cwd, Workspace: workspace, Color: color,
 	})
 	closePeers, peerErr := tui.RegisterNativePeer(ctx)
 	if peerErr != nil {
@@ -194,61 +177,6 @@ func hevSlashCommands(root *cobra.Command) []foh.HevSlashCommand {
 		commands = append(commands, command)
 	}
 	return commands
-}
-
-// fohProviders builds the provider router: OpenRouter/Club Kit when a key
-// resolves, and codex-sub when a Codex ChatGPT login is found (or
-// [foh.codex].enabled forces it). It never reads Anthropic/Claude subscription
-// credentials. A stale legacy hk_ key in implicit [kit].key is skipped with a
-// warning when another provider resolves, and surfaced as ErrLegacyKitKey when
-// no provider resolves. The returned secrets seed the session and tool
-// scrubbers.
-func fohProviders(ctx context.Context, cfg foh.Config, errOut io.Writer) (*foh.Router, []string, error) {
-	if len(cfg.KeyScopes) > 0 {
-		provider, err := cfg.ScopedInference()
-		if err != nil {
-			return nil, nil, err
-		}
-		return foh.NewRouter(provider), nil, nil
-	}
-	var providers []foh.Provider
-	var secrets []string
-	var implicitLegacyErr error
-	ep, epErr := cfg.ResolveEndpoint(ctx)
-	if epErr == nil {
-		providers = append(providers, foh.NewClient(ep.BaseURL, ep.APIKey))
-		secrets = append(secrets, ep.APIKey)
-	} else {
-		var implicitLegacy foh.ImplicitLegacyKitKeyError
-		switch {
-		case errors.Is(epErr, foh.ErrNoAPIKey):
-			// No OpenRouter / Club Kit key configured; continue to other providers.
-		case errors.As(epErr, &implicitLegacy):
-			// Do not block fallback providers (such as codex-sub) on a stale [kit].key.
-			implicitLegacyErr = epErr
-			if k := strings.TrimSpace(cfg.Kit.Key); k != "" {
-				secrets = append(secrets, k)
-			}
-		default:
-			return nil, nil, epErr
-		}
-	}
-	if codex, err := foh.NewCodexSub(cfg.Codex); err == nil && codex.Active() {
-		providers = append(providers, codex)
-		secrets = append(secrets, codex.Secrets()...)
-	} else if errors.Is(err, foh.ErrAnthropicCredentials) && cfg.Codex.Enabled != nil && *cfg.Codex.Enabled {
-		return nil, nil, err
-	}
-	if len(providers) == 0 {
-		if implicitLegacyErr != nil {
-			return nil, nil, implicitLegacyErr
-		}
-		return nil, nil, foh.ErrNoProviders
-	}
-	if implicitLegacyErr != nil && errOut != nil {
-		fmt.Fprintln(errOut, "hev foh: skipping legacy hk_ key in [kit].key (run `hev login` to obtain a hev_ key)")
-	}
-	return foh.NewRouter(providers...), secrets, nil
 }
 
 // runFOHOnce streams one turn: text to stdout, tool activity to stderr.

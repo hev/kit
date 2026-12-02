@@ -37,22 +37,25 @@ func SessionsDir() string {
 
 // Record is one JSONL line of a FOH session trace.
 type Record struct {
-	V          int        `json:"v"`
-	Time       time.Time  `json:"ts"`
-	Session    string     `json:"session"`
-	Seq        int        `json:"seq"`
-	Type       string     `json:"type"` // meta, user, assistant, tool, steer, model_switch, error
-	Turn       int        `json:"turn,omitempty"`
-	Model      string     `json:"model,omitempty"`
-	Provider   string     `json:"provider,omitempty"`
-	Role       string     `json:"role,omitempty"`
-	Content    string     `json:"content,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	ToolName   string     `json:"tool_name,omitempty"`
-	IsError    bool       `json:"is_error,omitempty"`
-	Usage      *Usage     `json:"usage,omitempty"`
-	From       string     `json:"from,omitempty"`
+	V               int        `json:"v"`
+	Time            time.Time  `json:"ts"`
+	Session         string     `json:"session"`
+	Seq             int        `json:"seq"`
+	Type            string     `json:"type"` // meta, user, assistant, tool, steer, model_switch, error
+	Turn            int        `json:"turn,omitempty"`
+	Model           string     `json:"model,omitempty"`
+	Provider        string     `json:"provider,omitempty"`
+	Role            string     `json:"role,omitempty"`
+	Content         string     `json:"content,omitempty"`
+	ToolCalls       []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID      string     `json:"tool_call_id,omitempty"`
+	ToolName        string     `json:"tool_name,omitempty"`
+	IsError         bool       `json:"is_error,omitempty"`
+	GatewayModel    string     `json:"gateway_model,omitempty"`
+	GatewayAdapter  string     `json:"gateway_adapter,omitempty"`
+	DispatchOrderID string     `json:"dispatch_order_id,omitempty"`
+	Usage           *Usage     `json:"usage,omitempty"`
+	From            string     `json:"from,omitempty"`
 	// FromProvider is the provider before a model_switch.
 	FromProvider string `json:"from_provider,omitempty"`
 	Cwd          string `json:"cwd,omitempty"`
@@ -156,9 +159,15 @@ func (s *SessionLog) Write(r Record) {
 		r.Time = time.Now().UTC()
 	}
 	r.Content = capText(Scrub(r.Content, s.secrets...), maxRecordContent)
+	for _, field := range []*string{&r.Model, &r.Provider, &r.GatewayModel, &r.GatewayAdapter, &r.DispatchOrderID,
+		&r.ToolCallID, &r.ToolName, &r.From, &r.FromProvider, &r.Cwd} {
+		*field = Scrub(*field, s.secrets...)
+	}
 	if len(r.ToolCalls) > 0 {
 		calls := make([]ToolCall, len(r.ToolCalls))
 		for i, c := range r.ToolCalls {
+			c.ID = Scrub(c.ID, s.secrets...)
+			c.Function.Name = Scrub(c.Function.Name, s.secrets...)
 			c.Function.Arguments = capText(Scrub(c.Function.Arguments, s.secrets...), maxRecordContent)
 			calls[i] = c
 		}

@@ -567,12 +567,25 @@ func startDispatch(cmd *cobra.Command, c dispatch.Config, h dispatch.Host, o dis
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		return fmt.Errorf("Error: %w", e)
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), r.Message)
+	out := cmd.OutOrStdout()
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON && cmd.Name() == "dispatch" {
+		receipt := struct {
+			Name    string `json:"name"`
+			Host    string `json:"host"`
+			Message string `json:"message"`
+		}{o.Name, o.Host, r.Message}
+		if err := json.NewEncoder(out).Encode(receipt); err != nil {
+			return err
+		}
+		out = cmd.ErrOrStderr()
+	} else {
+		fmt.Fprintln(out, r.Message)
+	}
 	if supersedes != "" {
-		closeSuperseded(cmd.Context(), c, old, o.Host, o.Name, cmd.OutOrStdout(), cmd.ErrOrStderr())
+		closeSuperseded(cmd.Context(), c, old, o.Host, o.Name, out, cmd.ErrOrStderr())
 	}
 	if o.Validation == "browser" {
-		fmt.Fprintln(cmd.OutOrStdout(), "Browser validation requested; inspect with hev dispatch show "+o.Name)
+		fmt.Fprintln(out, "Browser validation requested; inspect with hev dispatch show "+o.Name)
 	}
 	return nil
 }

@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/hev/kit/internal/secrets"
@@ -23,7 +22,7 @@ const (
 )
 
 var (
-	ErrScopeSelection  = errors.New("select a configured account and workspace via scope/<name>/<model>")
+	ErrScopeSelection  = errors.New("select a configured account and workspace via --model scope/<name>/hev-core")
 	scopeNamePattern   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	hostedTokenPattern = regexp.MustCompile(`^(hev|hvl)_[A-Za-z0-9]{32}$`)
 )
@@ -80,12 +79,12 @@ func validScopeID(id string) bool {
 	return id != "" && len(id) <= 128 && strings.TrimSpace(id) == id && Scrub(id) == id
 }
 
-func (*scopedInference) ID() string { return ProviderScopedInference }
+func (*scopedInference) ID() string { return "club-kit-scoped" }
 
 func (p *scopedInference) scope(model string) (KeyScope, string, error) {
 	selector, ok := strings.CutPrefix(strings.TrimSpace(model), scopedModelPrefix)
 	name, upstream, hasModel := strings.Cut(selector, "/")
-	if ok && hasModel && upstream != "" && strings.TrimSpace(upstream) == upstream && Scrub(upstream) == upstream {
+	if ok && hasModel && validGatewayModel(upstream) {
 		for _, scope := range p.scopes {
 			if name == scope.Name {
 				return scope, upstream, nil
@@ -134,10 +133,13 @@ func (p *scopedInference) client(ctx context.Context, scope KeyScope) (*Client, 
 		identity.Author.ID != scope.Account || identity.Team.ID != scope.Workspace {
 		return nil, errors.New("Club Kit credential does not match the selected account and workspace")
 	}
-	return NewClient(p.service+"/v1/inference", key), nil
+	return client, nil
 }
 
 func (p *scopedInference) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta)) (ChatResult, error) {
+	if err := validateChatInput(req.Messages); err != nil {
+		return ChatResult{}, err
+	}
 	scope, model, err := p.scope(req.Model)
 	if err != nil {
 		return ChatResult{}, err
@@ -147,66 +149,5 @@ func (p *scopedInference) Stream(ctx context.Context, req ChatRequest, onDelta f
 		return ChatResult{}, err
 	}
 	req.Model = model
-	// Scrub after assembling the response so credentials split across SSE
-	// fragments cannot reach terminal output, tool arguments, or session history.
-	res, err := client.Stream(ctx, req, nil)
-	if err != nil {
-		return ChatResult{}, err
-	}
-	res.Model = scopedModelPrefix + scope.Name + "/" + Scrub(model, client.APIKey)
-	res.Content = Scrub(res.Content, client.APIKey)
-	res.FinishReason = Scrub(res.FinishReason, client.APIKey)
-	for i := range res.ToolCalls {
-		call := &res.ToolCalls[i]
-		call.ID = Scrub(call.ID, client.APIKey)
-		call.Function.Name = Scrub(call.Function.Name, client.APIKey)
-		call.Function.Arguments = Scrub(call.Function.Arguments, client.APIKey)
-	}
-	if onDelta != nil && res.Content != "" {
-		onDelta(Delta{Text: res.Content})
-	}
-	return res, nil
-}
-
-func (p *scopedInference) Models(ctx context.Context, _ bool) ([]Model, CatalogSource, error) {
-	// Each scope has its own deadlines. A slow or refused scope must leave
-	// the sibling catalog available and must never substitute another key.
-	catalogs := make([][]Model, len(p.scopes))
-	errs := make([]error, len(p.scopes))
-	var loads sync.WaitGroup
-	for i, scope := range p.scopes {
-		loads.Go(func() {
-			catalogs[i], errs[i] = p.modelsForScope(ctx, scope)
-		})
-	}
-	loads.Wait()
-	var models []Model
-	for _, catalog := range catalogs {
-		models = append(models, catalog...)
-	}
-	return models, SourceNetwork, errors.Join(errs...)
-}
-
-func (p *scopedInference) modelsForScope(ctx context.Context, scope KeyScope) ([]Model, error) {
-	client, err := p.client(ctx, scope)
-	if err != nil {
-		return nil, err
-	}
-	// Skip Catalog.Models, which shares a disk cache and offline fallback
-	// among the legacy single-key clients.
-	catalog, err := (&Catalog{Client: client}).fetch(ctx)
-	if err != nil {
-		return nil, err
-	}
-	models := catalog[:0]
-	for _, model := range catalog {
-		if Scrub(model.ID, client.APIKey) != model.ID {
-			continue
-		}
-		model.ID = scopedModelPrefix + scope.Name + "/" + model.ID
-		model.Name = Scrub(model.Name, client.APIKey) + " (" + scope.Name + ")"
-		model.Provider = ProviderScopedInference
-		models = append(models, model)
-	}
-	return models, nil
+	return client.Stream(ctx, req, onDelta)
 }

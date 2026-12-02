@@ -69,7 +69,7 @@ func TestFOHShowMascot(t *testing.T) {
 }
 
 func TestFOHOnce(t *testing.T) {
-	const key = "sk-or-v1-cmdtest000000000000000000000000"
+	const key = "hev_0123456789abcdef0123456789abcdef"
 	var gotModel, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -86,12 +86,12 @@ func TestFOHOnce(t *testing.T) {
 	}))
 	defer srv.Close()
 	home := t.TempDir()
-	out, errOut, code := runHevChild(t, home, []string{"OPENROUTER_API_KEY=" + key, "HEV_FOH_BASE_URL=" + srv.URL},
-		"foh", "--once", "ping", "--model", "test/model")
+	out, errOut, code := runHevChild(t, home, []string{"HEV_API_KEY=" + key, "HEV_FOH_BASE_URL=" + srv.URL},
+		"foh", "--once", "ping")
 	if code != 0 || strings.TrimSpace(out) != "pong" {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, errOut)
 	}
-	if gotModel != "test/model" || gotAuth != "Bearer "+key {
+	if gotModel != "hev-core" || gotAuth != "Bearer "+key {
 		t.Fatalf("model=%q auth ok=%v", gotModel, gotAuth == "Bearer "+key)
 	}
 	sessions, _ := filepath.Glob(filepath.Join(home, ".hev", "foh", "sessions", "*.jsonl"))
@@ -99,70 +99,15 @@ func TestFOHOnce(t *testing.T) {
 		t.Fatalf("sessions = %v", sessions)
 	}
 	b, _ := os.ReadFile(sessions[0])
-	if strings.Contains(string(b), key) || !strings.Contains(string(b), `"model":"test/model"`) {
+	if strings.Contains(string(b), key) || !strings.Contains(string(b), `"model":"hev-core"`) {
 		t.Fatalf("session = %s", b)
 	}
 
 	// No key: a clear error and a non-zero exit, no session.
 	home2 := t.TempDir()
 	_, errOut, code = runHevChild(t, home2, nil, "foh", "--once", "ping")
-	if code == 0 || !strings.Contains(errOut, "OPENROUTER_API_KEY") {
+	if code == 0 || !strings.Contains(errOut, "HEV_API_KEY") {
 		t.Fatalf("no key: code=%d stderr=%q", code, errOut)
-	}
-}
-
-// TestFOHOnceCodexSub runs hev foh on a Codex ChatGPT login alone: no
-// OpenRouter key, the default model falls back to a codex/ model, and the
-// trace stamps provider codex-sub without any credential. A Claude login in
-// the same HOME is never used.
-func TestFOHOnceCodexSub(t *testing.T) {
-	const access = "eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJlLWNtZA"
-	const refresh = "rt_cmdREFRESHsecret0123456789"
-	var gotModel, gotAuth, gotPath string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth, gotPath = r.Header.Get("Authorization"), r.URL.Path
-		var body struct {
-			Model string `json:"model"`
-		}
-		json.NewDecoder(r.Body).Decode(&body)
-		gotModel = body.Model
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"pong\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n")
-	}))
-	defer srv.Close()
-	home := t.TempDir()
-	codexDir := filepath.Join(home, ".codex")
-	os.MkdirAll(codexDir, 0o700)
-	os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"tokens":{"access_token":"`+access+`","refresh_token":"`+refresh+`","account_id":"acct-cmd-1234"}}`), 0o600)
-	os.MkdirAll(filepath.Join(home, ".claude"), 0o700)
-	os.WriteFile(filepath.Join(home, ".claude", ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-NEVERUSED0000000000000"}}`), 0o600)
-
-	out, errOut, code := runHevChild(t, home, []string{"HEV_FOH_CODEX_BASE_URL=" + srv.URL}, "foh", "--once", "ping")
-	if code != 0 || strings.TrimSpace(out) != "pong" {
-		t.Fatalf("code=%d out=%q stderr=%q", code, out, errOut)
-	}
-	if gotPath != "/responses" || gotModel != "gpt-6-astra" || gotAuth != "Bearer "+access {
-		t.Fatalf("path=%q model=%q auth ok=%v", gotPath, gotModel, gotAuth == "Bearer "+access)
-	}
-	sessions, _ := filepath.Glob(filepath.Join(home, ".hev", "foh", "sessions", "*.jsonl"))
-	if len(sessions) != 1 {
-		t.Fatalf("sessions = %v", sessions)
-	}
-	b, _ := os.ReadFile(sessions[0])
-	for _, s := range []string{access, refresh, "acct-cmd-1234", "NEVERUSED"} {
-		if strings.Contains(string(b), s) {
-			t.Fatalf("session leaked %q: %s", s, b)
-		}
-	}
-	if !strings.Contains(string(b), `"model":"codex/gpt-6-astra","provider":"codex-sub"`) {
-		t.Fatalf("session lacks provider stamp: %s", b)
-	}
-
-	// CODEX_HOME pointing at the Claude directory finds no login: the run
-	// fails cleanly and names both ways to sign in.
-	_, errOut, code = runHevChild(t, home, []string{"CODEX_HOME=" + filepath.Join(home, ".claude"), "HEV_FOH_CODEX_BASE_URL=" + srv.URL}, "foh", "--once", "ping")
-	if code == 0 || !strings.Contains(errOut, "OPENROUTER_API_KEY") || !strings.Contains(errOut, "codex login") || strings.Contains(errOut, "NEVERUSED") {
-		t.Fatalf("claude dir: code=%d stderr=%q", code, errOut)
 	}
 }
 
@@ -187,7 +132,7 @@ func TestFOHOnceClubKitHostedAndLegacyKeyFailClosed(t *testing.T) {
 	os.MkdirAll(cfgDir, 0o700)
 	os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(fmt.Sprintf("[kit]\napi = %q\nkey = %q\n", srv.URL, hevKey)), 0o600)
 
-	out, errOut, code := runHevChild(t, home, nil, "foh", "--once", "ping", "--model", "test/model")
+	out, errOut, code := runHevChild(t, home, nil, "foh", "--once", "ping")
 	if code != 0 || !strings.Contains(out, "hosted pong") {
 		t.Fatalf("hosted code=%d out=%q stderr=%q", code, out, errOut)
 	}
@@ -215,105 +160,8 @@ func TestFOHOnceClubKitHostedAndLegacyKeyFailClosed(t *testing.T) {
 	if strings.Contains(errOut, hkKey) || strings.Contains(errOut, hkKey[3:]) {
 		t.Fatalf("legacy hk_ error leaked secret: %q", errOut)
 	}
-	if !strings.Contains(errOut, "hev login") || !strings.Contains(errOut, "OPENROUTER_API_KEY") {
+	if !strings.Contains(errOut, "hev login") {
 		t.Fatalf("legacy hk_ error missing guidance: %q", errOut)
-	}
-}
-
-func TestFOHStaleLegacyKitKeyWithCodexSub(t *testing.T) {
-	hkKey := "hk_" + strings.Repeat("Ab9_-1", 7) + "A"
-	const access = "eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJlLWxr"
-	const refresh = "rt_legacyCodexREFRESH0123456789"
-
-	var kitHits, codexHits int
-	kitSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		kitHits++
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	defer kitSrv.Close()
-
-	codexSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		codexHits++
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"pong\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n")
-	}))
-	defer codexSrv.Close()
-
-	setupCodex := func(home string) {
-		codexDir := filepath.Join(home, ".codex")
-		os.MkdirAll(codexDir, 0o700)
-		os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"tokens":{"access_token":"`+access+`","refresh_token":"`+refresh+`","account_id":"acct-legacy-1234"}}`), 0o600)
-	}
-	setupStaleKit := func(home string) {
-		cfgDir := filepath.Join(home, ".hev")
-		os.MkdirAll(cfgDir, 0o700)
-		os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(fmt.Sprintf("[kit]\napi = %q\nkey = %q\n", kitSrv.URL, hkKey)), 0o600)
-	}
-
-	// Permitted side: stale implicit [kit].key = hk_... + valid Codex login runs cleanly on codex-sub
-	// with a concise secret-free warning on stderr and zero hits to the Club Kit server.
-	home := t.TempDir()
-	setupCodex(home)
-	setupStaleKit(home)
-	out, errOut, code := runHevChild(t, home, []string{"HEV_FOH_CODEX_BASE_URL=" + codexSrv.URL}, "foh", "--once", "ping")
-	if code != 0 || strings.TrimSpace(out) != "pong" {
-		t.Fatalf("stale [kit].key + codex: code=%d out=%q stderr=%q", code, out, errOut)
-	}
-	if kitHits != 0 || codexHits != 1 {
-		t.Fatalf("hits: kit=%d (want 0) codex=%d (want 1)", kitHits, codexHits)
-	}
-	if !strings.Contains(errOut, "hk_") || !strings.Contains(errOut, "hev login") {
-		t.Fatalf("expected warning naming hk_ and hev login on stderr, got %q", errOut)
-	}
-	for _, leak := range []string{hkKey, hkKey[3:], access, refresh, "acct-legacy-1234"} {
-		if strings.Contains(errOut, leak) || strings.Contains(out, leak) {
-			t.Fatalf("output leaked %q: out=%q stderr=%q", leak, out, errOut)
-		}
-	}
-	sessions, _ := filepath.Glob(filepath.Join(home, ".hev", "foh", "sessions", "*.jsonl"))
-	if len(sessions) != 1 {
-		t.Fatalf("sessions = %v", sessions)
-	}
-	b, _ := os.ReadFile(sessions[0])
-	if !strings.Contains(string(b), `"provider":"codex-sub"`) {
-		t.Fatalf("session missing codex-sub provider: %s", b)
-	}
-	for _, leak := range []string{hkKey, hkKey[3:], access, refresh, "acct-legacy-1234"} {
-		if strings.Contains(string(b), leak) {
-			t.Fatalf("session leaked %q: %s", leak, b)
-		}
-	}
-
-	// Refused side (a): stale implicit [kit].key = hk_... alone (no Codex login) fails with ErrLegacyKitKey guidance and zero hits.
-	homeAlone := t.TempDir()
-	setupStaleKit(homeAlone)
-	_, errOut, code = runHevChild(t, homeAlone, []string{"HEV_FOH_CODEX_BASE_URL=" + codexSrv.URL}, "foh", "--once", "ping")
-	if code == 0 || kitHits != 0 || codexHits != 1 {
-		t.Fatalf("stale [kit].key alone: code=%d kitHits=%d codexHits=%d stderr=%q", code, kitHits, codexHits, errOut)
-	}
-	for _, want := range []string{"hk_", "hev login", "hev_", "OPENROUTER_API_KEY"} {
-		if !strings.Contains(errOut, want) {
-			t.Fatalf("stale [kit].key alone missing %q in stderr: %q", want, errOut)
-		}
-	}
-	if strings.Contains(errOut, hkKey) || strings.Contains(errOut, hkKey[3:]) {
-		t.Fatalf("stale [kit].key alone leaked secret: %q", errOut)
-	}
-
-	// Refused side (b): explicit HEV_API_KEY=hk_... + valid Codex login MUST still fail closed with zero hits on either server.
-	for _, envName := range []string{"HEV_API_KEY", "OPENROUTER_API_KEY"} {
-		homeExplicit := t.TempDir()
-		setupCodex(homeExplicit)
-		_, errOut, code = runHevChild(t, homeExplicit, []string{envName + "=" + hkKey, "HEV_FOH_CODEX_BASE_URL=" + codexSrv.URL}, "foh", "--once", "ping")
-		if code == 0 || kitHits != 0 || codexHits != 1 {
-			t.Fatalf("explicit %s=hk_ + codex: code=%d kitHits=%d codexHits=%d stderr=%q", envName, code, kitHits, codexHits, errOut)
-		}
-		if !strings.Contains(errOut, "hev login") || !strings.Contains(errOut, "OPENROUTER_API_KEY") {
-			t.Fatalf("explicit %s=hk_ missing guidance: %q", envName, errOut)
-		}
-		if strings.Contains(errOut, hkKey) || strings.Contains(errOut, hkKey[3:]) {
-			t.Fatalf("explicit %s=hk_ leaked secret: %q", envName, errOut)
-		}
 	}
 }
 
@@ -373,15 +221,17 @@ awk '{
 		switch r.URL.Path {
 		case "/v1/whoami":
 			fmt.Fprintf(w, `{"author":{"id":"user"},"team":{"id":%q}}`, workspace)
-		case "/v1/inference/models":
-			fmt.Fprintf(w, `{"data":[{"id":"test/model","name":%q}]}`, key)
 		case "/v1/inference/chat/completions":
 			var request foh.ChatRequest
 			if json.NewDecoder(r.Body).Decode(&request) != nil {
 				t.Error("malformed synthetic inference request")
 				return
 			}
-			if request.Model == "test/multi-step" {
+			if request.Model != foh.DefaultModel {
+				t.Error("unexpected scoped inference alias")
+			}
+			if len(request.Messages) > 0 && (strings.Contains(request.Messages[len(request.Messages)-1].Content, "multi-step ping") ||
+				request.Messages[len(request.Messages)-1].Role == "tool") {
 				step := turnSteps.Add(1)
 				if workspace != "team-a" {
 					t.Error("multi-step turn changed credentials")
@@ -428,7 +278,7 @@ api_key_ref = "op://vault/beta/credential"
 		t.Fatal("CLI did not reject the missing selection")
 	}
 	for _, scope := range []struct{ name, workspace string }{{"alpha", "team-a"}, {"beta", "team-b"}} {
-		out, _, code := runHevChild(t, home, env, "foh", "--once", "ping", "--model", "scope/"+scope.name+"/test/model")
+		out, _, code := runHevChild(t, home, env, "foh", "--once", "ping", "--model", "scope/"+scope.name+"/hev-core")
 		if code != 0 || strings.TrimSpace(out) != scope.workspace+" [REDACTED]" {
 			t.Fatal("CLI did not route to the requested workspace or leaked output")
 		}
@@ -452,41 +302,13 @@ api_key_ref = "op://vault/beta/credential"
 	burstHome := newHome(fmt.Sprintf(cfg, server.URL))
 	contendedHome := newHome(fmt.Sprintf(cfg, server.URL))
 	turnHome := newHome(fmt.Sprintf(cfg, server.URL))
-	catalogConfig := fmt.Sprintf(cfg, server.URL)
-	for letter := 'C'; letter <= 'H'; letter++ {
-		catalogConfig += fmt.Sprintf(`[[foh.key_scopes]]
-name = "extra-%s"
-account = "user"
-workspace = "team-%s"
-api_key_ref = "op://vault/extra-%c/credential"
-`, strings.ToLower(string(letter)), strings.ToLower(string(letter)), letter)
-	}
-	catalogHome := newHome(catalogConfig)
-	t.Setenv("HOME", catalogHome)
-	t.Setenv("USERPROFILE", catalogHome)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(catalogHome, ".config"))
-	t.Setenv("HEV_SECRETS_CACHE", "off")
-	t.Setenv("HEV_SECRETS_POLICY", "")
-	t.Setenv("HEV_SECRETS_READ_LOG", filepath.Join(catalogHome, ".hev", "secrets", "op-reads.log"))
-	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "synthetic-op-service-token")
-	t.Setenv("OP_ARGV", filepath.Join(catalogHome, "op-argv"))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	config, err := foh.LoadConfig(filepath.Join(catalogHome, ".hev", "config.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalog, err := config.ScopedInference()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	child := func(h, scope, model, workspace string) {
+	child := func(h, scope, message, workspace string) {
 		childEnv := append(append([]string(nil), env...),
 			"OP_ARGV="+filepath.Join(h, "op-argv"), "HEV_TEST_ARGV_LOG="+filepath.Join(h, "hev-argv"))
-		out, stderr, code := runHevChild(t, h, childEnv, "foh", "--once", "ping", "--model", "scope/"+scope+"/"+model)
+		out, stderr, code := runHevChild(t, h, childEnv, "foh", "--once", message, "--model", "scope/"+scope+"/"+foh.DefaultModel)
 		if code != 0 || !strings.HasSuffix(strings.TrimSpace(out), workspace+" [REDACTED]") ||
 			strings.Contains(stderr, keyA) || strings.Contains(stderr, keyB) {
-			t.Errorf("%s did not complete with the selected workspace and redacted output (exit %d)", model, code)
+			t.Errorf("%s did not complete with the selected workspace and redacted output (exit %d)", scope, code)
 		}
 	}
 	burst := func(h string) {
@@ -494,9 +316,9 @@ api_key_ref = "op://vault/extra-%c/credential"
 		for i := range 8 {
 			calls.Go(func() {
 				if i%2 == 0 {
-					child(h, "alpha", "test/model", "team-a")
+					child(h, "alpha", "ping", "team-a")
 				} else {
-					child(h, "beta", "test/model", "team-b")
+					child(h, "beta", "ping", "team-b")
 				}
 			})
 		}
@@ -508,36 +330,19 @@ api_key_ref = "op://vault/extra-%c/credential"
 		// Model three reads that a continuing turn charged before the cold
 		// processes reached the ledger. The last cold call needs window three.
 		for range 3 {
-			child(contendedHome, "alpha", "test/model", "team-a")
+			child(contendedHome, "alpha", "ping", "team-a")
 		}
 		burst(contendedHome)
 	})
-	workloads.Go(func() { child(turnHome, "alpha", "test/multi-step", "team-a") })
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	models, _, catalogErr := catalog.Models(ctx, false)
+	workloads.Go(func() { child(turnHome, "alpha", "multi-step ping", "team-a") })
 	workloads.Wait()
-	if catalogErr != nil || len(models) != 8 {
-		t.Fatalf("the eight-scope catalog did not finish under the default budget: %d models, %v", len(models), catalogErr)
-	}
-	for _, scope := range config.KeyScopes {
-		found := false
-		for _, model := range models {
-			if model.ID == "scope/"+scope.Name+"/test/model" && model.Name == "[REDACTED] ("+scope.Name+")" {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("catalog omitted the redacted model for %s", scope.Name)
-		}
-	}
 	if turnSteps.Load() != 8 {
 		t.Errorf("multi-step turn made %d inference requests, want 8", turnSteps.Load())
 	}
 	for _, workload := range []struct {
 		home  string
 		reads int
-	}{{burstHome, 8}, {contendedHome, 11}, {turnHome, 8}, {catalogHome, 8}} {
+	}{{burstHome, 8}, {contendedHome, 11}, {turnHome, 8}} {
 		calls, err := os.ReadFile(filepath.Join(workload.home, "op-argv"))
 		if err != nil || string(calls) != strings.Repeat("inject\n", workload.reads) {
 			t.Errorf("expected %d argument-free credential reads", workload.reads)
@@ -570,8 +375,8 @@ api_key_ref = "op://vault/extra-%c/credential"
 			t.Error("missing CLI process argument evidence")
 		}
 	}
-	for _, h := range []string{home, burstHome, contendedHome, turnHome, catalogHome} {
-		err = filepath.WalkDir(h, func(path string, entry fs.DirEntry, err error) error {
+	for _, h := range []string{home, burstHome, contendedHome, turnHome} {
+		err := filepath.WalkDir(h, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || !entry.Type().IsRegular() {
 				return err
 			}

@@ -14,29 +14,8 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/hev/kit/internal/secrets"
+	"github.com/hev/kit/pkg/kitapi"
 )
-
-// DefaultBaseURL is OpenRouter's OpenAI-compatible API root.
-const DefaultBaseURL = "https://openrouter.ai/api/v1"
-
-// DefaultKitServiceURL is the default Club Kit service API root.
-const DefaultKitServiceURL = "https://kit.hevmind.com"
-
-// InferenceMode identifies which inference backend a resolved key targets.
-type InferenceMode string
-
-const (
-	InferenceModeOpenRouter InferenceMode = "openrouter"
-	InferenceModeClubKit    InferenceMode = "club-kit"
-)
-
-// InferenceEndpoint is the resolved credential, base URL, and routing mode
-// for OpenAI-compatible inference requests.
-type InferenceEndpoint struct {
-	Mode    InferenceMode
-	BaseURL string
-	APIKey  string
-}
 
 // KitConfig is the optional [kit] sign-in table in ~/.hev/config.toml.
 type KitConfig struct {
@@ -45,8 +24,11 @@ type KitConfig struct {
 	Key     string `toml:"key"`
 }
 
-// DefaultModel is used when no flag, environment, config or favorite names one.
-const DefaultModel = "anthropic/claude-sonnet-5.5"
+const (
+	DefaultKitServiceURL = "https://kit.hevmind.com"
+	DefaultModel         = "hev-core"
+	summaryModel         = "hev-core-summarize"
+)
 
 // DefaultDocsURL is where the harness fetches its own documentation.
 // Overridable at build time via -ldflags or at runtime via HEV_DOCS_URL / [foh].docs_url.
@@ -59,26 +41,9 @@ type Config struct {
 	APIKeyRef    string     `toml:"api_key_ref"`
 	SystemPrompt string     `toml:"system_prompt"`
 	DocsURL      string     `toml:"docs_url"`
-	SummaryModel string     `toml:"summary_model"`
 	KeyScopes    []KeyScope `toml:"key_scopes"`
-	// Codex is the optional [foh.codex] table for the codex-sub provider.
-	Codex CodexConfig `toml:"codex"`
 	// Kit is the optional top-level [kit] sign-in table loaded alongside [foh].
 	Kit KitConfig `toml:"-"`
-}
-
-// CodexConfig is [foh.codex]: the OpenAI/Codex ChatGPT subscription provider.
-type CodexConfig struct {
-	// Enabled forces the provider on (true) or off (false). Unset means on
-	// when a ChatGPT login is found in the Codex auth file.
-	Enabled *bool `toml:"enabled"`
-	// Models lists upstream Codex model names; the picker shows each as
-	// codex/NAME. Empty uses DefaultCodexModels.
-	Models []string `toml:"models"`
-	// BaseURL overrides the ChatGPT Codex backend (HEV_FOH_CODEX_BASE_URL wins).
-	BaseURL string `toml:"base_url"`
-	// Home overrides the Codex home that holds auth.json (CODEX_HOME is next).
-	Home string `toml:"home"`
 }
 
 // ConfigPath is HEV_CONFIG or ~/.hev/config.toml.
@@ -122,26 +87,14 @@ func LoadConfig(path string) (Config, error) {
 		if len(key) > 2 && key[0] == "foh" && key[1] == "key_scopes" {
 			return Config{}, errors.New("unknown field in [[foh.key_scopes]]")
 		}
-		if len(key) > 2 && key[0] == "foh" && key[1] == "codex" {
-			return Config{}, fmt.Errorf("unknown field in [foh.codex]: %s", key[2])
-		}
-		if len(key) > 1 && key[0] == "foh" {
-			return Config{}, fmt.Errorf("unknown field in [foh]: %s", key[1])
+		// Old configuration may still contain settings for the removed providers.
+		if len(key) > 1 && key[0] == "foh" && key[1] != "codex" && key[1] != "summary_model" {
+			return Config{}, errors.New("unknown field in [foh]")
 		}
 	}
 	cfg := file.FOH
 	cfg.Kit = file.Kit
 	return cfg, nil
-}
-
-// ResolvedBaseURL resolves HEV_FOH_BASE_URL, then [foh].base_url, then OpenRouter.
-func (c Config) ResolvedBaseURL() string {
-	for _, v := range []string{os.Getenv("HEV_FOH_BASE_URL"), c.BaseURL} {
-		if v = strings.TrimSpace(v); v != "" {
-			return strings.TrimRight(v, "/")
-		}
-	}
-	return DefaultBaseURL
 }
 
 func (c Config) resolvedKitServiceURL(allowEnvService bool) string {
@@ -158,29 +111,6 @@ func (c Config) resolvedKitServiceURL(allowEnvService bool) string {
 	return DefaultKitServiceURL
 }
 
-// ResolvedKitServiceURL resolves HEV_KIT_SERVICE (when HEV_API_KEY is set,
-// matching internal/attention/identity.go), then [kit].api, then
-// [kit].service, then DefaultKitServiceURL, trimmed of trailing slashes.
-func (c Config) ResolvedKitServiceURL() string {
-	return c.resolvedKitServiceURL(strings.TrimSpace(os.Getenv("HEV_API_KEY")) != "")
-}
-
-func (c Config) resolvedHostedBaseURL(allowEnvService bool) string {
-	for _, v := range []string{os.Getenv("HEV_FOH_BASE_URL"), c.BaseURL} {
-		if v = strings.TrimSpace(v); v != "" {
-			return strings.TrimRight(v, "/")
-		}
-	}
-	return c.resolvedKitServiceURL(allowEnvService) + "/v1/inference"
-}
-
-// ResolvedHostedBaseURL resolves the Club Kit hosted inference endpoint:
-// explicit HEV_FOH_BASE_URL, then explicit [foh].base_url, then
-// <ResolvedKitServiceURL>/v1/inference.
-func (c Config) ResolvedHostedBaseURL() string {
-	return c.resolvedHostedBaseURL(strings.TrimSpace(os.Getenv("HEV_API_KEY")) != "")
-}
-
 func isHostedInferenceKey(key string) bool {
 	k := strings.TrimSpace(key)
 	return strings.HasPrefix(k, "hev_") || strings.HasPrefix(k, "hvl_")
@@ -188,15 +118,6 @@ func isHostedInferenceKey(key string) bool {
 
 func isLegacyKitKey(key string) bool {
 	return strings.HasPrefix(strings.TrimSpace(key), "hk_")
-}
-
-func isKitScopedKey(key string) bool {
-	return isHostedInferenceKey(key) || isLegacyKitKey(key)
-}
-
-func isOpenRouterHost(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	return h == "openrouter.ai" || strings.HasSuffix(h, ".openrouter.ai")
 }
 
 func isLoopbackHost(host string) bool {
@@ -212,12 +133,14 @@ func isLoopbackHost(host string) bool {
 
 func validateHostedBaseURL(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+	if err != nil || u.Scheme == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return errors.New("club kit inference: invalid base URL")
 	}
-	host := u.Hostname()
-	if isOpenRouterHost(host) {
-		return ErrOpenRouterKeyMismatch
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	for _, domain := range []string{"openrouter.ai", "openai.com", "chatgpt.com", "anthropic.com", "googleapis.com"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return errors.New("refusing to send gateway credentials to a third-party inference provider")
+		}
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":
@@ -228,7 +151,7 @@ func validateHostedBaseURL(rawURL string) error {
 		}
 		return errors.New("club kit inference: plain http:// is only allowed for loopback hosts (localhost, 127.0.0.1, [::1]); use https://")
 	default:
-		return fmt.Errorf("club kit inference: unsupported URL scheme %q (use https://)", u.Scheme)
+		return errors.New("club kit inference: unsupported URL scheme (use https://)")
 	}
 }
 
@@ -237,32 +160,40 @@ func validateClientTarget(baseURL, key string) error {
 	if isLegacyKitKey(key) {
 		return ErrLegacyKitKey
 	}
-	if isHostedInferenceKey(key) {
-		return validateHostedBaseURL(baseURL)
+	if key == "" {
+		return ErrNoAPIKey
 	}
-	return nil
+	if !isHostedInferenceKey(key) || !kitapi.ValidKey(key) {
+		return errors.New("inference requires a Club Kit or Layer key")
+	}
+	return validateHostedBaseURL(baseURL)
 }
 
-// ResolveModel picks the active model: flag, HEV_FOH_MODEL, [foh].model, the
-// first favorite, then DefaultModel. available, when set, filters the
-// implicit choices (favorites and the default) to providers that are
-// configured; fallback is used when the default's provider isn't.
-func (c Config) ResolveModel(flag string, favorites []string, available func(id string) bool, fallback string) string {
-	for _, v := range []string{flag, os.Getenv("HEV_FOH_MODEL"), c.Model} {
-		if v = strings.TrimSpace(v); v != "" {
-			return v
+// ResolveModel validates the startup model or configured scope.
+func (c Config) ResolveModel(flag string) (string, error) {
+	model := DefaultModel
+	if len(c.KeyScopes) == 1 {
+		model = scopedModelPrefix + c.KeyScopes[0].Name + "/" + DefaultModel
+	}
+	for _, candidate := range []string{flag, os.Getenv("HEV_FOH_MODEL"), c.Model} {
+		if candidate = strings.TrimSpace(candidate); candidate != "" {
+			model = candidate
+			break
 		}
 	}
-	ok := func(id string) bool { return available == nil || available(id) }
-	for _, id := range favorites {
-		if ok(id) {
-			return id
+	if len(c.KeyScopes) > 0 {
+		selector, _ := strings.CutSuffix(model, "/"+DefaultModel)
+		for _, scope := range c.KeyScopes {
+			if selector == scopedModelPrefix+scope.Name {
+				return selector + "/" + DefaultModel, nil
+			}
 		}
+		return "", ErrScopeSelection
 	}
-	if !ok(DefaultModel) && fallback != "" {
-		return fallback
+	if model != DefaultModel {
+		return "", errors.New("FOH requires the hev-core model")
 	}
-	return DefaultModel
+	return model, nil
 }
 
 // ResolveSecretRef reads a secret reference through hev secrets. Tests replace it.
@@ -283,114 +214,43 @@ func resolveSecretRef(ctx context.Context, ref string, ttl, callerWait time.Dura
 	return strings.TrimSpace(values["FOH_API_KEY"]), nil
 }
 
-// ErrNoAPIKey is returned when no inference API key is configured.
-var ErrNoAPIKey = errors.New("no inference API key: set OPENROUTER_API_KEY, HEV_API_KEY, [foh].api_key_ref, or sign in with `hev login`")
-
-// ErrNoProviders is returned when neither OpenRouter/Club Kit nor a Codex
-// ChatGPT subscription login is available.
-var ErrNoProviders = errors.New("no model provider: set OPENROUTER_API_KEY (or HEV_API_KEY, [foh].api_key_ref, or `hev login`), or sign in to Codex with a ChatGPT plan (`codex login`)")
-
-// ErrLegacyKitKey is returned when a legacy hk_ Club Kit key is resolved for
-// inference; legacy hk_ keys do not authorize hosted inference.
-var ErrLegacyKitKey = errors.New("legacy hk_ Club Kit keys do not authorize hosted inference: run `hev login` to obtain a hev_ key, set OPENROUTER_API_KEY, or sign in to Codex (`codex login`)")
-
-// ImplicitLegacyKitKeyError wraps ErrLegacyKitKey when the legacy hk_ key came
-// from the implicit [kit].key sign-in fallback rather than an explicit
-// environment variable or [foh].api_key_ref. Callers that support fallback
-// providers (such as codex-sub) can warn and continue, while surfacing
-// ErrLegacyKitKey if no other provider resolves.
-type ImplicitLegacyKitKeyError struct{}
-
-func (ImplicitLegacyKitKeyError) Error() string { return ErrLegacyKitKey.Error() }
-func (ImplicitLegacyKitKeyError) Unwrap() error { return ErrLegacyKitKey }
-
-// ErrOpenRouterKeyMismatch is returned when a Club Kit or Layer key (hev_,
-// hvl_, or hk_) would be sent to openrouter.ai.
-var ErrOpenRouterKeyMismatch = errors.New("refusing to send Club Kit/Layer key (hev_/hvl_/hk_) to openrouter.ai: use Club Kit hosted /v1/inference or set OPENROUTER_API_KEY")
-
-type keySource int
-
-const (
-	keySourceNone keySource = iota
-	keySourceOpenRouterEnv
-	keySourceHevEnv
-	keySourceAPIKeyRef
-	keySourceKitConfig
+var (
+	ErrNoAPIKey     = errors.New("no inference API key: set HEV_API_KEY, configure [foh].api_key_ref, or sign in with hev login")
+	ErrLegacyKitKey = errors.New("legacy Club Kit keys cannot authorize inference: run hev login to obtain a gateway key")
 )
 
-func (c Config) resolveKeySource(ctx context.Context) (string, keySource, error) {
-	if v := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")); v != "" {
-		return v, keySourceOpenRouterEnv, nil
+// Gateway resolves the credential and its gateway. Scoped mode verifies
+// account and workspace independently for each selected credential.
+func (c Config) Gateway(ctx context.Context) (Provider, error) {
+	if len(c.KeyScopes) > 0 {
+		return c.ScopedInference()
 	}
-	if v := strings.TrimSpace(os.Getenv("HEV_API_KEY")); v != "" {
-		return v, keySourceHevEnv, nil
-	}
-	if ref := strings.TrimSpace(c.APIKeyRef); ref != "" {
+	key := strings.TrimSpace(os.Getenv("HEV_API_KEY"))
+	fromEnv := key != ""
+	if key == "" && strings.TrimSpace(c.APIKeyRef) != "" {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		v, err := ResolveSecretRef(ctx, ref)
-		if err != nil {
-			return "", keySourceNone, fmt.Errorf("read [foh].api_key_ref: %s", Scrub(err.Error(), v))
+		var err error
+		key, err = ResolveSecretRef(ctx, strings.TrimSpace(c.APIKeyRef))
+		if err != nil || strings.TrimSpace(key) == "" {
+			return nil, errors.New("could not resolve [foh].api_key_ref")
 		}
-		if v == "" {
-			return "", keySourceNone, errors.New("read [foh].api_key_ref: empty")
+	}
+	if key == "" {
+		key = strings.TrimSpace(c.Kit.Key)
+	}
+	base := c.resolvedKitServiceURL(fromEnv)
+	for _, override := range []string{os.Getenv("HEV_FOH_BASE_URL"), c.BaseURL} {
+		if override = strings.TrimSpace(override); override != "" {
+			base = override
+			break
 		}
-		return v, keySourceAPIKeyRef, nil
 	}
-	if v := strings.TrimSpace(c.Kit.Key); v != "" && isKitScopedKey(v) {
-		return v, keySourceKitConfig, nil
+	base = strings.TrimSuffix(strings.TrimRight(base, "/"), "/v1/inference")
+	if err := validateClientTarget(base, key); err != nil {
+		return nil, err
 	}
-	return "", keySourceNone, ErrNoAPIKey
-}
-
-// ResolveAPIKey reads OPENROUTER_API_KEY, HEV_API_KEY, [foh].api_key_ref, then
-// [kit].key (when [foh].api_key_ref is unset). Legacy hk_ keys fail closed.
-// The returned error never includes the key.
-func (c Config) ResolveAPIKey(ctx context.Context) (string, error) {
-	key, src, err := c.resolveKeySource(ctx)
-	if err != nil {
-		return "", err
-	}
-	if isLegacyKitKey(key) {
-		if src == keySourceKitConfig {
-			return "", ImplicitLegacyKitKeyError{}
-		}
-		return "", ErrLegacyKitKey
-	}
-	return key, nil
-}
-
-// ResolveEndpoint resolves the inference credential and validated target base
-// URL. Direct OpenRouter keys target OpenRouter; hev_/hvl_ keys route to Club
-// Kit hosted /v1/inference with HTTPS/loopback enforcement and a hard guard
-// refusing openrouter.ai; legacy hk_ keys fail closed before any network call.
-func (c Config) ResolveEndpoint(ctx context.Context) (InferenceEndpoint, error) {
-	key, src, err := c.resolveKeySource(ctx)
-	if err != nil {
-		return InferenceEndpoint{}, err
-	}
-	if isLegacyKitKey(key) {
-		if src == keySourceKitConfig {
-			return InferenceEndpoint{}, ImplicitLegacyKitKeyError{}
-		}
-		return InferenceEndpoint{}, ErrLegacyKitKey
-	}
-	if isHostedInferenceKey(key) {
-		var baseURL string
-		switch src {
-		case keySourceOpenRouterEnv:
-			baseURL = c.ResolvedBaseURL()
-		case keySourceHevEnv:
-			baseURL = c.resolvedHostedBaseURL(true)
-		default:
-			baseURL = c.resolvedHostedBaseURL(false)
-		}
-		if err := validateHostedBaseURL(baseURL); err != nil {
-			return InferenceEndpoint{}, err
-		}
-		return InferenceEndpoint{Mode: InferenceModeClubKit, BaseURL: baseURL, APIKey: key}, nil
-	}
-	return InferenceEndpoint{Mode: InferenceModeOpenRouter, BaseURL: c.ResolvedBaseURL(), APIKey: key}, nil
+	return NewClient(base, key), nil
 }
 
 // ResolvedDocsURL returns the documentation base URL from HEV_DOCS_URL,

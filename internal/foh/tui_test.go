@@ -1,11 +1,6 @@
 package foh
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,67 +10,16 @@ import (
 	"github.com/hev/kit/internal/cluster"
 )
 
-var testCatalog = []Model{
-	{ID: "anthropic/claude-sonnet-5.5", Name: "Claude Sonnet", ContextLength: 200000, PromptPrice: 3, CompletionPrice: 15},
-	{ID: "openai/gpt-5", Name: "GPT-5", ContextLength: 400000, PromptPrice: 1.25, CompletionPrice: 10},
-	{ID: "google/gemini-2.5-pro", Name: "Gemini 2.5 Pro", ContextLength: 1048576, PromptPrice: 1.25, CompletionPrice: 10},
-	{ID: "meta-llama/llama-4", Name: "Llama 4", ContextLength: 128000, PromptPrice: 0, CompletionPrice: 0},
-}
-
 func newTestTUI(t *testing.T, p Provider) (*TUI, *Agent) {
 	t.Helper()
 	isolateHome(t)
-	a := NewAgent(p, NewToolset(t.TempDir(), noHev), "anthropic/claude-sonnet-5.5", "SYS")
+	a := NewAgent(p, NewToolset(t.TempDir(), noHev), DefaultModel, "SYS")
 	m := NewTUI(TUIOptions{
-		Agent: a, Favorites: LoadFavorites(""), Version: "v0.7.0-test", Cwd: "/work/kit", Workspace: "hev",
-		Composer: PromptComposer{Cwd: t.TempDir(), Header: func() string { return "host: test" }},
-		Catalog: func(context.Context) ([]Model, CatalogSource, error) {
-			return testCatalog, SourceCache, nil
-		},
+		Agent: a, Version: "v0.7.0-test", Cwd: "/work/kit", Workspace: "hev",
+		Composer: PromptComposer{Cwd: t.TempDir()},
 	})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 50})
-	// Deliver the catalog as Init would.
-	m.Update(m.loadCatalog()())
 	return m, a
-}
-
-func TestTUICatalogDeadlineAllowsScopedBudgetWait(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		provider Provider
-		timeout  time.Duration
-	}{
-		{"legacy", NewRouter(&scripted{}), 30 * time.Second},
-		{"scoped", NewRouter(&scopedInference{}), scopeResolveTimeout + scopeVerifyTimeout + catalogTimeout},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m, _ := newTestTUI(t, tc.provider)
-			parent, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			m.opts.CatalogContext = parent
-			m.opts.Catalog = func(ctx context.Context) ([]Model, CatalogSource, error) {
-				deadline, ok := ctx.Deadline()
-				if left := time.Until(deadline); !ok || left > tc.timeout || left < tc.timeout-time.Second {
-					t.Errorf("catalog deadline remaining %v, want about %v", left, tc.timeout)
-				}
-				return nil, "", ctx.Err()
-			}
-			load := m.loadCatalog()
-			m.models = nil
-			if duplicate := m.openPicker(); duplicate != nil {
-				t.Fatal("opening the picker must reuse the startup catalog load")
-			}
-			result := load().(catalogMsg)
-			if result.err != nil {
-				t.Fatal(result.err)
-			}
-			m.Update(result)
-			cancel()
-			if result := m.loadCatalog()().(catalogMsg); !errors.Is(result.err, context.Canceled) {
-				t.Fatal("catalog must honor cancellation from the FOH session")
-			}
-		})
-	}
 }
 
 func key(t tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: t} }
@@ -91,7 +35,7 @@ func submit(m *TUI, s string) tea.Cmd {
 func TestTUISplash(t *testing.T) {
 	m, _ := newTestTUI(t, &scripted{})
 	v := plain(m)
-	for _, want := range []string{"hev kit", "v0.7.0-test", "/work/kit", "workspace  hev", "anthropic/claude-sonnet-5.5", "Ctrl+M model picker", "/prompt", "/help", "hev kit runs without permissions.", "compute."} {
+	for _, want := range []string{"hev kit", "v0.7.0-test", "/work/kit", "workspace  hev", DefaultModel, "/prompt", "/help", "hev kit runs without permissions.", "compute."} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("splash missing %q:\n%s", want, v)
 		}
@@ -110,90 +54,6 @@ func TestTUISplash(t *testing.T) {
 	m.system("hello")
 	if !strings.Contains(plain(m), "hev kit runs without permissions.") {
 		t.Fatalf("splash disappeared from scroll pane after entry:\n%s", plain(m))
-	}
-}
-
-func TestTUIModelPicker(t *testing.T) {
-	m, a := newTestTUI(t, &scripted{})
-	// Ctrl+M (the same key as Enter) on an empty prompt opens the picker.
-	m.Update(key(tea.KeyCtrlM))
-	if m.picker == nil || !strings.Contains(plain(m), "model picker") {
-		t.Fatal("Ctrl+M did not open the picker")
-	}
-	v := plain(m)
-	for _, want := range []string{"openai/gpt-5", "400k", "[OR] $1.25/$10.00", "1M", "free/free", "(active)"} {
-		if !strings.Contains(v, want) {
-			t.Fatalf("picker missing %q:\n%s", want, v)
-		}
-	}
-	// Fuzzy filter.
-	typeText(m, "gem")
-	if len(m.picker.filtered) == 0 || m.picker.filtered[0].ID != "google/gemini-2.5-pro" {
-		t.Fatalf("filter gem = %v", m.picker.filtered)
-	}
-	m.Update(key(tea.KeyBackspace))
-	m.Update(key(tea.KeyBackspace))
-	m.Update(key(tea.KeyBackspace))
-	typeText(m, "gpt5")
-	if len(m.picker.filtered) != 1 || m.picker.filtered[0].ID != "openai/gpt-5" {
-		t.Fatalf("filter gpt5 = %v", m.picker.filtered)
-	}
-	typeText(m, "zzz")
-	if len(m.picker.filtered) != 0 {
-		t.Fatalf("non-matching filter = %v", m.picker.filtered)
-	}
-	m.Update(key(tea.KeyEsc))
-	if m.picker != nil {
-		t.Fatal("Esc did not close")
-	}
-
-	// Favorite with Ctrl+F; it persists under HOME and floats to the top.
-	m.Update(key(tea.KeyEnter))
-	typeText(m, "llama")
-	m.Update(key(tea.KeyCtrlF))
-	path := filepath.Join(os.Getenv("HOME"), ".hev", "foh-favorites.json")
-	b, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(b), "meta-llama/llama-4") {
-		t.Fatalf("favorites file = %q %v", b, err)
-	}
-	m.Update(key(tea.KeyEsc))
-	m.Update(key(tea.KeyEnter))
-	if m.picker.filtered[0].ID != "meta-llama/llama-4" || !strings.Contains(plain(m), "★") {
-		t.Fatalf("favorite not first: %v", m.picker.filtered[:2])
-	}
-	if LoadFavorites("").Has("meta-llama/llama-4") != true {
-		t.Fatal("favorite not reloaded from disk")
-	}
-	// In list focus, f toggles too (and typing f in search focus does not).
-	m.Update(key(tea.KeyTab))
-	m.Update(runes("f"))
-	if LoadFavorites("").Has("meta-llama/llama-4") {
-		t.Fatal("f in list focus did not unstar")
-	}
-	m.Update(key(tea.KeyTab))
-	typeText(m, "f")
-	if m.picker.query != "f" || len(LoadFavorites("").IDs) != 0 {
-		t.Fatalf("f in search focus = query %q favs %v", m.picker.query, LoadFavorites("").IDs)
-	}
-	m.Update(key(tea.KeyBackspace))
-
-	// Select a model: hot-swap plus a transcript badge.
-	typeText(m, "gpt")
-	m.Update(key(tea.KeyEnter))
-	if m.picker != nil || a.Model() != "openai/gpt-5" {
-		t.Fatalf("select: picker=%v model=%s", m.picker != nil, a.Model())
-	}
-	if !strings.Contains(plain(m), "⇄ model anthropic/claude-sonnet-5.5 → openai/gpt-5") {
-		t.Fatalf("no model badge:\n%s", plain(m))
-	}
-	// /model SLUG switches directly.
-	submit(m, "/model google/gemini-2.5-pro")
-	if a.Model() != "google/gemini-2.5-pro" {
-		t.Fatal("/model slug")
-	}
-	submit(m, "/model")
-	if m.picker == nil {
-		t.Fatal("/model did not open the picker")
 	}
 }
 
@@ -292,11 +152,11 @@ func TestTUISlashCommands(t *testing.T) {
 		t.Fatal("/help")
 	}
 	submit(m, "/prompt")
-	if v := plain(m); !strings.Contains(v, "system prompt: base(built-in") || !strings.Contains(v, "live(workspace") {
+	if v := plain(m); !strings.Contains(v, "system prompt: base(built-in") {
 		t.Fatalf("/prompt:\n%s", v)
 	}
 	submit(m, "/reload")
-	if !strings.Contains(a.System(), "hev kit") || !strings.Contains(a.System(), "host: test") {
+	if !strings.Contains(a.System(), "hev kit") {
 		t.Fatalf("/reload system = %q", a.System())
 	}
 	a.append(Message{Role: "user", Content: "x"})
@@ -312,19 +172,6 @@ func TestTUISlashCommands(t *testing.T) {
 		t.Fatal("/quit returned no command")
 	} else if _, ok := cmd().(tea.QuitMsg); !ok {
 		t.Fatal("/quit did not quit")
-	}
-}
-
-func TestTUIFavoritesMissingFromCatalog(t *testing.T) {
-	m, _ := newTestTUI(t, &scripted{})
-	m.opts.Favorites.Toggle("custom/private-model")
-	m.Update(key(tea.KeyEnter))
-	if m.picker.filtered[0].ID != "custom/private-model" {
-		t.Fatalf("uncatalogued favorite = %v", m.picker.filtered[0])
-	}
-	b, _ := json.Marshal(m.opts.Favorites.IDs)
-	if string(b) != `["custom/private-model"]` {
-		t.Fatalf("ids = %s", b)
 	}
 }
 
@@ -546,5 +393,30 @@ func TestTUIFooterDoesNotDuplicateMainShimmer(t *testing.T) {
 	}
 	if !strings.Contains(footerEmpty, "Enter steers") {
 		t.Fatalf("empty-chrome busy footer missing steer hint: %q", footerEmpty)
+	}
+}
+
+func TestTUITextOnlyAndGatewayStatus(t *testing.T) {
+	p := &scripted{replies: []ChatResult{{Content: "ack"}}}
+	m, _ := newTestTUI(t, p)
+	m.Update(key(tea.KeyCtrlM))
+	if cmd := submit(m, "/model openai/gpt"); cmd != nil || !strings.Contains(plain(m), "unknown command /model") {
+		t.Fatal("model picker still available")
+	}
+	typeText(m, "Describe ")
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("data:image/png;base64,cG5n")})
+	if m.input.Value() != "Describe " || !strings.Contains(plain(m), "Ergo accepts text only") {
+		t.Fatal("image paste changed the draft or failed to show a refusal")
+	}
+	if cmd := submit(m, "this image: ![photo](https://example.com/photo.png)"); cmd != nil || m.busy {
+		t.Fatal("image attachment started inference")
+	}
+	drain(t, m, submit(m, "Describe photo.png based on its name"))
+	if len(p.requests) != 1 {
+		t.Fatalf("wanted one text request, got %d", len(p.requests))
+	}
+	m.applyEvent(Event{Kind: EventUsage, Usage: Usage{PromptTokens: 100, CompletionTokens: 12, CachedTokens: 75}})
+	if got := ansi.Strip(m.statusChromeBar(80)); !strings.Contains(got, "100 in / 12 out · 75% cached") {
+		t.Fatalf("status does not show token accounting: %q", got)
 	}
 }

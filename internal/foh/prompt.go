@@ -29,6 +29,7 @@ first-class hev tools over shelling out to hev:
 - hev_steer: steer a BOH dispatch run or orchestrator (note, urgent, halt, redirect) with receipts.
 - hev_board: search, read and post shared findings.
 - hev_traces: search past sessions and usage stats.
+Use hev_board and hev_traces to retrieve shared workspace context when relevant.
 - hev_docs: index (read llms.txt) and read PAGE (fetch kit documentation pages).
 When asked about hev kit commands, config or behavior, use hev_docs (index, then
 read) instead of shelling out to curl.
@@ -55,8 +56,6 @@ type PromptComposer struct {
 	ConfigPrompt string
 	// ExtraPath is the --prompt file.
 	ExtraPath string
-	// Header renders the live workspace/cluster header; nil skips it.
-	Header func() string
 }
 
 // UserPromptPath is ~/.config/hev/foh-prompt.md.
@@ -110,11 +109,6 @@ func (p PromptComposer) Parts() ([]PromptPart, error) {
 			return nil, fmt.Errorf("read --prompt file: %w", cause)
 		}
 		parts = append(parts, PromptPart{Label: "extra", Source: "--prompt", Text: text})
-	}
-	if p.Header != nil {
-		if h := strings.TrimSpace(p.Header()); h != "" {
-			parts = append(parts, PromptPart{Label: "live", Source: "workspace", Text: h})
-		}
 	}
 	return parts, nil
 }

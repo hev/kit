@@ -20,7 +20,7 @@ func TestScopedInferenceRoutesIndependently(t *testing.T) {
 	keyB := "hvl_" + strings.Repeat("B", 32)
 	rotated := "hev_" + strings.Repeat("R", 32)
 	const refA, refB = "secret://alpha-key", "secret://beta-key"
-	const modelA, modelB = "scope/alpha/test/model", "scope/beta/test/model"
+	const modelA, modelB = "scope/alpha/hev-core", "scope/beta/hev-core"
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -43,15 +43,13 @@ func TestScopedInferenceRoutesIndependently(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/whoami":
 			fmt.Fprintf(w, `{"author":{"id":%q},"team":{"id":%q}}`, identity[0], identity[1])
-		case "/v1/inference/models":
-			fmt.Fprintf(w, `{"data":[{"id":"test/model","name":%q}]}`, key)
 		case "/v1/inference/chat/completions":
 			if forbidden {
 				http.Error(w, key, http.StatusForbidden)
 				return
 			}
 			var request ChatRequest
-			if json.NewDecoder(r.Body).Decode(&request) != nil || request.Model != "test/model" {
+			if json.NewDecoder(r.Body).Decode(&request) != nil || request.Model != "hev-core" {
 				t.Error("inference did not receive the upstream model")
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -85,7 +83,7 @@ api_key_ref = "secret://beta-key"
 	if err := os.WriteFile(path, []byte(fmt.Sprintf(config, server.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	restart := func() *Router {
+	restart := func() Provider {
 		t.Helper()
 		cfg, err := LoadConfig(path)
 		if err != nil {
@@ -103,7 +101,7 @@ api_key_ref = "secret://beta-key"
 			}
 			return "", errors.New("resolver failed with a secret: " + keyA)
 		}
-		return NewRouter(provider)
+		return provider
 	}
 	router := restart()
 	log, err := OpenSession(t.TempDir())
@@ -111,10 +109,9 @@ api_key_ref = "secret://beta-key"
 		t.Fatal(err)
 	}
 	defer log.Close()
-	agent := NewAgent(router, nil, modelA, "")
-	agent.Session = log
 	for _, selection := range []struct{ model, workspace string }{{modelA, "team-1"}, {modelB, "team-2"}} {
-		agent.SetModel(selection.model)
+		agent := NewAgent(router, nil, selection.model, "")
+		agent.Session = log
 		var output strings.Builder
 		err := agent.Run(ctx, "ping", func(event Event) {
 			if event.Kind == EventText {
@@ -138,7 +135,7 @@ api_key_ref = "secret://beta-key"
 		}
 	}
 
-	stream := func(router *Router, model, want string) {
+	stream := func(router Provider, model, want string) {
 		t.Helper()
 		res, err := router.Stream(ctx, ChatRequest{Model: model}, nil)
 		if err != nil || res.Content != want+" [REDACTED]" {
@@ -169,8 +166,8 @@ api_key_ref = "secret://beta-key"
 		}
 		stream(router, modelB, "team-2")
 	}
-	assertRefused("test/model", "select a configured account", 0)
-	assertRefused("scope/foreign/test/model", "select a configured account", 0)
+	assertRefused("hev-core", "select a configured account", 0)
+	assertRefused("scope/foreign/hev-core", "select a configured account", 0)
 	mu.Lock()
 	keys[refA] = keyB
 	mu.Unlock()
@@ -188,22 +185,14 @@ api_key_ref = "secret://beta-key"
 	delete(identities, keyA)
 	mu.Unlock()
 	assertRefused(modelA, "refused scope verification", 0)
-	partial, _, err := router.Models(ctx, true)
-	if err == nil || len(partial) != 1 || partial[0].ID != modelB {
-		t.Fatal("revoked scope hid or replaced the sibling catalog")
-	}
 	mu.Lock()
 	keys[refA] = rotated
 	mu.Unlock()
-	for _, r := range []*Router{router, restart()} {
+	for _, r := range []Provider{router, restart()} {
 		stream(r, modelA, "team-1")
 		stream(r, modelB, "team-2")
 	}
-	models, _, err := router.Models(ctx, true)
-	if err != nil || len(models) != 2 || models[0].ID != modelA || models[1].ID != modelB ||
-		!strings.HasPrefix(models[0].Name, "[REDACTED]") || !strings.HasPrefix(models[1].Name, "[REDACTED]") {
-		t.Fatal("catalog did not keep model identities separate or scrub credentials")
-	}
+
 }
 
 func TestScopedInferenceRejectsAmbiguousConfig(t *testing.T) {

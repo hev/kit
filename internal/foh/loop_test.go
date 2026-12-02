@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -38,10 +39,6 @@ func (s *scripted) Stream(_ context.Context, req ChatRequest, onDelta func(Delta
 }
 
 func (s *scripted) ID() string { return "scripted" }
-
-func (s *scripted) Models(context.Context, bool) ([]Model, CatalogSource, error) {
-	return nil, SourceStarter, nil
-}
 
 func call(id, name, args string) ToolCall {
 	return ToolCall{ID: id, Type: "function", Function: FunctionCall{Name: name, Arguments: args}}
@@ -193,66 +190,6 @@ func TestLoopSteerAfterFinalAnswerContinues(t *testing.T) {
 	}
 }
 
-func TestLoopModelHotSwap(t *testing.T) {
-	isolateHome(t)
-	p := &scripted{replies: []ChatResult{
-		{ToolCalls: []ToolCall{call("c1", "swap", `{}`)}},
-		{Content: "answered by b"},
-		{Content: "turn two by c"},
-	}}
-	tools := NewToolset(t.TempDir(), noHev)
-	a := NewAgent(p, tools, "vendor/model-a", "")
-	tools.Register(Tool{Spec: FunctionSpec{Name: "swap", Parameters: schema(`{"type":"object"}`)},
-		Run: func(context.Context, json.RawMessage) ToolResult {
-			a.SetModel("vendor/model-b") // mid-turn, from the picker
-			return ToolResult{Content: "ok"}
-		}})
-	session, err := OpenSession("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.Session = session
-	if err := a.Run(context.Background(), "one", nil); err != nil {
-		t.Fatal(err)
-	}
-	a.SetModel("vendor/model-c")
-	a.SetModel("vendor/model-c") // no-op
-	if err := a.Run(context.Background(), "two", nil); err != nil {
-		t.Fatal(err)
-	}
-	session.Close()
-	got := []string{p.requests[0].Model, p.requests[1].Model, p.requests[2].Model}
-	if strings.Join(got, ",") != "vendor/model-a,vendor/model-b,vendor/model-c" {
-		t.Fatalf("request models = %v", got)
-	}
-	// History survives the swaps.
-	if n := len(p.requests[2].Messages); n != 5 {
-		t.Fatalf("history = %d messages", n)
-	}
-	matches, _ := filepath.Glob(filepath.Join(SessionsDir(), "*.jsonl"))
-	if len(matches) != 1 {
-		t.Fatalf("sessions = %v", matches)
-	}
-	var assistants, switches []string
-	for _, r := range readSession(t, matches[0]) {
-		switch r.Type {
-		case "assistant":
-			assistants = append(assistants, fmt.Sprintf("%d:%s", r.Turn, r.Model))
-		case "model_switch":
-			switches = append(switches, r.From+">"+r.Model)
-		}
-		if r.Session != session.ID || r.V != 1 {
-			t.Fatalf("record header = %+v", r)
-		}
-	}
-	if strings.Join(assistants, ",") != "1:vendor/model-a,1:vendor/model-b,2:vendor/model-c" {
-		t.Fatalf("per-turn models = %v", assistants)
-	}
-	if strings.Join(switches, ",") != "vendor/model-a>vendor/model-b,vendor/model-b>vendor/model-c" {
-		t.Fatalf("switches = %v", switches)
-	}
-}
-
 func TestSessionTraceRedaction(t *testing.T) {
 	isolateHome(t)
 	dir := t.TempDir()
@@ -293,7 +230,7 @@ func TestSessionTraceRedaction(t *testing.T) {
 	}
 }
 
-func TestLoopWithOpenRouterClient(t *testing.T) {
+func TestLoopWithGatewayClient(t *testing.T) {
 	isolateHome(t)
 	var mu sync.Mutex
 	var models []string
@@ -315,7 +252,7 @@ func TestLoopWithOpenRouterClient(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "README.md"), []byte("x"), 0o644)
-	a := NewAgent(NewClient(srv.URL, testKey), NewToolset(dir, noHev), "or/model", "")
+	a := NewAgent(NewClient(srv.URL, testKey), NewToolset(dir, noHev), DefaultModel, "")
 	var text strings.Builder
 	if err := a.Run(context.Background(), "find docs", func(ev Event) {
 		if ev.Kind == EventText {
@@ -324,7 +261,7 @@ func TestLoopWithOpenRouterClient(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if text.String() != "found it" || strings.Join(models, ",") != "or/model,or/model" {
+	if text.String() != "found it" || strings.Join(models, ",") != DefaultModel+","+DefaultModel {
 		t.Fatalf("text=%q models=%v", text.String(), models)
 	}
 	h := a.History()
@@ -343,7 +280,7 @@ func TestPromptCompositionAndReload(t *testing.T) {
 	os.WriteFile(userPath, []byte("USER CUSTOM v1"), 0o644)
 	extra := filepath.Join(t.TempDir(), "extra.md")
 	os.WriteFile(extra, []byte("EXTRA PROMPT"), 0o644)
-	c := PromptComposer{Cwd: cwd, ConfigPrompt: "CONFIG INLINE", ExtraPath: extra, Header: func() string { return "host: test" }}
+	c := PromptComposer{Cwd: cwd, ConfigPrompt: "CONFIG INLINE", ExtraPath: extra}
 	parts, err := c.Parts()
 	if err != nil {
 		t.Fatal(err)
@@ -352,11 +289,11 @@ func TestPromptCompositionAndReload(t *testing.T) {
 	for _, p := range parts {
 		labels = append(labels, p.Label+":"+p.Source)
 	}
-	if strings.Join(labels, ",") != "base:built-in,workspace:AGENTS.md,workspace:MISSION.md,user:foh-prompt.md,config:[foh].system_prompt,extra:--prompt,live:workspace" {
+	if strings.Join(labels, ",") != "base:built-in,workspace:AGENTS.md,workspace:MISSION.md,user:foh-prompt.md,config:[foh].system_prompt,extra:--prompt" {
 		t.Fatalf("parts = %v", labels)
 	}
 	s, _ := c.Compose()
-	order := []string{"hev kit", "AGENTS RULES", "MISSION TEXT", "USER CUSTOM v1", "CONFIG INLINE", "EXTRA PROMPT", "host: test"}
+	order := []string{"hev kit", "AGENTS RULES", "MISSION TEXT", "USER CUSTOM v1", "CONFIG INLINE", "EXTRA PROMPT"}
 	last := -1
 	for _, want := range order {
 		i := strings.Index(s, want)
@@ -424,5 +361,131 @@ func TestSessionPruneAndCap(t *testing.T) {
 	recs := readSession(t, s.Path)
 	if len(recs) != 1 || recs[0].Type != "truncated" {
 		t.Fatalf("records = %+v", recs)
+	}
+}
+
+func TestGatewayStaticPromptAndNativeTurnTrace(t *testing.T) {
+	isolateHome(t)
+	requests := make(chan ChatRequest, 3)
+	var step atomic.Int32
+	hvl := "hvl_" + strings.Repeat("H", 32)
+	legacy := "hk_" + strings.Repeat("K", 32)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req ChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		select {
+		case requests <- req:
+		default:
+			t.Error("unexpected extra inference request")
+			http.Error(w, "unexpected extra request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("X-Hev-Model", "ergo")
+		w.Header().Set("X-Hev-Adapter", "workspace-adapter "+hvl)
+		switch step.Add(1) {
+		case 1:
+			sse(w, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"sent","function":{"name":"hev_dispatch","arguments":"{\"action\":\"send\",\"name\":\"one\",\"repo\":\"kit\",\"body\":\"Task\"}"}},{"index":1,"id":"refused","function":{"name":"hev_dispatch","arguments":"{\"action\":\"send\",\"name\":\"two\",\"repo\":\"kit\",\"body\":\"Task\"}"}}]},"finish_reason":"tool_calls"}]}`)
+		case 2:
+			sse(w, `{"choices":[{"delta":{"content":"The run was queued."}}]}`)
+		default:
+			sse(w, fmt.Sprintf(`{"choices":[{"delta":{"content":%q}}]}`, "safe text "+testKey[:12]),
+				fmt.Sprintf(`{"choices":[{"delta":{"content":%q}}]}`, testKey[12:]+" "+hvl+" "+legacy),
+				`{"choices":[],"usage":{"prompt_tokens":6143,"completion_tokens":17,"total_tokens":6160,"prompt_tokens_details":{"cached_tokens":6121,"cache_write_tokens":18},"completion_tokens_details":{"reasoning_tokens":16}}}`)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	for file, content := range map[string]string{"AGENTS.md": "agent rules", "MISSION.md": "mission", "skill.md": "static skill"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	system, err := (PromptComposer{Cwd: dir, ExtraPath: filepath.Join(dir, "skill.md")}).Compose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatches := 0
+	tools := NewToolset(dir, func(_ context.Context, args []string, _ string) ([]byte, error) {
+		if len(args) < 2 || args[0] != "dispatch" {
+			t.Fatalf("unexpected tool command %v", args)
+		}
+		dispatches++
+		if dispatches == 2 {
+			return nil, fmt.Errorf("order refused")
+		}
+		return []byte(`{"name":"one","host":"oven"}`), nil
+	})
+	agent := NewAgent(NewClient(srv.URL, testKey), tools, DefaultModel, system)
+	agent.Session, err = OpenSession(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Session.Close()
+	timeLabel := "first timestamp"
+	agent.LiveContext = func() string { return timeLabel }
+	if err := agent.run(context.Background(), "dispatch now", "peers: 1", nil); err != nil {
+		t.Fatal(err)
+	}
+	timeLabel = "second timestamp"
+	var output strings.Builder
+	if err := agent.run(context.Background(), "check again", "peers: 2", func(ev Event) {
+		if ev.Kind == EventText {
+			output.WriteString(ev.Text)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 3 {
+		t.Fatalf("gateway received %d requests", len(requests))
+	}
+	first, followup, second := <-requests, <-requests, <-requests
+	staticSpec, _ := json.Marshal(first.Tools)
+	for _, req := range []ChatRequest{first, followup, second} {
+		gotSpec, _ := json.Marshal(req.Tools)
+		if req.Messages[0].Role != "system" || req.Messages[0].Content != system || string(gotSpec) != string(staticSpec) {
+			t.Fatal("static messages or tool specs changed")
+		}
+	}
+	if !strings.Contains(first.Messages[1].Content, "first timestamp\npeers: 1") ||
+		second.Messages[1].Content != "dispatch now" ||
+		!strings.Contains(second.Messages[len(second.Messages)-1].Content, "second timestamp\npeers: 2") {
+		t.Fatal("live state was missing, stale, or persisted in history")
+	}
+	if output.String() != "safe text [REDACTED] [REDACTED] [REDACTED]" {
+		t.Fatal("gateway output failed to preserve text or redact credentials")
+	}
+	if err := agent.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(agent.Session.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{testKey, hvl, legacy} {
+		if strings.Contains(string(data), token) {
+			t.Fatal("session trace exposed a credential")
+		}
+	}
+	records := readSession(t, agent.Session.Path)
+	last := records[len(records)-1]
+	wantUsage := Usage{PromptTokens: 6143, CompletionTokens: 17, TotalTokens: 6160, CachedTokens: 6121, CacheWriteTokens: 18, ReasoningTokens: 16}
+	if last.Type != "assistant" || last.Turn != 2 || last.Model != DefaultModel || last.GatewayModel != "ergo" ||
+		last.GatewayAdapter != "workspace-adapter [REDACTED]" || last.Usage == nil || *last.Usage != wantUsage {
+		t.Fatalf("missing request telemetry: %+v usage=%+v", last, last.Usage)
+	}
+	links := 0
+	for _, rec := range records {
+		if rec.DispatchOrderID != "" {
+			links++
+			if rec.DispatchOrderID != "oven/one" || rec.Turn != 1 || rec.Type != "tool" || rec.IsError {
+				t.Fatalf("incorrect dispatch link: %+v", rec)
+			}
+		}
+	}
+	if links != 1 {
+		t.Fatalf("trace linked %d successful dispatches, want one", links)
 	}
 }

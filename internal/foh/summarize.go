@@ -3,7 +3,6 @@ package foh
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -83,34 +82,10 @@ type cardSummaryMsg struct {
 	summary string
 }
 
-// pickSummaryModel chooses a small/fast model available on the active router.
-// HEV_SUMMARY_MODEL or [foh].summary_model overrides the default.
-func pickSummaryModel(p Provider, activeModel, configured string) string {
-	if v := strings.TrimSpace(os.Getenv("HEV_SUMMARY_MODEL")); v != "" {
-		return v
-	}
-	if v := strings.TrimSpace(configured); v != "" {
-		return v
-	}
-	if r, ok := p.(*Router); ok {
-		if r.Has(ProviderOpenRouter) {
-			return "google/gemini-2.5-flash-lite"
-		}
-		if r.Has(ProviderCodexSub) {
-			return "codex/gpt-5.3-codex"
-		}
-		return activeModel
-	}
-	return ""
-}
-
 // summarizeCardAsync asks a small/fast model in the background for a 1-line
 // human summary of a completed hev tool call. Never blocks the agent loop or UI.
 func (m *TUI) summarizeCardAsync(callID, tool, action, rawOutput string) tea.Cmd {
 	if m.opts.Agent == nil || m.opts.Agent.Provider == nil {
-		return nil
-	}
-	if r, ok := m.opts.Agent.Provider.(*Router); ok && r.Has(ProviderScopedInference) {
 		return nil
 	}
 	// Dispatch receipts have an exact run address in their summary.
@@ -123,9 +98,9 @@ func (m *TUI) summarizeCardAsync(callID, tool, action, rawOutput string) tea.Cmd
 		return nil
 	}
 	p := m.opts.Agent.Provider
-	model := pickSummaryModel(p, m.opts.Agent.Model(), m.opts.SummaryModel)
-	if model == "" {
-		return nil
+	model := summaryModel
+	if _, scoped := p.(*scopedInference); scoped {
+		model = strings.TrimSuffix(m.opts.Agent.Model(), DefaultModel) + summaryModel
 	}
 	snippet := truncateLine(trimmed, 3000)
 	return func() tea.Msg {

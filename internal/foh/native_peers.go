@@ -97,7 +97,7 @@ func (m *TUI) receivePeers(tick nativePeerTick) tea.Cmd {
 	}
 	m.setBusy(m.busy)
 	for _, msg := range tick.messages {
-		body := Scrub(msg.Body, providerSecrets(m.opts.Agent.Provider)...)
+		body := Scrub(msg.Body, ProviderSecrets(m.opts.Agent.Provider)...)
 		preview := strings.Join(strings.Fields(ansi.Strip(body)), " ")
 		preview = strings.Map(func(r rune) rune {
 			if r < ' ' || r == 127 || r >= 128 && r <= 159 {
