@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 func setupChild(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
@@ -30,6 +31,12 @@ type pidRecord struct {
 
 // Include the kernel start identity: a recycled PID never grants kill authority.
 func processIdentity(pid int) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return processIdentityContext(ctx, pid)
+}
+
+func processIdentityContext(ctx context.Context, pid int) (string, error) {
 	if runtime.GOOS == "linux" {
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 		if err != nil {
@@ -41,7 +48,7 @@ func processIdentity(pid int) (string, error) {
 		}
 		return fields[19], nil
 	}
-	out, err := helperExec("ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
+	out, err := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
 	if err != nil {
 		return "", err
 	}
@@ -59,11 +66,17 @@ func writeProcessRecord(path string, pid int) error {
 	return WriteJSON(path, pidRecord{PID: pid, Created: identity})
 }
 func processRecordLive(path string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return processRecordLiveContext(ctx, path)
+}
+
+func processRecordLiveContext(ctx context.Context, path string) bool {
 	var p pidRecord
 	if readJSON(path, &p) != nil || p.PID <= 0 || p.Created == "" {
 		return false
 	}
-	identity, err := processIdentity(p.PID)
+	identity, err := processIdentityContext(ctx, p.PID)
 	return err == nil && identity == p.Created && syscall.Kill(p.PID, 0) == nil
 }
 func writePID(dir string) error {

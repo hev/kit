@@ -219,12 +219,21 @@ printf '%s\n' "$3" >> "$NOTIFY_LOG"
 			if err := notifyValidationResult(context.Background(), []string{filepath.Join(bin, "hev"), "peers", "send", "{reply}", "dispatch {name}: {state} {summary}"}, m, Result{End: time.Now(), Validation: "pass"}); err != nil {
 				t.Fatal(err)
 			}
+			// A dead supervisor uses the detached sender even if tmux
+			// still lists the session while it is tearing down.
+			cfgData, err := Load(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := notifyDetachedResult(context.Background(), cfgData.Notify, m, Result{Branch: "d/example"}); err != nil {
+				t.Fatal(err)
+			}
 			m.Reply = ""
 			if err := notifyValidationResult(context.Background(), []string{"peers", "send", "{reply}", "unused"}, m, Result{}); err != nil {
 				t.Fatal(err)
 			}
 			b, err = os.ReadFile(log)
-			if err != nil || strings.Count(string(b), "dispatch example:") != 2 {
+			if err != nil || strings.Count(string(b), "dispatch example:") != 3 || !strings.Contains(string(b), "died supervisor died on configured-alias for example (branch d/example)") {
 				t.Fatalf("unexpected calls %q: %v", b, err)
 			}
 		})

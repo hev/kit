@@ -1,9 +1,9 @@
 package dispatch
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/windows"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func setupChild(c *exec.Cmd) {}
@@ -61,6 +63,8 @@ func writeProcessRecord(path string, pid int) error {
 func writePID(dir string) error {
 	return writeProcessRecord(filepath.Join(dir, "supervisor.json"), os.Getpid())
 }
+func processRecordLiveContext(_ context.Context, path string) bool { return processRecordLive(path) }
+
 func processRecordLive(path string) bool {
 	var p pidRecord
 	if readJSON(path, &p) != nil {

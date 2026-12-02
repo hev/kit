@@ -382,8 +382,12 @@ func AdoptRun(name, to string) (AdoptResult, error) {
 	var r Result
 	hasResult := readJSON(filepath.Join(dir, "result.json"), &r) == nil
 	unlock()
-	live, _ := liveNames()
-	res.Live = live[name]
+	if hasResult && State(&r, false) == "died" && r.DiedNoticeStart.Equal(r.Start) && !r.Start.IsZero() {
+		res.Live = supervisorLive(dir) || processRecordLive(filepath.Join(dir, "admission.json"))
+	} else {
+		live, _ := liveNames()
+		res.Live = live[name]
+	}
 	if !hasResult || r.NotifyError == "" || res.Live {
 		return res, nil
 	}
@@ -395,18 +399,30 @@ func AdoptRun(name, to string) (AdoptResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	res.Retried = true
-	sendErr := Notify(ctx, cfg.Notify, m, r)
+	send := Notify
+	if State(&r, false) == "died" {
+		send = notifyDetachedResult
+	}
+	sendErr := send(ctx, cfg.Notify, m, r)
 	unlock, e = lockRoot()
 	if e != nil {
 		return res, e
 	}
 	defer unlock()
+	attemptStart := r.Start
+	r = Result{}
 	if e = readJSON(filepath.Join(dir, "result.json"), &r); e != nil {
 		return res, e
 	}
+	if !r.Start.Equal(attemptStart) {
+		return res, nil
+	}
 	if sendErr != nil {
 		res.RetryError = sendErr.Error()
-		r.NotifyError = sendErr.Error()
+		if State(&r, false) == "died" {
+			res.RetryError = "died notification delivery failed"
+		}
+		r.NotifyError = res.RetryError
 	} else {
 		r.NotifyError = ""
 	}
