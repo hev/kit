@@ -1,9 +1,9 @@
 package dispatch
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/windows"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func setupChild(c *exec.Cmd) {}

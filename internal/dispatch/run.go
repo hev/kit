@@ -254,7 +254,11 @@ func notify(ctx context.Context, args []string, m Meta, r Result, native bool) e
 		push, err := queueMemberNotice(args, m, r)
 		if err != nil {
 			// Owner-side templates still run; the teammate can check show.
-			fmt.Fprintf(os.Stderr, "hev: queue member notice for %s: %v\n", m.Name, err)
+			if State(&r, false) == "died" {
+				fmt.Fprintf(os.Stderr, "hev: could not queue died notice for %s\n", m.Name)
+			} else {
+				fmt.Fprintf(os.Stderr, "hev: queue member notice for %s: %v\n", m.Name, err)
+			}
 		}
 		if !push {
 			return err
