@@ -51,7 +51,7 @@ func newEvalCmd() *cobra.Command {
 	}}
 	put.Flags().StringVar(&namespace, "namespace", "", "Archive namespace (on hev layer, evals use the -evals suffix)")
 	put.Flags().StringVar(&file, "file", "", "JSON rows file (default stdin)")
-	root.AddCommand(put)
+	root.AddCommand(put, newEvalPinCmd())
 	return root
 }
 func putEvals(input io.Reader, output io.Writer, write func([]trace.Eval) (layer.WriteResult, error)) error {
