@@ -42,6 +42,7 @@ See https://hevkit.com/docs/foh-harness.`,
 
 func init() {
 	f := fohCmd.Flags()
+	f.String("effort", "", "Reasoning effort: none, low, medium, high, or empty for the gateway default")
 	f.String("model", "", "Gateway alias or scope/<name>/<alias>; defaults to hev-core")
 	f.String("prompt", "", "Extra system prompt file appended to the composed prompt")
 	f.String("once", "", "Run one non-interactive turn with this message and exit")
@@ -98,6 +99,10 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	effort := cfg.Effort
+	if cmd.Flags().Changed("effort") {
+		effort, _ = cmd.Flags().GetString("effort")
+	}
 	secrets := foh.ProviderSecrets(gateway)
 	cwd, _ := os.Getwd()
 	workspace := foh.WorkspaceName()
@@ -115,15 +120,18 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	tools := foh.NewToolset(cwd, nil, secrets...)
+	tools.DocsURL = cfg.ResolvedDocsURL()
+	agent := foh.NewAgent(gateway, tools, model, system)
+	if err := agent.SetEffort(effort); err != nil {
+		return err
+	}
 	session, err := foh.OpenSession("", secrets...)
 	if err != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "hev foh: session trace disabled: could not create the sessions directory")
 		session = nil
 	}
 	defer session.Close()
-	tools := foh.NewToolset(cwd, nil, secrets...)
-	tools.DocsURL = cfg.ResolvedDocsURL()
-	agent := foh.NewAgent(gateway, tools, model, system)
 	agent.LiveContext = func() string { return liveContext(agent.Model()) }
 	agent.Session = session
 	session.Write(foh.Record{Type: "meta", Model: model, Provider: agent.ProviderFor(model), Cwd: cwd,

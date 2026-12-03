@@ -53,6 +53,7 @@ type Agent struct {
 
 	mu      sync.Mutex
 	model   string
+	effort  string
 	system  string
 	history []Message
 	turn    int
@@ -79,6 +80,24 @@ func (a *Agent) setModel(alias string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.model = withModelAlias(a.model, alias)
+	return nil
+}
+
+// Effort is the requested reasoning effort. Empty uses the gateway default.
+func (a *Agent) Effort() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.effort
+}
+
+// SetEffort changes reasoning effort for subsequent requests.
+func (a *Agent) SetEffort(effort string) error {
+	if err := validateEffort(effort); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.effort = effort
 	return nil
 }
 
@@ -200,7 +219,7 @@ func (a *Agent) request(live string) ChatRequest {
 			}
 		}
 	}
-	req := ChatRequest{Model: a.model, Messages: msgs}
+	req := ChatRequest{Model: a.model, Messages: msgs, ReasoningEffort: a.effort}
 	if a.Tools != nil {
 		req.Tools = a.Tools.Specs()
 	}

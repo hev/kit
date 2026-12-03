@@ -89,9 +89,10 @@ func (u *Usage) UnmarshalJSON(data []byte) error {
 
 // ChatRequest is one streamed completion request.
 type ChatRequest struct {
-	Model    string     `json:"model"`
-	Messages []Message  `json:"messages"`
-	Tools    []ToolSpec `json:"tools,omitempty"`
+	Model           string     `json:"model"`
+	Messages        []Message  `json:"messages"`
+	Tools           []ToolSpec `json:"tools,omitempty"`
+	ReasoningEffort string     `json:"reasoning_effort,omitempty"`
 }
 
 // ChatResult is an assembled streamed response.
@@ -344,6 +345,9 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	}
 	if !validGatewayModel(req.Model) {
 		return ChatResult{}, errors.New("unsupported FOH gateway model")
+	}
+	if err := validateEffort(req.ReasoningEffort); err != nil {
+		return ChatResult{}, err
 	}
 	if err := validateChatInput(req.Messages); err != nil {
 		return ChatResult{}, err

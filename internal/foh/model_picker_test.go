@@ -162,3 +162,38 @@ func TestModelPickerSwitchPreservesThread(t *testing.T) {
 		t.Fatal("direct alias switch did not remain immediate")
 	}
 }
+
+func TestReasoningEffortCommand(t *testing.T) {
+	m, agent := newTestTUI(t, &scripted{})
+	for _, effort := range []string{"none", "low", "medium", "high"} {
+		submit(m, "/effort "+effort)
+		if agent.request("").ReasoningEffort != effort || !strings.Contains(m.statusChromeBar(120), "effort "+effort) {
+			t.Fatalf("reasoning effort %q did not reach the request and status bar", effort)
+		}
+	}
+	submit(m, "/effort "+catalogTestKey)
+	if agent.Effort() != "high" || strings.Contains(plain(m), catalogTestKey) ||
+		!strings.Contains(plain(m), errReasoningEffort.Error()) {
+		t.Fatal("invalid effort must retain the previous value and render a safe diagnostic")
+	}
+	submit(m, "/model hev-core-inner")
+	if agent.request("").ReasoningEffort != "high" {
+		t.Fatal("switching models changed reasoning effort")
+	}
+	submit(m, "/effort")
+	if agent.request("").ReasoningEffort != "" || !strings.Contains(m.statusChromeBar(120), "effort gateway default") {
+		t.Fatal("bare effort command did not restore the gateway default")
+	}
+}
+
+func TestGatewayRejectsInvalidReasoningEffort(t *testing.T) {
+	client := NewClient(DefaultKitServiceURL, catalogTestKey)
+	client.HTTP = &http.Client{Transport: catalogTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("sent invalid reasoning effort to the gateway")
+		return nil, errors.New("unexpected request")
+	})}
+	_, err := client.Stream(context.Background(), ChatRequest{ReasoningEffort: catalogTestKey}, nil)
+	if !errors.Is(err, errReasoningEffort) || strings.Contains(err.Error(), catalogTestKey) {
+		t.Fatal("expected a safe validation error for invalid reasoning effort")
+	}
+}

@@ -835,6 +835,7 @@ var slashCommands = []slashCmd{
 	{Name: "/steer", Summary: "steer a BOH run or orchestrator (--urgent|--halt|--redirect)", TakesArg: true},
 	{Name: "/peers", Summary: "list live peers, view exchanges, or /peers TARGET MSG", TakesArg: true},
 	{Name: "/resume", Summary: "resume a local session (hev, claude, codex, agy, pi)", TakesArg: true},
+	{Name: "/effort", Summary: "set reasoning effort or reset to the gateway default", TakesArg: true},
 	{Name: "/model", Summary: "browse gateway models or select an alias", TakesArg: true},
 	{Name: "/prompt", Summary: "show the composed system prompt"},
 	{Name: "/reload", Summary: "recompose the system prompt"},
@@ -954,6 +955,7 @@ const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline �
 /peers [target message]   list live peers & exchanges, or message a peer directly
 /resume [query]           resume a local session from hev, claude, codex, agy or pi
 /model [alias]            browse gateway models or select an alias
+/effort [none|low|medium|high]  set reasoning effort (empty resets to gateway default)
 /bad <reason>             label the turn bad (alias /baddog)
 /good [note]              label the turn gold (alias /gooddog)
 /pin <rule>               pin an evaluation rule for the turn
@@ -1039,6 +1041,15 @@ func (m *TUI) command(text string) tea.Cmd {
 			return m.openModelPicker()
 		}
 		m.switchModel(arg)
+	case "/effort":
+		if m.busy {
+			m.system("wait for the current turn to finish before /effort")
+		} else if err := m.opts.Agent.SetEffort(arg); err != nil {
+			m.system(err.Error())
+		} else {
+			m.scroll = 0
+			m.system("reasoning effort set to " + m.effortLabel())
+		}
 	case "/prompt":
 		parts, err := m.opts.Composer.Parts()
 		if err != nil {
@@ -1722,13 +1733,20 @@ func (m *TUI) activeVerb() string {
 	return alpineVerbs[0]
 }
 
+func (m *TUI) effortLabel() string {
+	if effort := m.opts.Agent.Effort(); effort != "" {
+		return effort
+	}
+	return "gateway default"
+}
+
 func (m *TUI) statusChromeBar(width int) string {
 	inner := max(20, width-2)
 	model := m.opts.Agent.Model()
-	prov := m.opts.Agent.ProviderFor(model)
-	right := userStyle.Render(model) + dimStyle.Render(" · "+prov)
-	if !m.opts.Color {
-		right = model + " · " + prov
+	details := " · " + m.opts.Agent.ProviderFor(model) + " · effort " + m.effortLabel()
+	right := model + details
+	if m.opts.Color {
+		right = userStyle.Render(model) + dimStyle.Render(details)
 	}
 	left := renderChrome(m.chrome, m.opts.Color)
 	if len(m.watched) > 0 {
