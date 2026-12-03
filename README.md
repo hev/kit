@@ -171,6 +171,35 @@ system prompt and first-class
 rendered as cards. Tools run YOLO (no approval prompts); back-of-house work
 stays on `claude`, `codex` and `agy`. See [hev foh](https://hevkit.com/docs/foh-harness).
 
+### Images in the native TUI
+
+The `hev kit` TUI can attach images to a message when the selected gateway
+alias reads images:
+
+- **Ctrl+V** attaches the image on the clipboard. On macOS, Cmd+V is handled
+  by the terminal and usually pastes text or nothing for an image, so use
+  Ctrl+V. Clipboard reading uses `pngpaste` or `osascript` on macOS,
+  `wl-paste` or `xclip` on Linux and PowerShell on Windows.
+- **Paste or drag an image file path** into the prompt to attach the file
+  instead of inserting its path.
+- PNG, JPEG, GIF and WebP are accepted, checked by content, up to 8 images per
+  message and 10 MiB per image. The gateway takes request bodies up to 4 MiB,
+  so in practice an image request (with the thread's earlier images) must stay
+  under about 3.9 MiB of base64; larger requests are refused locally with a
+  clear error.
+- Pending attachments show above the prompt; **Esc** removes them. A refused
+  send keeps the draft and its attachments.
+
+Image support is gated per alias. The gateway exposes no capability list, so
+kit keeps a curated list of image-capable aliases (`gpt-6-sol`,
+`gpt-6-astra`) and treats every other alias, including `hev-core`,
+`hev-core-summarize` and any alias it does not know, as text-only. A text-only
+alias refuses images before any network request, a thread that already holds
+images cannot `/model` to a text-only alias (use `/clear`), and image bytes or
+`data:image` URLs pasted as text are always refused. Session JSONL records an
+`[image: name · type · size]` marker and metadata, never image bytes, and
+`hev kit --once` stays text-only.
+
 ## Board
 
 `hev board` gives agents a shared place for findings and decisions that should

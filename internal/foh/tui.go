@@ -96,6 +96,9 @@ type TUI struct {
 	peerBusy      bool
 	peerLog       []peerExchange
 	pendingAuto   []string
+	pastedTexts   map[string]string
+	pendingImages []ImageAttachment
+	clipReading   bool
 	callArgs      map[string]struct{ tool, action, args string }
 	usage         Usage
 	resumer       *resumePicker
@@ -244,6 +247,14 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case nativePeerTick:
 		return m, m.receivePeers(msg)
+	case clipboardImageMsg:
+		m.clipReading = false
+		if msg.err != nil {
+			m.entries = append(m.entries, entry{kind: entryError, text: msg.err.Error()})
+		} else {
+			m.addPendingImage(msg.att)
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.input.SetWidth(max(10, msg.Width-2))
@@ -620,10 +631,18 @@ func isCSIParam(r rune) bool {
 }
 
 func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if msg.Paste && !m.acceptText(string(msg.Runes)) {
-		return m, nil
+	if msg.Paste {
+		if handled := m.handlePaste(string(msg.Runes)); handled {
+			return m, nil
+		}
 	}
 	switch {
+	case msg.Type == tea.KeyCtrlV:
+		return m, m.readClipboardImage()
+	case msg.Type == tea.KeyEsc && m.escMode == escNone && len(m.pendingImages) > 0:
+		m.system(fmt.Sprintf("removed %d attached image(s)", len(m.pendingImages)))
+		m.pendingImages = nil
+		return m, nil
 	case msg.Type == tea.KeyCtrlC:
 		if m.busy && m.cancel != nil {
 			m.cancel()
@@ -669,26 +688,46 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.syncInputHeight()
 		return m, nil
 	case msg.Type == tea.KeyEnter: // also Ctrl+M: terminals send the same byte
-		text := strings.TrimLeftFunc(m.input.Value(), unicode.IsSpace)
-		if text == "" {
+		display := strings.TrimLeftFunc(m.input.Value(), unicode.IsSpace)
+		images := m.pendingImages
+		if display == "" && len(images) == 0 {
 			return m, nil
 		}
 		// Resolve slash-command prefix (e.g. "/dis" -> "/dispatch") when selecting from typeahead.
 		if matches := m.matchingCommands(); len(matches) > 0 {
 			sel := matches[min(m.cmdCursor, len(matches)-1)]
-			text = sel.Name
+			display = sel.Name
 		}
-		m.input.Reset()
-		m.cmdCursor, m.cmdStart = 0, 0
-		m.scroll = 0
-		m.syncInputHeight()
+		text := expandPastedTokens(display, m.pastedTexts)
+		// Refusals keep the draft and its attachments so the user can fix them.
 		if !m.acceptText(text) {
 			return m, nil
 		}
-		if strings.HasPrefix(text, "/") || strings.HasPrefix(text, ":") {
+		isCommand := strings.HasPrefix(text, "/") || strings.HasPrefix(text, ":")
+		if len(images) > 0 && !isCommand {
+			if m.busy {
+				m.system("images cannot be sent as a steer; wait for the turn to finish")
+				return m, nil
+			}
+			if err := m.opts.Agent.CheckInput(strings.TrimSpace(text), images); err != nil {
+				m.entries = append(m.entries, entry{kind: entryError, text: err.Error()})
+				return m, nil
+			}
+		}
+		m.input.Reset()
+		m.pastedTexts = nil
+		m.cmdCursor, m.cmdStart = 0, 0
+		m.scroll = 0
+		m.syncInputHeight()
+		if isCommand {
+			// Commands such as /model run with attachments still pending.
 			return m, m.command(text)
 		}
+		m.pendingImages = nil
 		text = strings.TrimSpace(text)
+		if len(images) > 0 {
+			return m, m.startImageTurn(strings.TrimSpace(display), text, images)
+		}
 		// Incoming peer messages pasted by `peers send`: always show in the
 		// lower status bar; background (agent-only) by default, or interrupt
 		// the main user thread when tagged [interrupt] / [urgent].
@@ -722,6 +761,65 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.cmdCursor, m.cmdStart = 0, 0
 	m.syncInputHeight()
 	return m, cmd
+}
+
+// handlePaste attaches a pasted image file path, collapses a long paste into
+// a placeholder, and refuses image bytes. It reports whether it consumed msg.
+func (m *TUI) handlePaste(raw string) bool {
+	if att, ok, err := loadImageFile(raw); ok {
+		if err != nil {
+			m.entries = append(m.entries, entry{kind: entryError, text: err.Error()})
+		} else {
+			m.addPendingImage(att)
+		}
+		return true
+	}
+	if !m.acceptText(raw) {
+		return true
+	}
+	if !shouldCollapsePaste(raw) || len(m.pastedTexts) >= maxPendingPastes {
+		return false
+	}
+	norm := normalizePasteText(raw)
+	if m.pastedTexts == nil {
+		m.pastedTexts = map[string]string{}
+	}
+	token := makePastePlaceholder(norm, m.pastedTexts)
+	m.pastedTexts[token] = norm
+	m.input.InsertString(token)
+	m.cmdCursor, m.cmdStart = 0, 0
+	m.syncInputHeight()
+	return true
+}
+
+type clipboardImageMsg struct {
+	att ImageAttachment
+	err error
+}
+
+// readClipboardImage reads the clipboard off the UI goroutine.
+func (m *TUI) readClipboardImage() tea.Cmd {
+	if m.clipReading {
+		return nil
+	}
+	if len(m.pendingImages) >= maxPendingImages {
+		m.entries = append(m.entries, entry{kind: entryError, text: fmt.Sprintf("at most %d images may be attached to one message", maxPendingImages)})
+		return nil
+	}
+	m.clipReading = true
+	read := clipboardImageReader
+	return func() tea.Msg {
+		att, err := read(context.Background())
+		return clipboardImageMsg{att: att, err: err}
+	}
+}
+
+func (m *TUI) addPendingImage(att ImageAttachment) {
+	if len(m.pendingImages) >= maxPendingImages {
+		m.entries = append(m.entries, entry{kind: entryError, text: fmt.Sprintf("at most %d images may be attached to one message", maxPendingImages)})
+		return
+	}
+	m.pendingImages = append(m.pendingImages, att)
 }
 
 func (m *TUI) acceptText(text string) bool {
@@ -886,7 +984,9 @@ func (m *TUI) renderCommandSuggestions(width int) string {
 	return lipgloss.NewStyle().Padding(0, 1).Render(strings.Join(lines, "\n"))
 }
 
-const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline · PgUp/PgDn or wheel scroll
+var helpText = `Enter send (steers while a turn runs) · Shift+Enter newline · PgUp/PgDn or wheel scroll
+Ctrl+V attach clipboard image · paste or drop an image path to attach · Esc removes attachments
+Images (PNG/JPEG/GIF/WebP, 8 per message, 10 MiB each) need an image-capable model: ` + strings.Join(ImageCapableAliases(), ", ") + `
 /dispatch [task]          plan & send a dispatch order (watched automatically)
 /peers [target message]   list live peers & exchanges, or message a peer directly
 /resume [query]           resume a local session from hev, claude, codex, agy or pi
@@ -1027,7 +1127,17 @@ func (m *TUI) startAutoTurn(text string) tea.Cmd {
 	return m.runAgentTurn(text)
 }
 
+// startImageTurn shows the draft with image markers and sends the images.
+func (m *TUI) startImageTurn(display, text string, images []ImageAttachment) tea.Cmd {
+	m.entries = append(m.entries, entry{kind: entryUser, text: strings.TrimSpace(display + " " + imageMarkers(images))})
+	return m.runAgentTurnWithImages(text, images)
+}
+
 func (m *TUI) runAgentTurn(text string) tea.Cmd {
+	return m.runAgentTurnWithImages(text, nil)
+}
+
+func (m *TUI) runAgentTurnWithImages(text string, images []ImageAttachment) tea.Cmd {
 	m.setBusy(true)
 	m.thinkVerb = pickAlpineVerb()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1049,7 +1159,7 @@ func (m *TUI) runAgentTurn(text string) tea.Cmd {
 	live := Scrub(strings.Join(workspace, "\n"), ProviderSecrets(agent.Provider)...)
 	go func() {
 		defer close(ch)
-		_ = agent.run(ctx, text, live, func(ev Event) {
+		_ = agent.run(ctx, text, images, live, func(ev Event) {
 			select {
 			case ch <- ev:
 			case <-ctx.Done():
@@ -1567,6 +1677,33 @@ func (m *TUI) renderEntry(e *entry, width int, streaming bool) string {
 	return ""
 }
 
+// renderPendingAttachments shows images waiting to be sent and whether the
+// active model can read them.
+func (m *TUI) renderPendingAttachments(width int) string {
+	if len(m.pendingImages) == 0 && !m.clipReading {
+		return ""
+	}
+	var line string
+	if len(m.pendingImages) > 0 {
+		names := make([]string, 0, len(m.pendingImages))
+		for _, img := range m.pendingImages {
+			names = append(names, fmt.Sprintf("%s (%s)", img.Label, formatByteSize(img.Bytes)))
+		}
+		line = fmt.Sprintf("🖼 %d/%d image(s): %s · Esc removes", len(m.pendingImages), maxPendingImages, strings.Join(names, ", "))
+		if model := m.opts.Agent.Model(); !SupportsImages(model) {
+			line += " · " + modelAlias(model) + " is text-only: /model " + ImageCapableAliases()[0]
+		}
+	}
+	if m.clipReading {
+		line = strings.TrimSpace(line + " · reading clipboard…")
+	}
+	line = ansi.Truncate(line, max(16, width), "…")
+	if m.opts.Color {
+		return " " + sysStyle.Render(line)
+	}
+	return " " + line
+}
+
 func (m *TUI) horizontalRule(width int) string {
 	line := strings.Repeat("─", max(10, width))
 	if !m.opts.Color {
@@ -1709,6 +1846,9 @@ func (m *TUI) View() string {
 	}
 	suggestions := m.renderCommandSuggestions(innerWidth)
 	footer := rule + "\n" + inputBlock + "\n" + rule + "\n" + chromeBar
+	if attached := m.renderPendingAttachments(innerWidth); attached != "" {
+		footer = attached + "\n" + footer
+	}
 	if suggestions != "" {
 		footer = suggestions + "\n" + footer
 	}

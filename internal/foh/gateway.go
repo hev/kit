@@ -15,12 +15,14 @@ import (
 )
 
 // Message is one OpenAI-compatible chat message.
+// Images are sent as image_url content parts (see MarshalJSON).
 type Message struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	Name       string     `json:"name,omitempty"`
+	Role       string            `json:"role"`
+	Content    string            `json:"content"`
+	Images     []ImageAttachment `json:"-"`
+	ToolCalls  []ToolCall        `json:"tool_calls,omitempty"`
+	ToolCallID string            `json:"tool_call_id,omitempty"`
+	Name       string            `json:"name,omitempty"`
 }
 
 // ToolCall is an assistant request to run a tool.
@@ -241,6 +243,24 @@ type streamChunk struct {
 	} `json:"error"`
 }
 
+// requestBody encodes the streamed request and keeps image-bearing requests
+// within the gateway's request size limit.
+func requestBody(req ChatRequest) ([]byte, error) {
+	body, err := json.Marshal(struct {
+		ChatRequest
+		Stream        bool `json:"stream"`
+		StreamOptions any  `json:"stream_options"`
+	}{req, true, map[string]bool{"include_usage": true}})
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxImageRequestBytes && hasImages(req.Messages) {
+		return nil, fmt.Errorf("this request with images is %s; the gateway accepts up to %s. Attach fewer or smaller images, or /clear to drop earlier images",
+			formatByteSize(len(body)), formatByteSize(maxImageRequestBytes))
+	}
+	return body, nil
+}
+
 // Stream sends req with stream=true and assembles the SSE response, calling
 // onDelta with safe text as frames arrive and tool names after assembly.
 func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta)) (ChatResult, error) {
@@ -250,19 +270,15 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	if !validGatewayModel(req.Model) {
 		return ChatResult{}, errors.New("unsupported FOH gateway model")
 	}
-	if err := validateChatInput(req.Messages); err != nil {
+	if err := validateChatInput(req.Model, req.Messages); err != nil {
+		return ChatResult{}, err
+	}
+	body, err := requestBody(req)
+	if err != nil {
 		return ChatResult{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
-	body, err := json.Marshal(struct {
-		ChatRequest
-		Stream        bool `json:"stream"`
-		StreamOptions any  `json:"stream_options"`
-	}{req, true, map[string]bool{"include_usage": true}})
-	if err != nil {
-		return ChatResult{}, err
-	}
 	hreq, err := c.newRequest(ctx, http.MethodPost, "/v1/inference/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return ChatResult{}, err

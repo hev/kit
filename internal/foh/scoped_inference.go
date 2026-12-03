@@ -141,11 +141,14 @@ func (p *scopedInference) client(ctx context.Context, scope KeyScope) (*Client, 
 }
 
 func (p *scopedInference) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta)) (ChatResult, error) {
-	if err := validateChatInput(req.Messages); err != nil {
+	if err := validateChatInput(req.Model, req.Messages); err != nil {
 		return ChatResult{}, err
 	}
 	scope, model, err := p.scope(req.Model)
 	if err != nil {
+		return ChatResult{}, err
+	}
+	if _, err := requestBody(req); err != nil {
 		return ChatResult{}, err
 	}
 	client, err := p.client(ctx, scope)

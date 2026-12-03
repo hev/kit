@@ -59,6 +59,8 @@ type Record struct {
 	// FromProvider is the provider before a model_switch.
 	FromProvider string `json:"from_provider,omitempty"`
 	Cwd          string `json:"cwd,omitempty"`
+	// Images describes attachments on a user record; bytes are never logged.
+	Images []ImageMeta `json:"images,omitempty"`
 }
 
 // SessionLog appends redacted records to ~/.hev/foh/sessions/<ulid>.jsonl.
@@ -162,6 +164,14 @@ func (s *SessionLog) Write(r Record) {
 	for _, field := range []*string{&r.Model, &r.Provider, &r.GatewayModel, &r.GatewayAdapter, &r.DispatchOrderID,
 		&r.ToolCallID, &r.ToolName, &r.From, &r.FromProvider, &r.Cwd} {
 		*field = Scrub(*field, s.secrets...)
+	}
+	if len(r.Images) > 0 {
+		images := make([]ImageMeta, 0, min(len(r.Images), maxPendingImages))
+		for _, img := range r.Images[:min(len(r.Images), maxPendingImages)] {
+			img.Label = capText(Scrub(img.Label, s.secrets...), 256)
+			images = append(images, img)
+		}
+		r.Images = images
 	}
 	if len(r.ToolCalls) > 0 {
 		calls := make([]ToolCall, len(r.ToolCalls))
