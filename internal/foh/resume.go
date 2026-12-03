@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -307,7 +308,8 @@ func loadFOHMessages(path string) ([]Message, error) {
 		return nil, err
 	}
 	defer f.Close()
-	var msgs []Message
+	var msgs, retry []Message
+	var retryTurn, rejectedTurn int
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
 	for sc.Scan() {
@@ -317,12 +319,26 @@ func loadFOHMessages(path string) ([]Message, error) {
 		}
 		switch rec.Type {
 		case "user":
-			if txt := strings.TrimSpace(rec.Content); txt != "" {
-				msgs = append(msgs, Message{Role: "user", Content: txt})
+			retry, retryTurn, rejectedTurn = nil, 0, 0
+			if rec.EscalationMetadata != nil {
+				retryTurn, rejectedTurn = rec.Turn, rec.FromTurn
 			}
-		case "assistant":
-			if txt := strings.TrimSpace(rec.Content); txt != "" {
-				msgs = append(msgs, Message{Role: "assistant", Content: txt})
+		case "escalation_done":
+			if retryTurn != 0 && retryTurn == rec.Turn {
+				msgs = slices.DeleteFunc(msgs, func(msg Message) bool { return msg.turn == rejectedTurn })
+				msgs = append(msgs, retry...)
+				retry, retryTurn, rejectedTurn = nil, 0, 0
+			}
+		}
+		if rec.Type != "user" && rec.Type != "assistant" {
+			continue
+		}
+		if txt := strings.TrimSpace(rec.Content); txt != "" {
+			msg := Message{Role: rec.Type, Content: txt, turn: rec.Turn}
+			if retryTurn != 0 && retryTurn == rec.Turn {
+				retry = append(retry, msg)
+			} else {
+				msgs = append(msgs, msg)
 			}
 		}
 	}
@@ -331,6 +347,9 @@ func loadFOHMessages(path string) ([]Message, error) {
 	}
 	if len(msgs) == 0 {
 		return nil, fmt.Errorf("session %s has no turns", filepath.Base(path))
+	}
+	for i := range msgs {
+		msgs[i].turn = 0
 	}
 	return msgs, nil
 }

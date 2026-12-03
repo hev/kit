@@ -218,6 +218,7 @@ func splitSlashArgs(input string) ([]string, error) {
 }
 
 type turnLabel struct {
+	*EscalationMetadata
 	SessionID  string `json:"session_id"`
 	Turn       int    `json:"turn"`
 	Verdict    string `json:"verdict,omitempty"`
@@ -231,13 +232,7 @@ type labelDoneMsg string
 var labelCredential = regexp.MustCompile(`(?i)\b((?:authorization|token|password|passwd|client[_-]?secret|api[_-]?key|(?:access|refresh|id)[_-]?token|secret)["']?\s*[=:]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&]+)`)
 
 func (m *TUI) labelTurn(name, arg string) tea.Cmd {
-	// Flatten pasted lines and remove terminal escapes before scrubbing.
-	note := strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
-			return ' '
-		}
-		return r
-	}, ansi.Strip(arg)))
+	note := normalizeLabelNote(arg)
 	label := turnLabel{}
 	kind := ""
 	switch name {
@@ -262,44 +257,27 @@ func (m *TUI) labelTurn(name, arg string) tea.Cmd {
 	model, turn := agent.model, agent.turn
 	agent.mu.Unlock()
 	label.Turn = turn
-	if agent.Session != nil {
-		label.SessionID = agent.Session.ID
-	} else {
-		if m.labelSession == "" {
-			m.labelSession = NewSessionID()
-		}
-		label.SessionID = m.labelSession
-	}
+	label.SessionID = m.labelSessionID()
 	provider := agent.Provider
-	secrets := ProviderSecrets(provider)
-	if agent.Tools != nil {
-		secrets = append(secrets, agent.Tools.secrets()...)
-	}
+	secrets := agent.labelSecrets()
 
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		client, _ := provider.(*Client)
-		if scoped, ok := provider.(*scopedInference); ok {
-			if scope, _, err := scoped.scope(model); err == nil {
-				client, _ = scoped.client(ctx, scope)
-			}
-		}
-		if client != nil {
-			secrets = append(secrets, client.APIKey)
-		}
-		safeNote := Scrub(labelCredential.ReplaceAllString(note, "${1}"+redacted), secrets...)
+		client, _ := labelClient(ctx, provider, model)
+		safeNote := scrubLabelNote(note, secrets, client)
 		if label.PinnedEval {
 			label.EvalRule = safeNote
 		} else {
 			label.IdealNote = safeNote
 		}
 
+		local, saved := saveTurnLabel(ctx, client, label)
+		if !saved {
+			return labelDoneMsg("could not save label; retry the command")
+		}
 		destination := ""
-		if client == nil || !client.postLabel(ctx, label) {
-			if !appendLocalLabel(label) {
-				return labelDoneMsg("could not save label; retry the command")
-			}
+		if local {
 			destination = " (saved locally)"
 		}
 		confirmation := fmt.Sprintf("labeled %s · session %s turn %d%s", kind, label.SessionID, label.Turn, destination)
@@ -308,6 +286,62 @@ func (m *TUI) labelTurn(name, arg string) tea.Cmd {
 		}
 		return labelDoneMsg(confirmation)
 	}
+}
+
+func normalizeLabelNote(arg string) string {
+	// Flatten pasted lines and remove terminal escapes before scrubbing.
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, ansi.Strip(arg)))
+}
+
+func (m *TUI) labelSessionID() string {
+	if log := m.opts.Agent.Session; log != nil {
+		return log.ID
+	}
+	if m.labelSession == "" {
+		m.labelSession = NewSessionID()
+	}
+	return m.labelSession
+}
+
+func (a *Agent) labelSecrets() []string {
+	secrets := ProviderSecrets(a.Provider)
+	if a.Tools != nil {
+		secrets = append(secrets, a.Tools.secrets()...)
+	}
+	return secrets
+}
+
+func labelClient(ctx context.Context, provider Provider, model string) (*Client, error) {
+	switch p := provider.(type) {
+	case *Client:
+		return p, nil
+	case *scopedInference:
+		scope, _, err := p.scope(model)
+		if err != nil {
+			return nil, err
+		}
+		return p.client(ctx, scope)
+	}
+	return nil, nil
+}
+
+func scrubLabelNote(note string, secrets []string, client *Client) string {
+	if client != nil {
+		secrets = append(secrets, client.APIKey)
+	}
+	return Scrub(labelCredential.ReplaceAllString(note, "${1}"+redacted), secrets...)
+}
+
+func saveTurnLabel(ctx context.Context, client *Client, label turnLabel) (local, saved bool) {
+	if client != nil && client.postLabel(ctx, label) {
+		return false, true
+	}
+	return true, appendLocalLabel(label)
 }
 
 // Keep the fallback private and write each JSONL record with one append.

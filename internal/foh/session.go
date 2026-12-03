@@ -59,6 +59,7 @@ type Record struct {
 	// FromProvider is the provider before a model_switch.
 	FromProvider string `json:"from_provider,omitempty"`
 	Cwd          string `json:"cwd,omitempty"`
+	*EscalationMetadata
 }
 
 // SessionLog appends redacted records to ~/.hev/foh/sessions/<ulid>.jsonl.
@@ -172,6 +173,13 @@ func (s *SessionLog) Write(r Record) {
 			calls[i] = c
 		}
 		r.ToolCalls = calls
+	}
+	if r.EscalationMetadata != nil {
+		meta := *r.EscalationMetadata
+		meta.Reason = Scrub(meta.Reason, s.secrets...)
+		meta.FromModel = safeEscalationModel(meta.FromModel, s.secrets)
+		meta.ToModel = safeEscalationModel(meta.ToModel, s.secrets)
+		r.EscalationMetadata = &meta
 	}
 	b, err := json.Marshal(r)
 	if err != nil {

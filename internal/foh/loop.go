@@ -19,6 +19,7 @@ const (
 	EventUsage                       // token usage for one request
 	EventDone                        // the user turn finished
 	EventError                       // the turn failed
+	EventNotice                      // status for the operator
 )
 
 // Event is one typed loop event for the TUI or --once output.
@@ -51,13 +52,14 @@ type Agent struct {
 	MaxSteps    int
 	LiveContext func() string
 
-	mu      sync.Mutex
-	model   string
-	effort  string
-	system  string
-	history []Message
-	turn    int
-	steer   chan string
+	mu        sync.Mutex
+	model     string
+	effort    string
+	system    string
+	history   []Message
+	turn      int
+	steer     chan string
+	completed completedTurn
 }
 
 // NewAgent returns a loop on model with the given system prompt.
@@ -163,12 +165,14 @@ func (a *Agent) LoadHistory(msgs []Message) {
 		}
 	}
 	a.turn = turns
+	a.completed = completedTurn{}
 }
 
 // Reset clears the thread (/clear).
 func (a *Agent) Reset() {
 	a.mu.Lock()
 	a.history = nil
+	a.completed = completedTurn{}
 	a.mu.Unlock()
 }
 
@@ -272,6 +276,13 @@ func (a *Agent) run(ctx context.Context, user, workspace string, emit func(Event
 }
 
 func (a *Agent) runTurn(ctx context.Context, turn int, user, workspace string, emit func(Event)) error {
+	return a.runAttempt(ctx, turn, user, workspace, nil, emit)
+}
+
+func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string, escalation *EscalationMetadata, emit func(Event)) error {
+	a.mu.Lock()
+	a.completed = completedTurn{}
+	a.mu.Unlock()
 	if emit == nil {
 		emit = func(Event) {}
 	}
@@ -281,8 +292,18 @@ func (a *Agent) runTurn(ctx context.Context, turn int, user, workspace string, e
 		}
 	}()
 	cur := a.Model()
-	if err := validateTextInput(user); err != nil {
+	fail := func(err error) error {
+		if escalation != nil {
+			if errors.Is(err, context.Canceled) {
+				err = context.Canceled
+			} else {
+				err = errors.New("escalation retry failed; check the gateway connection and model availability")
+			}
+		}
 		return a.fail(turn, err, emit)
+	}
+	if err := validateTextInput(user); err != nil {
+		return fail(err)
 	}
 	live := ""
 	if a.LiveContext != nil {
@@ -292,15 +313,15 @@ func (a *Agent) runTurn(ctx context.Context, turn int, user, workspace string, e
 		live = strings.TrimSpace(live + "\n" + workspace)
 	}
 	a.syncSecrets()
-	a.append(Message{Role: "user", Content: user})
-	a.Session.Write(Record{Type: "user", Turn: turn, Role: "user", Content: user, Model: cur, Provider: a.ProviderFor(cur)})
+	a.append(Message{Role: "user", Content: user, turn: turn})
+	a.Session.Write(Record{Type: "user", Turn: turn, Role: "user", Content: user, Model: cur, Provider: a.ProviderFor(cur), EscalationMetadata: escalation})
 	steps := a.MaxSteps
 	if steps <= 0 {
 		steps = DefaultMaxSteps
 	}
 	for step := 0; step < steps; step++ {
 		if err := ctx.Err(); err != nil {
-			return a.fail(turn, err, emit)
+			return fail(err)
 		}
 		req := a.request(live)
 		res, err := a.Provider.Stream(ctx, req, func(d Delta) {
@@ -310,16 +331,16 @@ func (a *Agent) runTurn(ctx context.Context, turn int, user, workspace string, e
 		})
 		a.syncSecrets()
 		if ctx.Err() != nil {
-			return a.fail(turn, ctx.Err(), emit)
+			return fail(ctx.Err())
 		}
 		if err != nil {
-			return a.fail(turn, err, emit)
+			return fail(err)
 		}
 		// Stamp the turn with the model we asked for; the provider's echoed
 		// slug can carry a dated variant.
 		model := req.Model
 		provider := a.ProviderFor(model)
-		a.append(Message{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls})
+		a.append(Message{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls, turn: turn})
 		usage := res.Usage
 		a.Session.Write(Record{Type: "assistant", Turn: turn, Role: "assistant", Model: model, Provider: provider, Content: res.Content, ToolCalls: res.ToolCalls, Usage: &usage, GatewayModel: res.GatewayModel, GatewayAdapter: res.GatewayAdapter})
 		emit(Event{Kind: EventUsage, Usage: usage, Model: model})
@@ -328,6 +349,9 @@ func (a *Agent) runTurn(ctx context.Context, turn int, user, workspace string, e
 				a.injectSteers(steers, turn, emit)
 				continue
 			}
+			a.mu.Lock()
+			a.completed = completedTurn{turn, model}
+			a.mu.Unlock()
 			emit(Event{Kind: EventDone, Model: model})
 			return nil
 		}
@@ -367,9 +391,9 @@ func (a *Agent) runTurn(ctx context.Context, turn int, user, workspace string, e
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return a.fail(turn, err, emit)
+		return fail(err)
 	}
-	return a.fail(turn, fmt.Errorf("stopped after %d model requests in one turn", steps), emit)
+	return fail(fmt.Errorf("stopped after %d model requests in one turn", steps))
 }
 
 func (a *Agent) fail(turn int, err error, emit func(Event)) error {
