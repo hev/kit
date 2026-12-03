@@ -38,6 +38,7 @@ var DefaultDocsURL = "https://hevkit.com/docs"
 // Config is the optional [foh] table in ~/.hev/config.toml.
 type Config struct {
 	Model        string     `toml:"model"`
+	Effort       string     `toml:"effort"`
 	BaseURL      string     `toml:"base_url"`
 	APIKeyRef    string     `toml:"api_key_ref"`
 	SystemPrompt string     `toml:"system_prompt"`
@@ -179,6 +180,17 @@ var (
 // names so they cannot name another provider or expose a credential.
 func validChatModel(model string) bool {
 	return len(model) <= 64 && model != summaryModel && gatewayAliasPattern.MatchString(model) && Scrub(model) == model
+}
+
+var errReasoningEffort = errors.New("unsupported reasoning effort: use none, low, medium, high, or empty for the gateway default")
+
+func validateEffort(effort string) error {
+	switch effort {
+	case "", "none", "low", "medium", "high":
+		return nil
+	default:
+		return errReasoningEffort
+	}
 }
 
 // ResolveModel validates startup selection, including explicit credential scopes.

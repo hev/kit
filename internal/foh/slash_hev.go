@@ -333,3 +333,142 @@ func appendLocalLabel(label turnLabel) bool {
 	closeErr := f.Close()
 	return writeErr == nil && syncErr == nil && closeErr == nil
 }
+
+type modelPicker struct {
+	cancel  context.CancelFunc
+	loading bool
+	models  []GatewayModel
+	cursor  int
+	note    string
+}
+
+type modelCatalogMsg struct {
+	picker *modelPicker
+	models []GatewayModel
+	err    error
+}
+
+func (m *TUI) openModelPicker() tea.Cmd {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	picker := &modelPicker{cancel: cancel, loading: true}
+	m.modelPicker = picker
+	provider, model := m.opts.Agent.Provider, m.opts.Agent.Model()
+	return func() tea.Msg {
+		defer cancel()
+		msg := modelCatalogMsg{picker: picker}
+		switch p := provider.(type) {
+		case *Client:
+			msg.models, msg.err = p.Models(ctx)
+		case *scopedInference:
+			var scope KeyScope
+			scope, _, msg.err = p.scope(model)
+			if msg.err == nil {
+				var client *Client
+				client, msg.err = p.client(ctx, scope)
+				if msg.err == nil {
+					msg.models, msg.err = client.Models(ctx)
+				}
+			}
+		default:
+			msg.models = defaultGatewayModels()
+		}
+		return msg
+	}
+}
+
+func (m *TUI) loadModelCatalog(msg modelCatalogMsg) {
+	picker := m.modelPicker
+	if picker == nil || picker != msg.picker {
+		return
+	}
+	picker.loading = false
+	if msg.err != nil {
+		picker.note = msg.err.Error()
+		return
+	}
+	picker.models = msg.models
+	active := m.opts.Agent.Model()
+	for i, model := range picker.models {
+		if withModelAlias(active, model.ID) == active {
+			picker.cursor = i
+			break
+		}
+	}
+}
+
+func (m *TUI) closeModelPicker() {
+	if m.modelPicker != nil {
+		m.modelPicker.cancel()
+		m.modelPicker = nil
+	}
+}
+
+func (m *TUI) switchModel(alias string) {
+	if err := m.opts.Agent.setModel(alias); err != nil {
+		m.system(err.Error())
+		return
+	}
+	m.scroll = 0
+	m.system("model set to " + m.opts.Agent.Model())
+}
+
+func (m *TUI) updateModelPicker(msg tea.KeyMsg) {
+	picker := m.modelPicker
+	if msg.Type == tea.KeyEsc || msg.Type == tea.KeyCtrlC {
+		m.closeModelPicker()
+		return
+	}
+	if len(picker.models) == 0 {
+		return
+	}
+	switch msg.String() {
+	case "up", "k":
+		picker.cursor = max(0, picker.cursor-1)
+	case "down", "j":
+		picker.cursor = min(len(picker.models)-1, picker.cursor+1)
+	case "enter":
+		alias := picker.models[picker.cursor].ID
+		m.closeModelPicker()
+		m.switchModel(alias)
+	}
+}
+
+func (m *TUI) modelPickerView(width, height int) string {
+	picker := m.modelPicker
+	lines := []string{"Gateway models"}
+	switch {
+	case picker.loading:
+		lines = append(lines, "Loading models…")
+	case picker.note != "":
+		lines = append(lines, picker.note)
+	default:
+		active := m.opts.Agent.Model()
+		rows := min(len(picker.models), max(1, height-2))
+		start := min(max(0, picker.cursor-rows+1), len(picker.models)-rows)
+		for i, model := range picker.models[start : start+rows] {
+			cursor := "  "
+			if start+i == picker.cursor {
+				cursor = "› "
+			}
+			line := cursor + model.ID
+			if withModelAlias(active, model.ID) == active {
+				line += " (active)"
+			}
+			for _, label := range []string{model.Tier, model.Description} {
+				if label != "" {
+					line += " · " + label
+				}
+			}
+			lines = append(lines, line)
+		}
+	}
+	hint := "Esc close"
+	if len(picker.models) > 0 {
+		hint = "↑/↓ or j/k move · Enter select · Esc close"
+	}
+	lines = append(lines, hint)
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, width, "…")
+	}
+	return strings.Join(lines, "\n")
+}

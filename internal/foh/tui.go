@@ -102,6 +102,7 @@ type TUI struct {
 	callArgs      map[string]struct{ tool, action, args string }
 	usage         Usage
 	resumer       *resumePicker
+	modelPicker   *modelPicker
 	peers         *peersOverlay
 	steerer       *steerOverlay
 	quitting      bool
@@ -295,6 +296,9 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.scheduleWatch())
 		}
 		return m, tea.Batch(cmds...)
+	case modelCatalogMsg:
+		m.loadModelCatalog(msg)
+		return m, nil
 	case resumeListMsg:
 		if m.resumer != nil {
 			m.resumer.loading = false
@@ -473,6 +477,10 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyMsg:
+		if m.modelPicker != nil {
+			m.updateModelPicker(msg)
+			return m, nil
+		}
 		if msg.Type == tea.KeyEsc && m.busy {
 			return m.updateKeys(msg)
 		}
@@ -827,7 +835,8 @@ var slashCommands = []slashCmd{
 	{Name: "/steer", Summary: "steer a BOH run or orchestrator (--urgent|--halt|--redirect)", TakesArg: true},
 	{Name: "/peers", Summary: "list live peers, view exchanges, or /peers TARGET MSG", TakesArg: true},
 	{Name: "/resume", Summary: "resume a local session (hev, claude, codex, agy, pi)", TakesArg: true},
-	{Name: "/model", Summary: "select a gateway model alias", TakesArg: true},
+	{Name: "/effort", Summary: "set reasoning effort or reset to the gateway default", TakesArg: true},
+	{Name: "/model", Summary: "browse gateway models or select an alias", TakesArg: true},
 	{Name: "/prompt", Summary: "show the composed system prompt"},
 	{Name: "/reload", Summary: "recompose the system prompt"},
 	{Name: "/clear", Summary: "start a new thread"},
@@ -945,7 +954,8 @@ const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline �
 /dispatch [task]          plan & send a dispatch order (watched automatically)
 /peers [target message]   list live peers & exchanges, or message a peer directly
 /resume [query]           resume a local session from hev, claude, codex, agy or pi
-/model <alias>            select a gateway model alias
+/model [alias]            browse gateway models or select an alias
+/effort [none|low|medium|high]  set reasoning effort (empty resets to gateway default)
 /bad <reason>             label the turn bad (alias /baddog)
 /good [note]              label the turn gold (alias /gooddog)
 /pin <rule>               pin an evaluation rule for the turn
@@ -1028,11 +1038,17 @@ func (m *TUI) command(text string) tea.Cmd {
 			return nil
 		}
 		if arg == "" {
-			m.system("Use /model <alias> to select a gateway model. The default is " + DefaultModel + ".")
-		} else if err := m.opts.Agent.setModel(arg); err != nil {
+			return m.openModelPicker()
+		}
+		m.switchModel(arg)
+	case "/effort":
+		if m.busy {
+			m.system("wait for the current turn to finish before /effort")
+		} else if err := m.opts.Agent.SetEffort(arg); err != nil {
 			m.system(err.Error())
 		} else {
-			m.system("model set to " + m.opts.Agent.Model())
+			m.scroll = 0
+			m.system("reasoning effort set to " + m.effortLabel())
 		}
 	case "/prompt":
 		parts, err := m.opts.Composer.Parts()
@@ -1089,6 +1105,7 @@ func (m *TUI) startAutoTurn(text string) tea.Cmd {
 }
 
 func (m *TUI) runAgentTurn(text string) tea.Cmd {
+	m.closeModelPicker()
 	m.setBusy(true)
 	m.thinkVerb = pickAlpineVerb()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1716,13 +1733,20 @@ func (m *TUI) activeVerb() string {
 	return alpineVerbs[0]
 }
 
+func (m *TUI) effortLabel() string {
+	if effort := m.opts.Agent.Effort(); effort != "" {
+		return effort
+	}
+	return "gateway default"
+}
+
 func (m *TUI) statusChromeBar(width int) string {
 	inner := max(20, width-2)
 	model := m.opts.Agent.Model()
-	prov := m.opts.Agent.ProviderFor(model)
-	right := userStyle.Render(model) + dimStyle.Render(" · "+prov)
-	if !m.opts.Color {
-		right = model + " · " + prov
+	details := " · " + m.opts.Agent.ProviderFor(model) + " · effort " + m.effortLabel()
+	right := model + details
+	if m.opts.Color {
+		right = userStyle.Render(model) + dimStyle.Render(details)
 	}
 	left := renderChrome(m.chrome, m.opts.Color)
 	if len(m.watched) > 0 {
@@ -1786,6 +1810,12 @@ func (m *TUI) View() string {
 	}
 	if status := m.peerStatus(innerWidth); status != "" {
 		footer = status + "\n" + footer
+	}
+	if m.modelPicker != nil {
+		header := " " + m.headerBar()
+		room := max(3, m.height-lipgloss.Height(header)-lipgloss.Height(footer)-2)
+		body := lipgloss.NewStyle().Padding(0, 1).Render(m.modelPickerView(innerWidth, room))
+		return header + "\n\n" + body + "\n" + footer
 	}
 	if m.resumer != nil {
 		header := " " + m.headerBar()

@@ -457,3 +457,62 @@ api_key_ref = "op://vault/beta/credential"
 		}
 	}
 }
+
+func TestFOHOnceReasoningEffort(t *testing.T) {
+	const key = "hev_0123456789abcdef0123456789abcdef"
+	requests := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error("invalid chat request")
+		}
+		select {
+		case requests <- request:
+		default:
+			t.Error("unexpected extra chat request")
+		}
+		fmt.Fprintln(w, "data: [DONE]")
+	}))
+	defer server.Close()
+	for _, tt := range []struct {
+		name, config, want string
+		args               []string
+		reject             bool
+	}{
+		{name: "gateway default"},
+		{name: "configured", config: "medium", want: "medium"},
+		{name: "flag overrides", config: "medium", args: []string{"--effort", "none"}, want: "none"},
+		{name: "empty flag restores default", config: "medium", args: []string{"--effort="}},
+		{name: "invalid config", config: key, reject: true},
+		{name: "invalid flag", args: []string{"--effort", key}, reject: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			configPath := filepath.Join(home, "config.toml")
+			if err := os.WriteFile(configPath, []byte(fmt.Sprintf("[foh]\nbase_url = %q\neffort = %q\n", server.URL, tt.config)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, stderr, code := runHevChild(t, home, []string{"HEV_API_KEY=" + key, "HEV_CONFIG=" + configPath},
+				append([]string{"foh", "--once", "ping"}, tt.args...)...)
+			if tt.reject {
+				if code == 0 || !strings.Contains(stderr, "unsupported reasoning effort") ||
+					strings.Contains(stderr, key) || len(requests) != 0 {
+					t.Fatal("expected invalid effort to fail locally with a safe diagnostic")
+				}
+				return
+			}
+			if code != 0 {
+				t.Fatalf("reasoning effort command failed: %s", stderr)
+			}
+			select {
+			case request := <-requests:
+				got, present := request["reasoning_effort"]
+				if present != (tt.want != "") || (present && got != tt.want) {
+					t.Fatalf("unexpected reasoning_effort field: %v (present %t)", got, present)
+				}
+			default:
+				t.Fatal("missing chat request")
+			}
+		})
+	}
+}
