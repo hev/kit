@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Message is one OpenAI-compatible chat message.
@@ -164,6 +165,77 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 	}
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	return req, nil
+}
+
+// GatewayModel is a selectable alias advertised by the inference gateway.
+type GatewayModel struct {
+	ID          string `json:"id"`
+	Tier        string `json:"tier"`
+	Description string `json:"description"`
+}
+
+func defaultGatewayModels() []GatewayModel {
+	return []GatewayModel{
+		{ID: "hev-core-mantle", Tier: "mantle", Description: "Fast responses for everyday tasks"},
+		{ID: "hev-core-outer", Tier: "outer", Description: "Balanced speed and capability"},
+		{ID: "hev-core-inner", Tier: "inner", Description: "For more demanding tasks"},
+	}
+}
+
+// Models lists chat aliases, using the built-in tiers when the catalog is unavailable.
+func (c *Client) Models(ctx context.Context) ([]GatewayModel, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := c.newRequest(ctx, http.MethodGet, "/v1/inference/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return defaultGatewayModels(), nil
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500:
+		return defaultGatewayModels(), nil
+	case resp.StatusCode != http.StatusOK:
+		// Gateway diagnostics can contain credentials or sensitive request details.
+		return nil, fmt.Errorf("gateway model catalog: HTTP %d", resp.StatusCode)
+	}
+	const maxCatalogBytes = 256 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
+	if err != nil {
+		return defaultGatewayModels(), nil
+	}
+	var catalog struct {
+		Data []GatewayModel `json:"data"`
+	}
+	if len(body) > maxCatalogBytes || json.Unmarshal(body, &catalog) != nil || catalog.Data == nil {
+		return nil, errors.New("invalid gateway model catalog")
+	}
+	models := catalog.Data[:0]
+	seen := make(map[string]bool)
+	for _, model := range catalog.Data {
+		if !validChatModel(model.ID) || Scrub(model.ID, c.APIKey) != model.ID || seen[model.ID] {
+			continue
+		}
+		seen[model.ID] = true
+		model.Tier = catalogLabel(model.Tier, c.APIKey)
+		model.Description = catalogLabel(model.Description, c.APIKey)
+		models = append(models, model)
+	}
+	if len(models) == 0 {
+		return defaultGatewayModels(), nil
+	}
+	return models, nil
+}
+
+func catalogLabel(text, key string) string {
+	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
+	}), " ")
+	return Scrub(text, key)
 }
 
 // postLabel reports whether the gateway accepted the label. A failed request
