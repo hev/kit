@@ -1,7 +1,15 @@
 package foh
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -426,5 +434,122 @@ func TestTUITextOnlyAndGatewayStatus(t *testing.T) {
 	m.applyEvent(Event{Kind: EventUsage, Usage: Usage{PromptTokens: 100, CompletionTokens: 12, CachedTokens: 75}})
 	if got := ansi.Strip(m.statusChromeBar(80)); !strings.Contains(got, "100 in / 12 out · 75% cached") {
 		t.Fatalf("status does not show token accounting: %q", got)
+	}
+}
+
+func TestTUIEscInterruptsInferenceAndKeepsPrompt(t *testing.T) {
+	started, canceled := make(chan struct{}), make(chan struct{})
+	var requests atomic.Int32
+	labels := make(chan turnLabel, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/labels" {
+			var label turnLabel
+			if err := json.NewDecoder(r.Body).Decode(&label); err != nil {
+				t.Error(err)
+			}
+			labels <- label
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		if requests.Add(1) > 1 {
+			sse(w, `{"choices":[{"delta":{"content":"next answer"}}]}`, "[DONE]")
+			return
+		}
+		sse(w, `{"choices":[{"delta":{"content":"partial answer"}}]}`)
+		close(started)
+		<-r.Context().Done()
+		close(canceled)
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, testKey)
+	client.Timeout = 8 * time.Second
+	m, _ := newTestTUI(t, client)
+	cmd := submit(m, "first prompt")
+	m.Update(submit(m, "/bad runaway stream")())
+	select {
+	case label := <-labels:
+		if label.Turn != 1 || label.SessionID == "" || label.Verdict != "bad" {
+			t.Fatalf("label did not target the active turn: %+v", label)
+		}
+	default:
+		t.Fatal("active turn label did not reach the gateway")
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("inference stream did not start")
+	}
+
+	for _, introducer := range []rune{']', '['} {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{introducer}, Alt: true})
+		m.Update(key(tea.KeyEsc))
+		if m.interrupted {
+			t.Fatal("terminal escape absorption interrupted the turn")
+		}
+	}
+	m.Update(key(tea.KeyEsc))
+	if !m.interrupted || m.quitting || !strings.Contains(plain(m), "turn interrupted") {
+		t.Fatal("Esc must acknowledge interruption immediately without quitting")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("gateway stream was not canceled")
+	}
+	drain(t, m, cmd)
+	typeText(m, "/bad")
+	m.Update(key(tea.KeyEsc))
+	if m.busy || m.quitting || len(m.matchingCommands()) != 0 || m.input.Value() != "/bad" {
+		t.Fatal("idle Esc should dismiss typeahead and preserve the draft")
+	}
+	m.input.Reset()
+	drain(t, m, submit(m, "next prompt"))
+	if !strings.Contains(plain(m), "next answer") {
+		t.Fatal("prompt was unusable after interruption")
+	}
+}
+
+func TestTUIEscStopsRunningToolAndSkipsRemainingCalls(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a POSIX shell command")
+	}
+	p := &scripted{replies: []ChatResult{
+		{ToolCalls: []ToolCall{
+			call("one", "bash", `{"command":"echo running > started; sleep 30 & wait","timeout_seconds":10}`),
+			call("two", "bash", `{"command":"echo unexpected > skipped"}`),
+		}},
+		{Content: "ready again"},
+	}}
+	m, agent := newTestTUI(t, p)
+	cmd := submit(m, "run tools")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(agent.Tools.Cwd, "started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			m.cancel()
+			drain(t, m, cmd)
+			t.Fatal("tool did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	start := time.Now()
+	m.Update(key(tea.KeyEsc))
+	drain(t, m, cmd)
+	if m.busy || time.Since(start) >= 3*time.Second {
+		t.Fatal("tool did not stop promptly after Esc")
+	}
+	if _, err := os.Stat(filepath.Join(agent.Tools.Cwd, "skipped")); !os.IsNotExist(err) {
+		t.Fatalf("subsequent tool call was not skipped: %v", err)
+	}
+	history := agent.history
+	if len(history) != 4 || history[2].ToolCallID != "one" || history[3].ToolCallID != "two" {
+		t.Fatal("interruption left unmatched tool calls in history")
+	}
+	drain(t, m, submit(m, "continue"))
+	if !strings.Contains(plain(m), "ready again") {
+		t.Fatal("prompt was unusable after canceling a tool")
 	}
 }

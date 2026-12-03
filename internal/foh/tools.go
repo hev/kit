@@ -474,6 +474,8 @@ func (t *Toolset) bash(ctx context.Context, raw json.RawMessage) ToolResult {
 	err := cmd.Run()
 	text := out.String()
 	switch {
+	case errors.Is(ctx.Err(), context.Canceled):
+		return ToolResult{Content: text + "\n[interrupted]", IsError: true}
 	case ctx.Err() != nil:
 		return ToolResult{Content: text + fmt.Sprintf("\n[timed out after %s]", timeout), IsError: true}
 	case err != nil:
