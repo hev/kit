@@ -182,8 +182,11 @@ func TestLabelSecretsAreRefusedOrRedacted(t *testing.T) {
 	legacy := "hk_" + strings.Repeat("b", 43)
 	layer := "hvl_" + strings.Repeat("c", 32)
 	provider := "sk-ant-" + strings.Repeat("d", 32)
-	credentials := []string{key, legacy, layer, provider}
-	text := "useful explanation " + strings.Join(credentials, " ")
+	reference := "op://test-vault/test-item/password"
+	credentials := []string{key, legacy, layer, provider, reference}
+	const sha = "df24a878cd53d4698da37c1d56adaee6d827afeb"
+	const benign = "missed-task-scope / risk-management / disk-space / " + sha
+	text := benign + " " + strings.Join(credentials, " ")
 	check := func(value string) {
 		t.Helper()
 		for _, secret := range credentials {
@@ -192,9 +195,9 @@ func TestLabelSecretsAreRefusedOrRedacted(t *testing.T) {
 			}
 		}
 	}
-	got := labelCLIJSON[runLabel](t, "label", "run", "--bad", provider, "--pin-eval", "--rule", text, "--note", text)
-	if !strings.Contains(got.Note, "useful explanation") {
-		t.Fatal("redaction removed the useful note")
+	got := labelCLIJSON[runLabel](t, "label", sha, "--bad", "missed-task-scope", "--pin-eval", "--rule", text, "--note", text)
+	if got.ID != sha || got.Reason != "missed-task-scope" || !strings.HasPrefix(got.Note, benign) || !strings.HasPrefix(got.EvalRule, benign) {
+		t.Fatal("redaction changed benign label text or the target ID")
 	}
 	check(got.Reason + got.Note + got.EvalRule)
 	files, err := filepath.Glob(filepath.Join(dir, "*.json"))

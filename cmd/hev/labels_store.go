@@ -27,8 +27,8 @@ const (
 	maxLabelBytes  = 64 << 10
 )
 
-// Label input can contain pasted credentials that are shorter than issued keys.
-var labelSecret = regexp.MustCompile("(?i)(?:hev_|hvl_|hk_|sk-(?:ant-|proj-|or-v1-)?|tpuf_)[a-z0-9_-]+|op://[^\\s\"'<>]+|[a-z0-9/+]{40}\\b")
+// Secret references can disclose vault and item names alongside provider keys.
+var labelSecretRef = regexp.MustCompile(`(?i)\bop://[^\s"'<>]+`)
 
 type runLabel struct {
 	ID         string `json:"target_id"`
@@ -96,7 +96,7 @@ func (s runLabelStore) save(ctx context.Context, label runLabel) (runLabel, erro
 	}
 	scrub := func(value string) string {
 		value, _ = scrubber.Text(foh.Scrub(value, s.key))
-		return labelSecret.ReplaceAllString(value, "[redacted]")
+		return labelSecretRef.ReplaceAllString(value, "[redacted]")
 	}
 	// Changing a credential-bearing ID could redirect the update to a
 	// different target. Refuse it before touching either store.
