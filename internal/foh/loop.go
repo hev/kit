@@ -78,7 +78,11 @@ func (a *Agent) setModel(alias string) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.model = withModelAlias(a.model, alias)
+	next := withModelAlias(a.model, alias)
+	if !SupportsImages(next) && hasImages(a.history) {
+		return fmt.Errorf("this thread has images and model %s accepts text only: /clear to start a new thread first", alias)
+	}
+	a.model = next
 	return nil
 }
 
@@ -227,7 +231,33 @@ func (a *Agent) injectSteers(steers []string, turn int, emit func(Event)) {
 // Run executes one user turn: stream, run tools, inject steers between tool
 // calls, and repeat until the model answers without tool calls.
 func (a *Agent) Run(ctx context.Context, user string, emit func(Event)) error {
-	return a.run(ctx, user, "", emit)
+	return a.run(ctx, user, nil, "", emit)
+}
+
+// RunWithImages is Run with images attached to the user message. It refuses
+// before any request when the active model cannot read images.
+func (a *Agent) RunWithImages(ctx context.Context, user string, images []ImageAttachment, emit func(Event)) error {
+	return a.run(ctx, user, images, "", emit)
+}
+
+// CheckInput applies the gateway's input gate to the thread as it would be
+// sent with this user message, so a caller can refuse and keep its draft.
+func (a *Agent) CheckInput(user string, images []ImageAttachment) error {
+	a.mu.Lock()
+	model := a.model
+	msgs := append(append([]Message(nil), a.history...), Message{Role: "user", Content: user, Images: images})
+	a.mu.Unlock()
+	if len(images) == 0 && !SupportsImages(model) && hasImages(msgs) {
+		return fmt.Errorf("this thread has images and model %s accepts text only: /clear to start a new thread, or switch back to an image-capable model", modelAlias(model))
+	}
+	if err := validateChatInput(model, msgs); err != nil {
+		return err
+	}
+	if !hasImages(msgs) {
+		return nil
+	}
+	_, err := requestBody(ChatRequest{Model: model, Messages: append([]Message{{Role: "system", Content: a.System()}}, msgs...)})
+	return err
 }
 
 func (a *Agent) nextTurn() int {
@@ -237,11 +267,11 @@ func (a *Agent) nextTurn() int {
 	return a.turn
 }
 
-func (a *Agent) run(ctx context.Context, user, workspace string, emit func(Event)) error {
-	return a.runTurn(ctx, a.nextTurn(), user, workspace, emit)
+func (a *Agent) run(ctx context.Context, user string, images []ImageAttachment, workspace string, emit func(Event)) error {
+	return a.runTurn(ctx, a.nextTurn(), user, images, workspace, emit)
 }
 
-func (a *Agent) runTurn(ctx context.Context, turn int, user, workspace string, emit func(Event)) error {
+func (a *Agent) runTurn(ctx context.Context, turn int, user string, images []ImageAttachment, workspace string, emit func(Event)) error {
 	if emit == nil {
 		emit = func(Event) {}
 	}
@@ -251,7 +281,8 @@ func (a *Agent) runTurn(ctx context.Context, turn int, user, workspace string, e
 		}
 	}()
 	cur := a.Model()
-	if err := validateTextInput(user); err != nil {
+	images = append([]ImageAttachment(nil), images...)
+	if err := a.CheckInput(user, images); err != nil {
 		return a.fail(turn, err, emit)
 	}
 	live := ""
@@ -262,8 +293,16 @@ func (a *Agent) runTurn(ctx context.Context, turn int, user, workspace string, e
 		live = strings.TrimSpace(live + "\n" + workspace)
 	}
 	a.syncSecrets()
-	a.append(Message{Role: "user", Content: user})
-	a.Session.Write(Record{Type: "user", Turn: turn, Role: "user", Content: user, Model: cur, Provider: a.ProviderFor(cur)})
+	a.append(Message{Role: "user", Content: user, Images: images})
+	record := Record{Type: "user", Turn: turn, Role: "user", Content: user, Model: cur, Provider: a.ProviderFor(cur)}
+	if len(images) > 0 {
+		// The session log keeps markers and metadata, never image bytes.
+		record.Content = strings.TrimSpace(user + "\n" + imageMarkers(images))
+		for _, img := range images {
+			record.Images = append(record.Images, img.Meta())
+		}
+	}
+	a.Session.Write(record)
 	steps := a.MaxSteps
 	if steps <= 0 {
 		steps = DefaultMaxSteps

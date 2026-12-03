@@ -87,7 +87,9 @@ func TestFOHModelSwitchKeepsCredentialScope(t *testing.T) {
 	}
 }
 
-func TestFOHOnlyRejectsImagePayloads(t *testing.T) {
+// Image bytes and data URLs in message text are refused for every model:
+// images travel only as attachments, behind the per-alias capability gate.
+func TestTextImagePayloadsAreRefused(t *testing.T) {
 	for _, input := range []string{
 		"![alt](https://example.com/photo.png)",
 		`<img src="https://example.com/photo.png">`,
@@ -108,8 +110,8 @@ func TestFOHOnlyRejectsImagePayloads(t *testing.T) {
 		"\x1b]1337;File=example",
 		"\x1bPqexample",
 	} {
-		if err := validateTextInput(input); !errors.Is(err, errImageInput) {
-			t.Fatalf("image payload %q should produce the text-only error, got %v", input, err)
+		if err := validateTextInput(input); !errors.Is(err, errTextImage) {
+			t.Fatalf("image payload %q should be refused as text, got %v", input, err)
 		}
 	}
 }

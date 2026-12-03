@@ -426,12 +426,12 @@ func TestGatewayStaticPromptAndNativeTurnTrace(t *testing.T) {
 	defer agent.Session.Close()
 	timeLabel := "first timestamp"
 	agent.LiveContext = func() string { return timeLabel }
-	if err := agent.run(context.Background(), "dispatch now", "peers: 1", nil); err != nil {
+	if err := agent.run(context.Background(), "dispatch now", nil, "peers: 1", nil); err != nil {
 		t.Fatal(err)
 	}
 	timeLabel = "second timestamp"
 	var output strings.Builder
-	if err := agent.run(context.Background(), "check again", "peers: 2", func(ev Event) {
+	if err := agent.run(context.Background(), "check again", nil, "peers: 2", func(ev Event) {
 		if ev.Kind == EventText {
 			output.WriteString(ev.Text)
 		}

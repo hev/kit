@@ -413,7 +413,7 @@ func TestTUITextOnlyAndGatewayStatus(t *testing.T) {
 	}
 	typeText(m, "Describe ")
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("data:image/png;base64,cG5n")})
-	if m.input.Value() != "Describe " || !strings.Contains(plain(m), "Ergo accepts text only") {
+	if m.input.Value() != "Describe " || !strings.Contains(plain(m), "image data in message text is not sent") {
 		t.Fatal("image paste changed the draft or failed to show a refusal")
 	}
 	m.input.Reset()
