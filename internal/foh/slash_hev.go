@@ -2,9 +2,12 @@ package foh
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -212,4 +215,121 @@ func splitSlashArgs(input string) ([]string, error) {
 		args = append(args, word.String())
 	}
 	return args, nil
+}
+
+type turnLabel struct {
+	SessionID  string `json:"session_id"`
+	Turn       int    `json:"turn"`
+	Verdict    string `json:"verdict,omitempty"`
+	IdealNote  string `json:"ideal_note,omitempty"`
+	PinnedEval bool   `json:"pinned_eval,omitempty"`
+	EvalRule   string `json:"eval_rule,omitempty"`
+}
+
+type labelDoneMsg string
+
+var labelCredential = regexp.MustCompile(`(?i)\b((?:authorization|token|password|passwd|client[_-]?secret|api[_-]?key|(?:access|refresh|id)[_-]?token|secret)["']?\s*[=:]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&]+)`)
+
+func (m *TUI) labelTurn(name, arg string) tea.Cmd {
+	// Flatten pasted lines and remove terminal escapes before scrubbing.
+	note := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, ansi.Strip(arg)))
+	label := turnLabel{}
+	kind := ""
+	switch name {
+	case "/bad", "/baddog":
+		if note == "" {
+			m.system("usage: " + name + " <reason>")
+			return nil
+		}
+		kind, label.Verdict = "bad", "bad"
+	case "/good", "/gooddog":
+		kind, label.Verdict = "gold", "gold"
+	case "/pin":
+		if note == "" {
+			m.system("usage: /pin <rule>")
+			return nil
+		}
+		kind, label.PinnedEval = "pin", true
+	}
+
+	agent := m.opts.Agent
+	agent.mu.Lock()
+	model, turn := agent.model, agent.turn
+	agent.mu.Unlock()
+	label.Turn = turn
+	if agent.Session != nil {
+		label.SessionID = agent.Session.ID
+	} else {
+		if m.labelSession == "" {
+			m.labelSession = NewSessionID()
+		}
+		label.SessionID = m.labelSession
+	}
+	provider := agent.Provider
+	secrets := ProviderSecrets(provider)
+	if agent.Tools != nil {
+		secrets = append(secrets, agent.Tools.secrets()...)
+	}
+
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client, _ := provider.(*Client)
+		if scoped, ok := provider.(*scopedInference); ok {
+			if scope, _, err := scoped.scope(model); err == nil {
+				client, _ = scoped.client(ctx, scope)
+			}
+		}
+		if client != nil {
+			secrets = append(secrets, client.APIKey)
+		}
+		safeNote := Scrub(labelCredential.ReplaceAllString(note, "${1}"+redacted), secrets...)
+		if label.PinnedEval {
+			label.EvalRule = safeNote
+		} else {
+			label.IdealNote = safeNote
+		}
+
+		destination := ""
+		if client == nil || !client.postLabel(ctx, label) {
+			if !appendLocalLabel(label) {
+				return labelDoneMsg("could not save label; retry the command")
+			}
+			destination = " (saved locally)"
+		}
+		confirmation := fmt.Sprintf("labeled %s · session %s turn %d%s", kind, label.SessionID, label.Turn, destination)
+		if safeNote != "" {
+			confirmation += ": " + truncateLine(safeNote, 100)
+		}
+		return labelDoneMsg(confirmation)
+	}
+}
+
+// Keep the fallback private and write each JSONL record with one append.
+func appendLocalLabel(label turnLabel) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	dir := filepath.Join(home, ".hev", "labels")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return false
+	}
+	line, err := json.Marshal(label)
+	if err != nil {
+		return false
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "labels.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return false
+	}
+	_, writeErr := f.Write(append(line, '\n'))
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	return writeErr == nil && syncErr == nil && closeErr == nil
 }

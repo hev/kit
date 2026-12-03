@@ -260,15 +260,27 @@ func (a *Agent) CheckInput(user string, images []ImageAttachment) error {
 	return err
 }
 
+func (a *Agent) nextTurn() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.turn++
+	return a.turn
+}
+
 func (a *Agent) run(ctx context.Context, user string, images []ImageAttachment, workspace string, emit func(Event)) error {
+	return a.runTurn(ctx, a.nextTurn(), user, images, workspace, emit)
+}
+
+func (a *Agent) runTurn(ctx context.Context, turn int, user string, images []ImageAttachment, workspace string, emit func(Event)) error {
 	if emit == nil {
 		emit = func(Event) {}
 	}
-	a.mu.Lock()
-	a.turn++
-	turn := a.turn
-	cur := a.model
-	a.mu.Unlock()
+	defer func() {
+		if ctx.Err() != nil {
+			a.takeSteers()
+		}
+	}()
+	cur := a.Model()
 	images = append([]ImageAttachment(nil), images...)
 	if err := a.CheckInput(user, images); err != nil {
 		return a.fail(turn, err, emit)
@@ -306,6 +318,9 @@ func (a *Agent) run(ctx context.Context, user string, images []ImageAttachment, 
 			}
 		})
 		a.syncSecrets()
+		if ctx.Err() != nil {
+			return a.fail(turn, ctx.Err(), emit)
+		}
 		if err != nil {
 			return a.fail(turn, err, emit)
 		}
@@ -326,8 +341,12 @@ func (a *Agent) run(ctx context.Context, user string, images []ImageAttachment, 
 			return nil
 		}
 		for i, call := range res.ToolCalls {
-			emit(Event{Kind: EventToolStart, Call: call})
-			result := a.Tools.Run(ctx, call)
+			result := ToolResult{Content: "skipped: turn interrupted", IsError: true}
+			started := ctx.Err() == nil
+			if started {
+				emit(Event{Kind: EventToolStart, Call: call})
+				result = a.Tools.Run(ctx, call)
+			}
 			a.append(Message{Role: "tool", ToolCallID: call.ID, Name: call.Function.Name, Content: result.Content})
 			record := Record{Type: "tool", Turn: turn, Role: "tool", Model: model, Provider: provider, ToolCallID: call.ID, ToolName: call.Function.Name, Content: result.Content, IsError: result.IsError}
 			if !result.IsError && call.Function.Name == "hev_dispatch" && argField(call.Function.Arguments, "action") == "send" {
@@ -336,7 +355,12 @@ func (a *Agent) run(ctx context.Context, user string, images []ImageAttachment, 
 				}
 			}
 			a.Session.Write(record)
-			emit(Event{Kind: EventToolResult, Call: call, Result: result})
+			if started {
+				emit(Event{Kind: EventToolResult, Call: call, Result: result})
+			}
+			if ctx.Err() != nil {
+				continue
+			}
 			steers := a.takeSteers()
 			if len(steers) == 0 {
 				continue
@@ -350,6 +374,9 @@ func (a *Agent) run(ctx context.Context, user string, images []ImageAttachment, 
 			a.injectSteers(steers, turn, emit)
 			break
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return a.fail(turn, err, emit)
 	}
 	return a.fail(turn, fmt.Errorf("stopped after %d model requests in one turn", steps), emit)
 }
