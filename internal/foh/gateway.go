@@ -166,6 +166,29 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 	return req, nil
 }
 
+// postLabel reports whether the gateway accepted the label. A failed request
+// falls back to disk, so response bodies and transport errors stay out of the UI.
+func (c *Client) postLabel(ctx context.Context, label turnLabel) bool {
+	if !strings.HasPrefix(c.APIKey, "hev_") {
+		return false
+	}
+	body, err := json.Marshal(label)
+	if err != nil {
+		return false
+	}
+	req, err := c.newRequest(ctx, http.MethodPost, "/v1/labels", bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode/100 == 2
+}
+
 func (c *Client) scrub(err error) error { return scrubErr(err, c.APIKey) }
 
 func extractErrorMessage(b []byte) string {

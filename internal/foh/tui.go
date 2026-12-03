@@ -68,18 +68,21 @@ type TUI struct {
 	height int
 	input  textarea.Model
 
-	entries     []entry
-	busy        bool
-	thinkVerb   string
-	frame       int
-	scroll      int
-	cmdCursor   int
-	cmdStart    int
-	hevRunning  int
-	hevContext  []Message
-	cancel      context.CancelFunc
-	events      chan Event
-	expandCards bool
+	entries       []entry
+	busy          bool
+	interrupted   bool
+	paletteHidden bool
+	labelSession  string
+	thinkVerb     string
+	frame         int
+	scroll        int
+	cmdCursor     int
+	cmdStart      int
+	hevRunning    int
+	hevContext    []Message
+	cancel        context.CancelFunc
+	events        chan Event
+	expandCards   bool
 
 	splashCache string
 	splashWidth int
@@ -433,6 +436,9 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.thinkVerb = pickAlpineVerb()
 		}
 		return m, shimmerTick()
+	case labelDoneMsg:
+		m.system(string(msg))
+		return m, nil
 	case agentEventMsg:
 		var cmds []tea.Cmd
 		if wcmd := m.applyEvent(msg.ev); wcmd != nil {
@@ -467,6 +473,9 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyMsg:
+		if msg.Type == tea.KeyEsc && m.busy {
+			return m.updateKeys(msg)
+		}
 		if m.resumer != nil {
 			return m.updateResumePicker(msg)
 		}
@@ -485,6 +494,8 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *TUI) finishAgentTurn() tea.Cmd {
 	m.setBusy(false)
+	m.interrupted = false
+	clear(m.callArgs)
 	m.events = nil
 	m.opts.Agent.append(m.hevContext...)
 	m.hevContext = nil
@@ -543,6 +554,10 @@ func (m *TUI) absorbTerminalNoise(msg tea.KeyMsg, now time.Time) bool {
 				}
 				m.escMode = escNone
 			case escCSI:
+				if msg.Type == tea.KeyEsc {
+					m.escMode = escNone
+					return true
+				}
 				if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 {
 					allParam := true
 					finalFound := false
@@ -624,6 +639,30 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch {
+	case msg.Type == tea.KeyEsc:
+		if m.absorbTerminalNoise(msg, time.Now()) {
+			return m, nil
+		}
+		m.paletteHidden = true
+		m.cmdCursor, m.cmdStart = 0, 0
+		if m.busy && m.cancel != nil && !m.interrupted {
+			m.interrupted = true
+			m.resumer, m.peers, m.steerer = nil, nil, nil
+			m.cancel()
+			for i := range m.entries {
+				e := &m.entries[i]
+				if e.running && e.callID != "" {
+					e.running = false
+					e.detail = "interrupted"
+					if e.card != nil {
+						e.card.Summary = "interrupted"
+					}
+				}
+			}
+			m.scroll = 0
+			m.system("turn interrupted")
+		}
+		return m, nil
 	case msg.Type == tea.KeyCtrlC:
 		if m.busy && m.cancel != nil {
 			m.cancel()
@@ -679,6 +718,7 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			text = sel.Name
 		}
 		m.input.Reset()
+		m.paletteHidden = false
 		m.cmdCursor, m.cmdStart = 0, 0
 		m.scroll = 0
 		m.syncInputHeight()
@@ -704,6 +744,12 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.startBackgroundPeerTurn(sender, text)
 		}
+		if m.interrupted {
+			m.input.SetValue(text)
+			m.input.CursorEnd()
+			m.syncInputHeight()
+			return m, nil
+		}
 		if m.busy {
 			if m.opts.Agent.Steer(text) {
 				m.entries = append(m.entries, entry{kind: entrySystem, text: "↪ steer queued: lands at the next tool boundary", detail: text})
@@ -719,6 +765,7 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	m.paletteHidden = false
 	m.cmdCursor, m.cmdStart = 0, 0
 	m.syncInputHeight()
 	return m, cmd
@@ -771,6 +818,11 @@ type slashCmd struct {
 }
 
 var slashCommands = []slashCmd{
+	{Name: "/bad", Summary: "label the turn bad with a reason", TakesArg: true},
+	{Name: "/good", Summary: "label the turn gold with an optional note", TakesArg: true},
+	{Name: "/pin", Summary: "pin an evaluation rule for the turn", TakesArg: true},
+	{Name: "/baddog", Summary: "alias for /bad", TakesArg: true},
+	{Name: "/gooddog", Summary: "alias for /good", TakesArg: true},
 	{Name: "/dispatch", Summary: "plan & send a dispatch order (watched automatically)", TakesArg: true},
 	{Name: "/steer", Summary: "steer a BOH run or orchestrator (--urgent|--halt|--redirect)", TakesArg: true},
 	{Name: "/peers", Summary: "list live peers, view exchanges, or /peers TARGET MSG", TakesArg: true},
@@ -816,6 +868,9 @@ func (m *TUI) paletteCommands() []slashCmd {
 // matchingCommands returns command suggestions when the input is typing a
 // slash or vim-style colon command (starts with "/" or ":" and has no whitespace yet).
 func (m *TUI) matchingCommands() []slashCmd {
+	if m.paletteHidden {
+		return nil
+	}
 	raw := m.input.Value()
 	if (!strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, ":")) || strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
 		return nil
@@ -891,6 +946,10 @@ const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline �
 /peers [target message]   list live peers & exchanges, or message a peer directly
 /resume [query]           resume a local session from hev, claude, codex, agy or pi
 /model <alias>            select a gateway model alias
+/bad <reason>             label the turn bad (alias /baddog)
+/good [note]              label the turn gold (alias /gooddog)
+/pin <rule>               pin an evaluation rule for the turn
+Esc                       interrupt the active turn or close slash suggestions
 /prompt                   show composed system prompt
 /reload                   recompose the prompt       /clear   new thread       /help  this help
 /quit                     exit                       Ctrl+O   expand hev cards  Ctrl+C cancel / quit
@@ -906,6 +965,8 @@ func (m *TUI) command(text string) tea.Cmd {
 		name = "/" + strings.TrimPrefix(name, ":")
 	}
 	switch name {
+	case "/bad", "/baddog", "/good", "/gooddog", "/pin":
+		return m.labelTurn(name, arg)
 	case "/steer":
 		if arg == "" {
 			return m.openSteerOverlay("")
@@ -1047,9 +1108,10 @@ func (m *TUI) runAgentTurn(text string) tea.Cmd {
 		workspace = append(workspace, "watched dispatches: "+strings.Join(orders, ", "))
 	}
 	live := Scrub(strings.Join(workspace, "\n"), ProviderSecrets(agent.Provider)...)
+	turn := agent.nextTurn()
 	go func() {
 		defer close(ch)
-		_ = agent.run(ctx, text, live, func(ev Event) {
+		_ = agent.runTurn(ctx, turn, text, live, func(ev Event) {
 			select {
 			case ch <- ev:
 			case <-ctx.Done():
@@ -1108,6 +1170,16 @@ func (m *TUI) last(kind entryKind) *entry {
 }
 
 func (m *TUI) applyEvent(ev Event) tea.Cmd {
+	if m.interrupted {
+		switch ev.Kind {
+		case EventToolStart, EventError:
+			return nil
+		case EventToolResult:
+			if _, visible := m.callArgs[ev.Call.ID]; !visible {
+				return nil
+			}
+		}
+	}
 	switch ev.Kind {
 	case EventText:
 		if e := m.last(entryAssistant); e != nil {
@@ -1666,7 +1738,7 @@ func (m *TUI) statusChromeBar(width int) string {
 	}
 	if left == "" {
 		if m.busy {
-			left = dimStyle.Render("Enter steers · Ctrl+C cancels")
+			left = dimStyle.Render("Enter steers · Esc interrupts")
 		} else {
 			left = dimStyle.Render("/dispatch · Shift+Enter newline · /help")
 		}

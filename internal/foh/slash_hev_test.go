@@ -2,8 +2,13 @@ package foh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -184,4 +189,108 @@ func TestHevSlashPaletteAndNativePrecedence(t *testing.T) {
 		t.Fatal("Cobra shadowed native /help")
 	}
 
+}
+
+func TestLabelSlashPostsOnlyLabelForActiveTurn(t *testing.T) {
+	key := "hev_" + strings.Repeat("A", 32)
+	secret := "fixture-secret-value"
+	requests := make(chan map[string]any, 5)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/labels" || r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+key {
+			t.Error("unexpected gateway request")
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		requests <- payload
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	m, agent := newTestTUI(t, NewClient(server.URL, key))
+	agent.Session = &SessionLog{ID: "fixture-session"}
+	agent.Tools.AddSecret(secret)
+	agent.nextTurn()
+	for _, tc := range []struct {
+		command string
+		fields  string
+	}{
+		{"/bad lost  context", `"verdict":"bad","ideal_note":"lost  context"`},
+		{"/baddog " + key + " " + secret, `"verdict":"bad","ideal_note":"[REDACTED] [REDACTED]"`},
+		{"/good", `"verdict":"gold"`},
+		{"/gooddog kept the context", `"verdict":"gold","ideal_note":"kept the context"`},
+		{"/pin password='two words' keep the rest", `"pinned_eval":true,"eval_rule":"password=[REDACTED] keep the rest"`},
+	} {
+		cmd := submit(m, tc.command)
+		if cmd == nil {
+			t.Fatalf("label command did not schedule a save: %q", tc.fields)
+		}
+		m.Update(cmd())
+		var want map[string]any
+		if err := json.Unmarshal([]byte(`{"session_id":"fixture-session","turn":1,`+tc.fields+"}"), &want); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-requests:
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("payload = %v, want %v", got, want)
+			}
+		default:
+			t.Fatal("label did not reach the gateway")
+		}
+	}
+	for _, command := range []string{"/bad", "/baddog  ", "/pin   "} {
+		if cmd := submit(m, command); cmd != nil || !strings.HasPrefix(m.entries[len(m.entries)-1].text, "usage: ") {
+			t.Fatalf("%q should show usage without scheduling work", command)
+		}
+	}
+	if len(requests) != 0 || len(agent.history) != 0 || agent.turn != 1 || m.busy {
+		t.Fatal("labeling sent a model turn or changed model history")
+	}
+	if view := plain(m); strings.Contains(view, key) || strings.Contains(view, secret) || !strings.Contains(view, "session fixture-session turn 1") {
+		t.Fatal("missing or unsafe label confirmation")
+	}
+}
+
+func TestLabelSlashFallbackKeepsScrubbedRecordsAndRefusesLegacyKeys(t *testing.T) {
+	key := "hev_" + strings.Repeat("B", 32)
+	legacy := "hk_" + strings.Repeat("C", 24)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			t.Error("invalid credential reached label endpoint")
+		}
+		http.Error(w, "server echoed "+key, http.StatusBadGateway)
+	}))
+	defer server.Close()
+	m, agent := newTestTUI(t, nil)
+	agent.Session = &SessionLog{ID: "offline-session"}
+	for _, provider := range []Provider{NewClient(server.URL, key), NewClient(server.URL, legacy), nil} {
+		agent.Provider = provider
+		cmd := submit(m, "/good retry after token=secret-value "+legacy)
+		m.Update(cmd())
+		got := m.entries[len(m.entries)-1].text
+		if !strings.Contains(got, "saved locally") || strings.Contains(got, key) || strings.Contains(got, legacy) || strings.Contains(got, "secret-value") {
+			t.Fatal("missing or unsafe fallback confirmation")
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".hev", "labels", "labels.jsonl")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\"session_id\":\"offline-session\",\"turn\":0,\"verdict\":\"gold\",\"ideal_note\":\"retry after token=[REDACTED] [REDACTED]\"}\n"
+	if string(b) != strings.Repeat(want, 3) {
+		t.Fatal("local records were missing, malformed, or unsafe")
+	}
+	t.Setenv("HOME", path)
+	t.Setenv("USERPROFILE", path)
+	cmd := submit(m, "/good "+key)
+	m.Update(cmd())
+	if got := m.entries[len(m.entries)-1].text; got != "could not save label; retry the command" {
+		t.Fatal("local write failure must show a generic error")
+	}
 }
