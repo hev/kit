@@ -62,7 +62,18 @@ type Agent struct {
 
 // NewAgent returns a loop on model with the given system prompt.
 func NewAgent(p Provider, tools *Toolset, model, system string) *Agent {
-	return &Agent{Provider: p, Tools: tools, model: model, system: system, steer: make(chan string, steerQueue)}
+	a := &Agent{Provider: p, Tools: tools, model: model, system: system, steer: make(chan string, steerQueue)}
+	if tools != nil {
+		switch gateway := p.(type) {
+		case *Client:
+			tools.Register(tools.webSearchTool(gateway.WebSearch))
+		case *scopedInference:
+			tools.Register(tools.webSearchTool(func(ctx context.Context, req WebSearchRequest) (WebSearchResponse, error) {
+				return gateway.webSearch(ctx, a.Model(), req)
+			}))
+		}
+	}
+	return a
 }
 
 // Model is the active model.

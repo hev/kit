@@ -155,3 +155,19 @@ func (p *scopedInference) Stream(ctx context.Context, req ChatRequest, onDelta f
 	req.Model = model
 	return client.Stream(ctx, req, onDelta)
 }
+
+// webSearch uses the same verified credential scope as the active model.
+func (p *scopedInference) webSearch(ctx context.Context, model string, req WebSearchRequest) (WebSearchResponse, error) {
+	if err := validateWebSearchOrigin(p.service); err != nil {
+		return WebSearchResponse{}, err
+	}
+	scope, _, err := p.scope(model)
+	if err != nil {
+		return WebSearchResponse{}, err
+	}
+	client, err := p.client(ctx, scope)
+	if err != nil {
+		return WebSearchResponse{}, err
+	}
+	return client.WebSearch(ctx, req)
+}
