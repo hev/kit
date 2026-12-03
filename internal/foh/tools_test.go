@@ -2,8 +2,10 @@ package foh
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -188,5 +190,122 @@ func TestBashToolTimeoutAndCap(t *testing.T) {
 	r = ts.Run(context.Background(), call("1", "bash", `{"command":"exit 3"}`))
 	if !r.IsError || !strings.Contains(r.Content, "exit 3") {
 		t.Fatalf("exit = %+v", r)
+	}
+}
+
+func writeSearchFixture(t *testing.T, root, name, content string) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSearchScopeAndScrubbing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, "repo")
+	const secret = "fixture-secret-to-scrub"
+	writeSearchFixture(t, dir, "src/keep.txt", strings.Repeat(" ", 292)+secret+" needle\n")
+	writeSearchFixture(t, dir, "src/other.md", "needle\n")
+	for _, heavy := range skipDirs {
+		writeSearchFixture(t, dir, filepath.Join("nested", heavy, "skip.txt"), "needle\n")
+	}
+	ts := NewToolset(home, noHev, secret)
+	for _, tool := range []string{"grep", "glob"} {
+		if ts.tools[tool].Timeout != 15*time.Second {
+			t.Fatalf("%s timeout = %v", tool, ts.tools[tool].Timeout)
+		}
+		for _, args := range []string{`{"pattern":"needle"}`, `{"pattern":"needle","path":"~"}`} {
+			res := ts.Run(context.Background(), call("1", tool, args))
+			if !res.IsError || !strings.Contains(res.Content, "specific repo or subdirectory") || strings.Contains(res.Content, home) {
+				t.Fatalf("%s home scope = %+v", tool, res)
+			}
+		}
+	}
+	for _, backend := range []string{"ripgrep", "fallback"} {
+		t.Run(backend, func(t *testing.T) {
+			if backend == "ripgrep" {
+				if _, err := exec.LookPath("rg"); err != nil {
+					t.Skip("ripgrep unavailable")
+				}
+			} else {
+				t.Setenv("PATH", t.TempDir())
+			}
+			res := ts.Run(context.Background(), call("1", "grep", `{"pattern":"needle","glob":"*.txt","path":"~/repo"}`))
+			if res.IsError || !strings.HasPrefix(res.Content, "src/keep.txt:1:") ||
+				strings.ContainsAny(res.Content, "\n") || strings.Contains(res.Content, secret[:8]) {
+				t.Fatalf("scoped grep = %+v", res)
+			}
+			res = ts.Run(context.Background(), call("1", "grep", `{"pattern":"[fixture-secret-to-scrub","path":"~/repo"}`))
+			if !res.IsError || strings.Contains(res.Content, secret) || !strings.Contains(res.Content, redacted) {
+				t.Fatalf("grep error = %+v", res)
+			}
+		})
+	}
+	res := ts.Run(context.Background(), call("1", "glob", `{"pattern":"**/*.txt","path":"~/repo"}`))
+	if res.IsError || res.Content != "src/keep.txt" {
+		t.Fatalf("scoped glob = %+v", res)
+	}
+}
+
+func TestSearchMatchCapsKeepPartialResults(t *testing.T) {
+	dir := t.TempDir()
+	writeSearchFixture(t, dir, "many.txt", strings.Repeat("needle\n", maxGrepMatches+1))
+	ts := NewToolset(dir, noHev)
+	check := func(tool, args, match string) {
+		t.Helper()
+		res := ts.Run(context.Background(), call("1", tool, args))
+		if res.IsError || !strings.Contains(res.Content, match) || !strings.Contains(res.Content, "Narrow path") {
+			t.Fatalf("%s cap did not preserve matches and guidance", tool)
+		}
+	}
+	check("grep", `{"pattern":"needle"}`, "many.txt:1:needle")
+	t.Setenv("PATH", t.TempDir())
+	check("grep", `{"pattern":"needle"}`, "many.txt:1:needle")
+	for i := 0; i <= maxGlobResults; i++ {
+		writeSearchFixture(t, dir, fmt.Sprintf("file-%04d.txt", i), "")
+	}
+	check("glob", `{"pattern":"*.txt"}`, "file-")
+}
+
+func TestWalkCancellationKeepsVisitedMatches(t *testing.T) {
+	dir := t.TempDir()
+	writeSearchFixture(t, dir, "first.txt", "")
+	writeSearchFixture(t, dir, "second.txt", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out []string
+	err := walk(ctx, dir, func(rel, _ string) bool {
+		out = append(out, rel)
+		cancel()
+		return true
+	})
+	res := searchResult(out, err)
+	if len(out) != 1 || !errors.Is(err, context.Canceled) || !strings.Contains(res.Content, out[0]+"\n") || !strings.Contains(res.Content, "Narrow path") {
+		t.Fatalf("canceled walk: %+v (%v)", res, err)
+	}
+}
+
+func TestGrepRGTimeoutKeepsPartialResults(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX fixture executable")
+	}
+	dir := t.TempDir()
+	writeSearchFixture(t, dir, "rg", "#!/bin/sh\nprintf './first.txt\\0001:needle\\n'\nwhile :; do :; done\n")
+	if err := os.Chmod(filepath.Join(dir, "rg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	res := NewToolset(dir, noHev).Run(ctx, call("1", "grep", `{"pattern":"needle"}`))
+	if res.IsError || !strings.Contains(res.Content, "first.txt:1:needle\n") ||
+		!strings.Contains(res.Content, "deadline exceeded") || !strings.Contains(res.Content, "Narrow path") {
+		t.Fatalf("timed-out grep = %+v", res)
 	}
 }
