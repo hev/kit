@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -166,6 +167,121 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 	}
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	return req, nil
+}
+
+const (
+	webSearchTimeout     = 20 * time.Second
+	maxWebSearchResponse = 128 << 10
+)
+
+type WebSearchRequest struct {
+	Query          string   `json:"query"`
+	NumResults     int      `json:"num_results"`
+	IncludeDomains []string `json:"include_domains,omitempty"`
+	ExcludeDomains []string `json:"exclude_domains,omitempty"`
+}
+
+type WebSearchResponse struct {
+	Query   string            `json:"query"`
+	Results []WebSearchResult `json:"results"`
+}
+
+type WebSearchResult struct {
+	Title         string `json:"title"`
+	URL           string `json:"url"`
+	PublishedDate string `json:"published_date"`
+	Text          string `json:"text"`
+}
+
+// Web search accepts only the hosted gateway origin or a loopback gateway.
+func validateWebSearchOrigin(baseURL string) error {
+	if err := validateHostedBaseURL(baseURL); err != nil {
+		return err
+	}
+	u, _ := url.Parse(strings.TrimSpace(baseURL))
+	hosted, _ := url.Parse(DefaultKitServiceURL)
+	if isLoopbackHost(u.Hostname()) ||
+		(strings.EqualFold(u.Hostname(), hosted.Hostname()) && u.Scheme == "https" && (u.Port() == "" || u.Port() == "443")) {
+		return nil
+	}
+	return errors.New("web search refuses to send gateway credentials to an untrusted origin")
+}
+
+// WebSearch queries the configured gateway within a fixed deadline.
+func (c *Client) WebSearch(ctx context.Context, search WebSearchRequest) (WebSearchResponse, error) {
+	var result WebSearchResponse
+	if err := validateClientTarget(c.BaseURL, c.APIKey); err != nil {
+		return result, c.scrub(err)
+	}
+	if !strings.HasPrefix(c.APIKey, "hev_") {
+		return result, c.scrub(errors.New("web search requires a Club Kit gateway key"))
+	}
+	if err := validateWebSearchOrigin(c.BaseURL); err != nil {
+		return result, c.scrub(err)
+	}
+	search.Query = strings.TrimSpace(search.Query)
+	if search.NumResults == 0 {
+		search.NumResults = 5
+	}
+	if search.Query == "" || search.NumResults < 1 || search.NumResults > 10 {
+		return result, c.scrub(errors.New("web search requires a non-empty query and num_results from 1 to 10"))
+	}
+	search = scrubWebSearchRequest(search, c.APIKey)
+	body, err := json.Marshal(search)
+	if err != nil {
+		return result, c.scrub(err)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, webSearchTimeout)
+	defer cancel()
+	req, err := c.newRequest(ctx, http.MethodPost, "/v1/web/search", bytes.NewReader(body))
+	if err != nil {
+		return result, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return result, c.scrub(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return result, c.scrub(webSearchStatusError(resp.StatusCode))
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxWebSearchResponse+1))
+	if err != nil {
+		return result, c.scrub(err)
+	}
+	if len(data) > maxWebSearchResponse {
+		return result, c.scrub(errors.New("web search response exceeds size limit"))
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return WebSearchResponse{}, c.scrub(errors.New("invalid web search response"))
+	}
+	result.Query = Scrub(result.Query, c.APIKey)
+	for i := range result.Results {
+		item := &result.Results[i]
+		item.Title = Scrub(item.Title, c.APIKey)
+		item.URL = Scrub(item.URL, c.APIKey)
+		item.PublishedDate = Scrub(item.PublishedDate, c.APIKey)
+		item.Text = Scrub(item.Text, c.APIKey)
+	}
+	return result, nil
+}
+
+func webSearchStatusError(status int) error {
+	switch status {
+	case http.StatusUnauthorized:
+		return errors.New("web search authorization failed (HTTP 401). Run hev login to sign in again")
+	case http.StatusPaymentRequired:
+		return errors.New("web search budget exceeded or billing required (HTTP 402)")
+	case http.StatusNotFound, http.StatusBadGateway, http.StatusServiceUnavailable:
+		return fmt.Errorf("web search unavailable (HTTP %d)", status)
+	}
+	if status >= 300 && status < 400 {
+		return fmt.Errorf("web search redirect refused (HTTP %d)", status)
+	}
+	return fmt.Errorf("web search failed (HTTP %d)", status)
 }
 
 // GatewayModel is a selectable alias advertised by the inference gateway.

@@ -33,6 +33,7 @@ Use hev_board and hev_traces to retrieve shared workspace context when relevant.
 - hev_docs: index (read llms.txt) and read PAGE (fetch kit documentation pages).
 When asked about hev kit commands, config or behavior, use hev_docs (index, then
 read) instead of shelling out to curl.
+Use web_search for live web lookups and current external documentation.
 Use read_file, glob, grep, edit_file and bash for local work. Keep replies
 short, say what you did, and never print secret values.`
 
