@@ -238,6 +238,11 @@ func (c Config) Gateway(ctx context.Context) (Provider, error) {
 	if len(c.KeyScopes) > 0 {
 		return c.ScopedInference()
 	}
+	return c.AccountGateway(ctx)
+}
+
+// AccountGateway resolves the default gateway without selecting an inference model scope.
+func (c Config) AccountGateway(ctx context.Context) (*Client, error) {
 	key := strings.TrimSpace(os.Getenv("HEV_API_KEY"))
 	fromEnv := key != ""
 	if key == "" && strings.TrimSpace(c.APIKeyRef) != "" {
