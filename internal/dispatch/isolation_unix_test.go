@@ -22,5 +22,10 @@ func startTestChild(t *testing.T, c *exec.Cmd) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(kill)
+	t.Cleanup(func() {
+		if c.ProcessState == nil {
+			kill()
+			_ = c.Wait()
+		}
+	})
 }
