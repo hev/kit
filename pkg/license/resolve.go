@@ -22,11 +22,15 @@ const (
 	refreshInterval = time.Minute
 )
 
+// Config is where the license comes from: an inline key or a secret
+// reference resolved through hev secrets.
 type Config struct {
 	Key    string `toml:"key" json:"key,omitempty"`
 	KeyRef string `toml:"key_ref" json:"key_ref,omitempty"`
 }
 
+// Configuration reads HEV_LICENSE, then HEV_LICENSE_REF, then the [license]
+// table of the hev config file. A missing config file is not an error.
 func Configuration() (Config, error) {
 	if key := strings.TrimSpace(os.Getenv("HEV_LICENSE")); key != "" {
 		return Config{Key: key}, nil

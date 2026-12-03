@@ -21,12 +21,12 @@ import (
 	"github.com/hev/kit/internal/daemon"
 	"github.com/hev/kit/internal/filearchive"
 	"github.com/hev/kit/internal/layer"
-	"github.com/hev/kit/internal/license"
 	"github.com/hev/kit/internal/peers"
 	"github.com/hev/kit/internal/platformops"
 	"github.com/hev/kit/internal/redact"
 	"github.com/hev/kit/internal/secrets"
 	"github.com/hev/kit/internal/storagemode"
+	"github.com/hev/kit/pkg/license"
 	"github.com/spf13/cobra"
 )
 

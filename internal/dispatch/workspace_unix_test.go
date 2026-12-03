@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hev/kit/internal/license"
+	"github.com/hev/kit/pkg/license"
 )
 
 func TestWorkspaceEditionAndLifecycle(t *testing.T) {

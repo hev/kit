@@ -15,9 +15,9 @@ import (
 	boardsettings "github.com/hev/kit/internal/board/settings"
 	"github.com/hev/kit/internal/dispatch"
 	"github.com/hev/kit/internal/evidence"
-	"github.com/hev/kit/internal/license"
 	"github.com/hev/kit/internal/serve"
 	"github.com/hev/kit/internal/testenv"
+	"github.com/hev/kit/pkg/license"
 )
 
 func TestServeWorkspaceUsesConfiguredProSources(t *testing.T) {

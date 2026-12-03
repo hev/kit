@@ -17,11 +17,11 @@ import (
 	"github.com/hev/kit/internal/evidence"
 	"github.com/hev/kit/internal/grep"
 	"github.com/hev/kit/internal/layerenv"
-	"github.com/hev/kit/internal/license"
 	"github.com/hev/kit/internal/peers"
 	"github.com/hev/kit/internal/serve"
 	"github.com/hev/kit/internal/workspace"
 	"github.com/hev/kit/pkg/kitapi"
+	"github.com/hev/kit/pkg/license"
 )
 
 func serveLocalWorkspace(ctx context.Context, out io.Writer, server *serve.Server, key string) *serve.Server {

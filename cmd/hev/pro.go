@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/layer"
-	"github.com/hev/kit/internal/license"
 	"github.com/hev/kit/internal/redact"
+	"github.com/hev/kit/pkg/license"
 	"github.com/spf13/cobra"
 )
 
