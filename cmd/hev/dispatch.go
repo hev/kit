@@ -11,6 +11,7 @@ import (
 	ordersapi "github.com/hev/kit/pkg/orders/v1"
 	"github.com/spf13/cobra"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,6 +132,8 @@ func newDispatchCommand() *cobra.Command {
 	d.AddCommand(newDispatchNoticesCommand(func() (dispatch.Config, error) { return loadWorkspaceDispatch(dispatch.ConfigPath(configPath)) }, &host))
 	for _, action := range []string{"say", "attach", "ls", "hosts", "show", "logs", "stop", "amend", "rework", "retry", "clean", "validate", "adopt"} {
 		action := action
+		var live bool
+		var repo string
 		c := &cobra.Command{Use: action, Args: cobra.NoArgs}
 		if action != "ls" && action != "hosts" {
 			c.Use += " NAME"
@@ -197,7 +200,38 @@ func newDispatchCommand() *cobra.Command {
 					return e
 				}
 			}
-			inv := dispatchInventory(cfg, host)
+			var inv map[string]dispatch.Response
+			if !live {
+				switch action {
+				case "ls":
+					if !orphaned {
+						inv = hostedDispatchInventory(cmd, cfg, host)
+					}
+				case "show":
+					if r, ok := hostedDispatchShow(cmd, cfg, host, args[0]); ok {
+						if asJSON {
+							return emit(r)
+						}
+						printDispatchShow(cmd.OutOrStdout(), r)
+						return nil
+					}
+				}
+			}
+			if inv == nil {
+				inv = dispatchInventory(cfg, host)
+			}
+			if action == "ls" && repo != "" && !orphaned {
+				for name, response := range inv {
+					var rows []dispatch.Row
+					for _, row := range response.Rows {
+						if row.Repo == repo {
+							rows = append(rows, row)
+						}
+					}
+					response.Rows = rows
+					inv[name] = response
+				}
+			}
 			if action == "ls" && orphaned {
 				return printOrphans(cmd.OutOrStdout(), orphanRows(cmd.Context(), inv, map[string]bool{"run": true, "orch": true}), asJSON)
 			}
@@ -364,34 +398,7 @@ func newDispatchCommand() *cobra.Command {
 					return emit(r)
 				}
 				if action == "show" {
-					if r.History != nil {
-						for _, rev := range r.History.Revisions {
-							fmt.Fprintf(cmd.OutOrStdout(), "Revision %d (%s)\n%s\n", rev.Number, rev.Time.Format(time.RFC3339), rev.Diff)
-						}
-						for _, attempt := range r.History.Attempts {
-							fmt.Fprintf(cmd.OutOrStdout(), "Attempt %d: revision %d, %s/%s %s, branch %s%s\n", attempt.Number, attempt.Revision, attempt.Meta.Host, attempt.Meta.Harness, attempt.Meta.Model, attempt.Meta.Branch, attemptContext(attempt.Meta))
-						}
-					}
-					showContext(cmd.OutOrStdout(), r.Files["meta.json"])
-					if failed := notifyFailure(r.Files["result.json"]); failed != "" {
-						fmt.Fprintln(cmd.OutOrStdout(), failed)
-					}
-					if closed := closedSummary(r.Files["result.json"]); closed != "" {
-						fmt.Fprintln(cmd.OutOrStdout(), closed)
-					}
-					for _, f := range []string{"meta.json", "status.md", "report.md", "result.json", "inbox.md", "validation.json", "verdict.json", "schedule.json", "round-notes.md", "decisions.json"} {
-						fmt.Fprintf(cmd.OutOrStdout(), "--- %s ---\n%s\n", f, r.Files[f])
-					}
-					if notices := r.Files["attention.json"]; notices != "" {
-						fmt.Fprintf(cmd.OutOrStdout(), "--- attention notices ---\n%s\n", notices)
-					}
-					if r.Files["steer.json"] != "" {
-						fmt.Fprintf(cmd.OutOrStdout(), "--- steer receipts ---\n%s\n", steerReceiptTable(r.Files["steer.json"]))
-					}
-					for _, notes := range r.ReviewNotes {
-						fmt.Fprintln(cmd.OutOrStdout(), notes.Line())
-					}
-					fmt.Fprintln(cmd.OutOrStdout(), r.Message)
+					printDispatchShow(cmd.OutOrStdout(), r)
 				} else if action == "logs" {
 					fmt.Fprint(cmd.OutOrStdout(), r.Log)
 					q.Offset = r.Offset
@@ -426,7 +433,11 @@ func newDispatchCommand() *cobra.Command {
 			c.Short = "Re-point a run's reply to another session and retry its failed completion notice"
 			c.Flags().StringVar(&adoptTo, "to", "", "New owner HOST/SESSION (default: your own peers session)")
 		}
+		if action == "ls" || action == "show" {
+			c.Flags().BoolVar(&live, "live", false, "Query dispatch hosts directly")
+		}
 		if action == "ls" {
+			c.Flags().StringVar(&repo, "repo", "", "Only list runs for this repository")
 			c.Flags().BoolVar(&orphaned, "orphaned", false, "List open runs and live orchestrators whose owner session is gone, with the adopt command")
 			c.Flags().BoolVar(&all, "all", false, "Include completed runs")
 		}
@@ -620,6 +631,59 @@ func effectiveOrderHost(text, host string) string {
 	return text
 }
 
+func hostedDispatchInventory(cmd *cobra.Command, cfg dispatch.Config, host string) map[string]dispatch.Response {
+	hosted, ok := dispatch.OpenHostedOrders(cfg)
+	if !ok {
+		return nil
+	}
+	rows, err := hosted.Inventory(cmd.Context(), cfg, host)
+	if err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "dispatch: hosted orders unavailable; using direct inventory")
+		return nil
+	}
+	direct := cfg
+	direct.Hosts = maps.Clone(cfg.Hosts)
+	for name := range rows {
+		delete(direct.Hosts, name)
+	}
+	inv := dispatchInventory(direct, host)
+	maps.Copy(inv, rows)
+	return inv
+}
+
+func hostedDispatchShow(cmd *cobra.Command, cfg dispatch.Config, host, name string) (dispatch.Response, bool) {
+	if !dispatch.ValidName(name) || cfg.Hosts[host].Local {
+		return dispatch.Response{}, false
+	}
+	hosted, ok := dispatch.OpenHostedOrders(cfg)
+	if !ok {
+		return dispatch.Response{}, false
+	}
+	if host == "" {
+		local := cfg
+		local.Hosts = map[string]dispatch.Host{}
+		for name, target := range cfg.Hosts {
+			if target.Local {
+				local.Hosts[name] = target
+			}
+		}
+		for _, reply := range dispatchInventory(local, "") {
+			for _, row := range reply.Rows {
+				if row.Name == name {
+					// Use direct discovery to preserve local details and
+					// detect same-name runs on other hosts.
+					return dispatch.Response{}, false
+				}
+			}
+		}
+	}
+	r, err := hosted.Show(cmd.Context(), cfg, host, name)
+	if err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "dispatch: hosted order unavailable; using direct inventory")
+	}
+	return r, err == nil
+}
+
 // rowDecision shows what a finished run is waiting on.
 // rowError is the ls ERROR column: the run's error, then any failed
 // completion notification, each to its first line, then any Slack notice
@@ -665,6 +729,37 @@ func notifyFailure(resultJSON string) string {
 		return ""
 	}
 	return "notify failed: " + r.NotifyError
+}
+
+func printDispatchShow(w io.Writer, r dispatch.Response) {
+	if r.History != nil {
+		for _, rev := range r.History.Revisions {
+			fmt.Fprintf(w, "Revision %d (%s)\n%s\n", rev.Number, rev.Time.Format(time.RFC3339), rev.Diff)
+		}
+		for _, attempt := range r.History.Attempts {
+			fmt.Fprintf(w, "Attempt %d: revision %d, %s/%s %s, branch %s%s\n", attempt.Number, attempt.Revision, attempt.Meta.Host, attempt.Meta.Harness, attempt.Meta.Model, attempt.Meta.Branch, attemptContext(attempt.Meta))
+		}
+	}
+	showContext(w, r.Files["meta.json"])
+	if failed := notifyFailure(r.Files["result.json"]); failed != "" {
+		fmt.Fprintln(w, failed)
+	}
+	if closed := closedSummary(r.Files["result.json"]); closed != "" {
+		fmt.Fprintln(w, closed)
+	}
+	for _, f := range []string{"meta.json", "status.md", "report.md", "result.json", "inbox.md", "validation.json", "verdict.json", "schedule.json", "round-notes.md", "decisions.json"} {
+		fmt.Fprintf(w, "--- %s ---\n%s\n", f, r.Files[f])
+	}
+	if notices := r.Files["attention.json"]; notices != "" {
+		fmt.Fprintf(w, "--- attention notices ---\n%s\n", notices)
+	}
+	if r.Files["steer.json"] != "" {
+		fmt.Fprintf(w, "--- steer receipts ---\n%s\n", steerReceiptTable(r.Files["steer.json"]))
+	}
+	for _, notes := range r.ReviewNotes {
+		fmt.Fprintln(w, notes.Line())
+	}
+	fmt.Fprintln(w, r.Message)
 }
 
 func rowDecision(row dispatch.Row) string {
