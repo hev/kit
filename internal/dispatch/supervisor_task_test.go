@@ -293,6 +293,16 @@ func TestSupervisorLaunchReportsExitAfterAdopt(t *testing.T) {
 	f := &fakeTasks{}
 	f.run = func(name string) error {
 		// The real adopt-and-exit sequence, with the supervisor failing.
+		// The fake runs in the test process. Restore its streams before
+		// returning to the launcher and close the log adoption opened.
+		stdout, stderr := os.Stdout, os.Stderr
+		defer func() {
+			redirected := os.Stdout
+			os.Stdout, os.Stderr = stdout, stderr
+			if redirected != stdout {
+				_ = redirected.Close()
+			}
+		}()
 		done, err := adoptSupervisorLaunch(f, dir, name)
 		if err != nil {
 			return err

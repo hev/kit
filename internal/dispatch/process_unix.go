@@ -37,15 +37,14 @@ func processIdentity(pid int) (string, error) {
 
 func processIdentityContext(ctx context.Context, pid int) (string, error) {
 	if runtime.GOOS == "linux" {
-		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		identity, alive, err := linuxProcessStat(pid)
 		if err != nil {
 			return "", err
 		}
-		fields := strings.Fields(string(data)[strings.LastIndex(string(data), ")")+1:])
-		if len(fields) < 20 || fields[0] == "Z" || fields[0] == "X" {
-			return "", fmt.Errorf("invalid process stat")
+		if !alive {
+			return "", fmt.Errorf("process exited")
 		}
-		return fields[19], nil
+		return identity, nil
 	}
 	out, err := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
 	if err != nil {
@@ -56,6 +55,18 @@ func processIdentityContext(ctx context.Context, pid int) (string, error) {
 		return "", fmt.Errorf("process exited")
 	}
 	return identity, nil
+}
+
+func linuxProcessStat(pid int) (identity string, alive bool, err error) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return "", false, err
+	}
+	fields := strings.Fields(string(data)[strings.LastIndex(string(data), ")")+1:])
+	if len(fields) < 20 {
+		return "", false, fmt.Errorf("invalid process stat")
+	}
+	return fields[19], fields[0] != "Z" && fields[0] != "X", nil
 }
 func writeProcessRecord(path string, pid int) error {
 	identity, err := processIdentity(pid)
@@ -106,6 +117,16 @@ func terminationSignals() []os.Signal {
 	return []os.Signal{syscall.SIGINT, syscall.SIGHUP, syscall.SIGTERM}
 }
 func recordHarness(dir string, c *exec.Cmd) error {
+	if runtime.GOOS == "linux" {
+		// Until Wait reaps our child, its PID and start identity are still
+		// available even if it already exited. Let Wait report its result.
+		pid := c.Process.Pid
+		identity, _, err := linuxProcessStat(pid)
+		if err != nil {
+			return err
+		}
+		return WriteJSON(filepath.Join(dir, "harness.json"), pidRecord{PID: pid, Created: identity})
+	}
 	return writeProcessRecord(filepath.Join(dir, "harness.json"), c.Process.Pid)
 }
 func stopHarness(dir string) error {
