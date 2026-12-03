@@ -158,7 +158,7 @@ func (p *scopedInference) Stream(ctx context.Context, req ChatRequest, onDelta f
 
 // webSearch uses the same verified credential scope as the active model.
 func (p *scopedInference) webSearch(ctx context.Context, model string, req WebSearchRequest) (WebSearchResponse, error) {
-	if err := validateWebSearchOrigin(p.service); err != nil {
+	if err := validateToolGatewayOrigin(p.service); err != nil {
 		return WebSearchResponse{}, err
 	}
 	scope, _, err := p.scope(model)
@@ -170,4 +170,20 @@ func (p *scopedInference) webSearch(ctx context.Context, model string, req WebSe
 		return WebSearchResponse{}, err
 	}
 	return client.WebSearch(ctx, req)
+}
+
+// generateImage uses the active chat model's verified credential scope.
+func (p *scopedInference) generateImage(ctx context.Context, model string, req imageGenRequest) (imageGenResponse, error) {
+	if validateToolGatewayOrigin(p.service) != nil {
+		return imageGenResponse{}, errors.New("image generation requires a trusted Club Kit gateway")
+	}
+	scope, _, err := p.scope(model)
+	if err != nil {
+		return imageGenResponse{}, err
+	}
+	client, err := p.client(ctx, scope)
+	if err != nil {
+		return imageGenResponse{}, err
+	}
+	return client.generateImage(ctx, req)
 }
