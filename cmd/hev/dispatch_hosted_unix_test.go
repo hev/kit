@@ -42,9 +42,10 @@ func TestDispatchHostedReadsAndDirectFallback(t *testing.T) {
 	write(filepath.Join(home, "ssh"), `#!/bin/sh
 echo ssh >> "$TEST_DISPATCH_SSH_CALLS"
 if [ "$TEST_DISPATCH_SSH_FAIL" = 1 ]; then exit 1; fi
-case "$(cat)" in
+request="$(cat)"
+case "$request" in
   *'"action":"show"'*) echo '{"files":{"status.md":"direct status"}}' ;;
-  *) echo '{"rows":[{"name":"direct-run","host":"remote","repo":"other","state":"running","start":"2026-01-01T00:00:00Z"}]}' ;;
+  *) echo '{"rows":[{"name":"direct-run","host":"remote","repo":"other","state":"running","start":"2026-01-01T00:00:00Z"},{"name":"mirror-run","host":"remote","repo":"kit","state":"running","start":"2026-01-01T00:00:00Z"}]}' ;;
 esac
 `, 0700)
 	localDir := filepath.Join(dispatch.Root(), "local-run")
@@ -118,21 +119,25 @@ esac
 	if !strings.Contains(out, "finished-run") || strings.Contains(out, "local-run") {
 		t.Fatal(out)
 	}
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatal("hosted list attempted SSH")
+	}
 	out, warnings = run("show", "remote/mirror-run")
-	if !strings.Contains(out, "metadata snapshot") || !strings.Contains(out, "waiting for input") || warnings != "" {
+	if !strings.Contains(out, "metadata snapshot") || !strings.Contains(out, "waiting for input") || !strings.Contains(warnings, "showing hosted order") {
 		t.Fatalf("%s\n%s", out, warnings)
 	}
 	out, warnings = run("show", "detail-run", "--json")
 	var detail dispatch.Response
-	if err := json.Unmarshal([]byte(out), &detail); err != nil || !detail.Active || detail.Files["status.md"] != "hosted status" || warnings != "" {
+	if err := json.Unmarshal([]byte(out), &detail); err != nil || !detail.Active || detail.Files["status.md"] != "hosted status" || !strings.Contains(warnings, "showing hosted order") {
 		t.Fatalf("%v: %s\n%s", err, out, warnings)
-	}
-	if _, err := os.Stat(calls); !os.IsNotExist(err) {
-		t.Fatal("hosted reads attempted SSH")
 	}
 
 	t.Setenv("TEST_DISPATCH_SSH_FAIL", "")
 	before := requests.Load()
+	out, warnings = run("show", "remote/mirror-run")
+	if !strings.Contains(out, "direct status") || strings.Contains(out, "metadata snapshot") || warnings != "" || requests.Load() != before {
+		t.Fatalf("reachable mirrored run did not retain direct show files: %s\n%s", out, warnings)
+	}
 	out, warnings = run("ls", "--live", "--host", "remote")
 	if !strings.Contains(out, "direct-run") || warnings != "" || requests.Load() != before {
 		t.Fatalf("live list did not bypass hosted: %s\n%s", out, warnings)
@@ -148,17 +153,13 @@ esac
 			t.Fatalf("HTTP %d did not fall back: %s\n%s", code, out, warnings)
 		}
 	}
-	out, warnings = run("show", "remote/direct-run")
-	if !strings.Contains(out, "direct status") || !strings.Contains(warnings, "hosted order unavailable") {
-		t.Fatalf("hosted show did not fall back: %s\n%s", out, warnings)
-	}
 	write(binding, "", 0600)
 	before = requests.Load()
 	out, warnings = run("ls", "--host", "remote")
 	if !strings.Contains(out, "direct-run") || warnings != "" || requests.Load() != before {
 		t.Fatalf("OSS did not use direct inventory: %s\n%s", out, warnings)
 	}
-	if data, err := os.ReadFile(calls); err != nil || strings.Count(string(data), "ssh\n") != 8 {
+	if data, err := os.ReadFile(calls); err != nil || strings.Count(string(data), "ssh\n") != 10 {
 		t.Fatalf("unexpected direct calls: %q (%v)", data, err)
 	}
 }

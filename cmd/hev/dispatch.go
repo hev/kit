@@ -201,21 +201,8 @@ func newDispatchCommand() *cobra.Command {
 				}
 			}
 			var inv map[string]dispatch.Response
-			if !live {
-				switch action {
-				case "ls":
-					if !orphaned {
-						inv = hostedDispatchInventory(cmd, cfg, host)
-					}
-				case "show":
-					if r, ok := hostedDispatchShow(cmd, cfg, host, args[0]); ok {
-						if asJSON {
-							return emit(r)
-						}
-						printDispatchShow(cmd.OutOrStdout(), r)
-						return nil
-					}
-				}
+			if action == "ls" && !live && !orphaned {
+				inv = hostedDispatchInventory(cmd, cfg, host)
 			}
 			if inv == nil {
 				inv = dispatchInventory(cfg, host)
@@ -296,6 +283,18 @@ func newDispatchCommand() *cobra.Command {
 					if row.Name == name {
 						matches = append(matches, n)
 					}
+				}
+			}
+			if action == "show" && !live && len(matches) == 0 {
+				unreachable := cfg
+				unreachable.Hosts = map[string]dispatch.Host{}
+				for label, r := range inv {
+					if target := cfg.Hosts[label]; !target.Local && r.Error != "" {
+						unreachable.Hosts[label] = target
+					}
+				}
+				if r, ok := hostedDispatchShow(cmd, unreachable, host, name); ok {
+					return emitDispatchShow(cmd, r, asJSON)
 				}
 			}
 			if len(matches) != 1 {
@@ -392,14 +391,20 @@ func newDispatchCommand() *cobra.Command {
 				r, e := dispatch.RPC(ctx, h, q)
 				cancel()
 				if e != nil {
+					if action == "show" && !live && !h.Local && dispatch.IsTransportError(e) {
+						if snapshot, ok := hostedDispatchShow(cmd, cfg, matches[0], name); ok {
+							return emitDispatchShow(cmd, snapshot, asJSON)
+						}
+					}
 					return e
+				}
+				if action == "show" {
+					return emitDispatchShow(cmd, r, asJSON)
 				}
 				if asJSON {
 					return emit(r)
 				}
-				if action == "show" {
-					printDispatchShow(cmd.OutOrStdout(), r)
-				} else if action == "logs" {
+				if action == "logs" {
 					fmt.Fprint(cmd.OutOrStdout(), r.Log)
 					q.Offset = r.Offset
 					if follow && r.Active {
@@ -652,36 +657,28 @@ func hostedDispatchInventory(cmd *cobra.Command, cfg dispatch.Config, host strin
 }
 
 func hostedDispatchShow(cmd *cobra.Command, cfg dispatch.Config, host, name string) (dispatch.Response, bool) {
-	if !dispatch.ValidName(name) || cfg.Hosts[host].Local {
+	if len(cfg.Hosts) == 0 || !dispatch.ValidName(name) || cmd.Context().Err() != nil {
 		return dispatch.Response{}, false
 	}
 	hosted, ok := dispatch.OpenHostedOrders(cfg)
 	if !ok {
 		return dispatch.Response{}, false
 	}
-	if host == "" {
-		local := cfg
-		local.Hosts = map[string]dispatch.Host{}
-		for name, target := range cfg.Hosts {
-			if target.Local {
-				local.Hosts[name] = target
-			}
-		}
-		for _, reply := range dispatchInventory(local, "") {
-			for _, row := range reply.Rows {
-				if row.Name == name {
-					// Use direct discovery to preserve local details and
-					// detect same-name runs on other hosts.
-					return dispatch.Response{}, false
-				}
-			}
-		}
-	}
 	r, err := hosted.Show(cmd.Context(), cfg, host, name)
 	if err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), "dispatch: hosted order unavailable; using direct inventory")
+		fmt.Fprintln(cmd.ErrOrStderr(), "dispatch: hosted order unavailable after direct inspection failed")
+		return dispatch.Response{}, false
 	}
-	return r, err == nil
+	fmt.Fprintln(cmd.ErrOrStderr(), "dispatch: direct inspection unavailable; showing hosted order")
+	return r, true
+}
+
+func emitDispatchShow(cmd *cobra.Command, r dispatch.Response, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
+	}
+	printDispatchShow(cmd.OutOrStdout(), r)
+	return nil
 }
 
 // rowDecision shows what a finished run is waiting on.

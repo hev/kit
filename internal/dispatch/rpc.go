@@ -322,6 +322,12 @@ type transportError struct{ err error }
 func (e transportError) Error() string { return e.err.Error() }
 func (e transportError) Unwrap() error { return e.err }
 
+// IsTransportError reports whether an RPC failed before receiving a usable reply.
+func IsTransportError(err error) bool {
+	var transport transportError
+	return errors.As(err, &transport)
+}
+
 var errRunExists = errors.New("name already exists")
 
 func Inventory(c Config, host string) map[string]Response {
