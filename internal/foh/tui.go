@@ -828,6 +828,7 @@ type slashCmd struct {
 var slashCommands = []slashCmd{
 	{Name: "/bad", Summary: "label the turn bad with a reason", TakesArg: true},
 	{Name: "/good", Summary: "label the turn gold with an optional note", TakesArg: true},
+	{Name: "/escalate", Summary: "pin a failed answer and retry on another model once", TakesArg: true},
 	{Name: "/pin", Summary: "pin an evaluation rule for the turn", TakesArg: true},
 	{Name: "/baddog", Summary: "alias for /bad", TakesArg: true},
 	{Name: "/gooddog", Summary: "alias for /good", TakesArg: true},
@@ -959,6 +960,7 @@ const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline �
 /bad <reason>             label the turn bad (alias /baddog)
 /good [note]              label the turn gold (alias /gooddog)
 /pin <rule>               pin an evaluation rule for the turn
+/escalate [--model <alias>] [why]  pin a bad answer and retry once (default claude-opus-5.5)
 Esc                       interrupt the active turn or close slash suggestions
 /prompt                   show composed system prompt
 /reload                   recompose the prompt       /clear   new thread       /help  this help
@@ -975,6 +977,8 @@ func (m *TUI) command(text string) tea.Cmd {
 		name = "/" + strings.TrimPrefix(name, ":")
 	}
 	switch name {
+	case "/escalate":
+		return m.escalate(arg)
 	case "/bad", "/baddog", "/good", "/gooddog", "/pin":
 		return m.labelTurn(name, arg)
 	case "/steer":
@@ -1105,6 +1109,14 @@ func (m *TUI) startAutoTurn(text string) tea.Cmd {
 }
 
 func (m *TUI) runAgentTurn(text string) tea.Cmd {
+	agent := m.opts.Agent
+	turn := agent.nextTurn()
+	return m.launchAgentTurn(func(ctx context.Context, live string, emit func(Event)) {
+		_ = agent.runTurn(ctx, turn, text, live, emit)
+	})
+}
+
+func (m *TUI) launchAgentTurn(run func(context.Context, string, func(Event))) tea.Cmd {
 	m.closeModelPicker()
 	m.setBusy(true)
 	m.thinkVerb = pickAlpineVerb()
@@ -1125,10 +1137,9 @@ func (m *TUI) runAgentTurn(text string) tea.Cmd {
 		workspace = append(workspace, "watched dispatches: "+strings.Join(orders, ", "))
 	}
 	live := Scrub(strings.Join(workspace, "\n"), ProviderSecrets(agent.Provider)...)
-	turn := agent.nextTurn()
 	go func() {
 		defer close(ch)
-		_ = agent.runTurn(ctx, turn, text, live, func(ev Event) {
+		run(ctx, live, func(ev Event) {
 			select {
 			case ch <- ev:
 			case <-ctx.Done():
@@ -1326,6 +1337,8 @@ func (m *TUI) applyEvent(ev Event) tea.Cmd {
 			m.nativePeer.steering = ""
 		}
 		m.system("↪ steer injected: " + ev.Text)
+	case EventNotice:
+		m.system(ev.Text)
 	case EventError:
 		m.entries = append(m.entries, entry{kind: entryError, text: ev.Err.Error()})
 	}

@@ -18,6 +18,7 @@ import (
 
 // Message is one OpenAI-compatible chat message.
 type Message struct {
+	turn       int        // local history provenance for retry boundaries
 	Role       string     `json:"role"`
 	Content    string     `json:"content"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
@@ -301,6 +302,15 @@ func defaultGatewayModels() []GatewayModel {
 
 // Models lists chat aliases, using the built-in tiers when the catalog is unavailable.
 func (c *Client) Models(ctx context.Context) ([]GatewayModel, error) {
+	models, err := c.loadModels(ctx)
+	if err == nil && len(models) == 0 {
+		return defaultGatewayModels(), nil
+	}
+	return models, err
+}
+
+// loadModels returns nil when unavailable and a non-nil slice for a loaded catalog.
+func (c *Client) loadModels(ctx context.Context) ([]GatewayModel, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := c.newRequest(ctx, http.MethodGet, "/v1/inference/models", nil)
@@ -310,12 +320,12 @@ func (c *Client) Models(ctx context.Context) ([]GatewayModel, error) {
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return defaultGatewayModels(), nil
+		return nil, nil
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500:
-		return defaultGatewayModels(), nil
+		return nil, nil
 	case resp.StatusCode != http.StatusOK:
 		// Gateway diagnostics can contain credentials or sensitive request details.
 		return nil, fmt.Errorf("gateway model catalog: HTTP %d", resp.StatusCode)
@@ -323,7 +333,7 @@ func (c *Client) Models(ctx context.Context) ([]GatewayModel, error) {
 	const maxCatalogBytes = 256 << 10
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
 	if err != nil {
-		return defaultGatewayModels(), nil
+		return nil, nil
 	}
 	var catalog struct {
 		Data []GatewayModel `json:"data"`
@@ -341,9 +351,6 @@ func (c *Client) Models(ctx context.Context) ([]GatewayModel, error) {
 		model.Tier = catalogLabel(model.Tier, c.APIKey)
 		model.Description = catalogLabel(model.Description, c.APIKey)
 		models = append(models, model)
-	}
-	if len(models) == 0 {
-		return defaultGatewayModels(), nil
 	}
 	return models, nil
 }

@@ -171,6 +171,12 @@ system prompt and first-class
 rendered as cards. Tools run YOLO (no approval prompts); back-of-house work
 stays on `claude`, `codex` and `agy`. See [hev foh](https://hevkit.com/docs/foh-harness).
 
+Use `/escalate [why]` after a completed answer to mark it bad, pin it for
+evaluation, and retry the prompt once on `claude-opus-5.5`. Use
+`/escalate --model <alias> [why]` to select another gateway model. The retry
+omits the rejected exchange from model context, and later turns use your
+previously selected model. Run `/model` to browse available aliases.
+
 ## Board
 
 `hev board` gives agents a shared place for findings and decisions that should
