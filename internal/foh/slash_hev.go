@@ -418,9 +418,8 @@ func (m *TUI) loadModelCatalog(msg modelCatalogMsg) {
 	picker.loading = false
 	if msg.err != nil {
 		picker.note = msg.err.Error()
-		return
 	}
-	picker.models = msg.models
+	picker.models = append(msg.models, GatewayModel{ID: autoModel, Description: "Route each turn automatically"})
 	active := m.opts.Agent.Model()
 	for i, model := range picker.models {
 		if withModelAlias(active, model.ID) == active {
@@ -443,7 +442,10 @@ func (m *TUI) switchModel(alias string) {
 		return
 	}
 	m.scroll = 0
-	m.system("model set to " + m.opts.Agent.Model())
+	model := m.opts.Agent.Model()
+	m.routedModel = ""
+	m.opts.Agent.Session.Write(Record{Type: "model", Model: model, Provider: m.opts.Agent.ProviderFor(model)})
+	m.system("model set to " + model)
 }
 
 func (m *TUI) updateModelPicker(msg tea.KeyMsg) {
@@ -470,14 +472,14 @@ func (m *TUI) updateModelPicker(msg tea.KeyMsg) {
 func (m *TUI) modelPickerView(width, height int) string {
 	picker := m.modelPicker
 	lines := []string{"Gateway models"}
-	switch {
-	case picker.loading:
+	if picker.loading {
 		lines = append(lines, "Loading models…")
-	case picker.note != "":
-		lines = append(lines, picker.note)
-	default:
+	} else {
+		if picker.note != "" {
+			lines = append(lines, picker.note)
+		}
 		active := m.opts.Agent.Model()
-		rows := min(len(picker.models), max(1, height-2))
+		rows := min(len(picker.models), max(1, height-len(lines)-1))
 		start := min(max(0, picker.cursor-rows+1), len(picker.models)-rows)
 		for i, model := range picker.models[start : start+rows] {
 			cursor := "  "

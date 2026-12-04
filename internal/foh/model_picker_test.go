@@ -31,7 +31,7 @@ func TestGatewayModelsCatalogAndFallback(t *testing.T) {
 		err    string
 	}{
 		{"chat aliases only", 200, `{"data":[{"id":"hev-core-outer","tier":"outer","description":"Balanced"}, {"id":"curated","description":"` + catalogTestKey + `\ntext"}, {"id":"provider/model"},{"id":"hev-core-outer"}]}`,
-			[]GatewayModel{{"hev-core-outer", "outer", "Balanced"}, {"curated", "", "[REDACTED] text"}}, ""},
+			[]GatewayModel{{ID: "hev-core-outer", Tier: "outer", Description: "Balanced"}, {ID: "curated", Description: "[REDACTED] text"}}, ""},
 		{"older gateway", 404, "", defaultGatewayModels(), ""},
 		{"unavailable gateway", 503, "", defaultGatewayModels(), ""},
 		{"older catalog without aliases", 200, `{"data":[{"id":"provider/model"}]}`, defaultGatewayModels(), ""},

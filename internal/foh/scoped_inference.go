@@ -88,7 +88,7 @@ func (p *scopedInference) scope(model string) (KeyScope, string, error) {
 func selectScope(scopes []KeyScope, model string) (KeyScope, string, error) {
 	selector, ok := strings.CutPrefix(strings.TrimSpace(model), scopedModelPrefix)
 	name, upstream, hasModel := strings.Cut(selector, "/")
-	if ok && hasModel && validGatewayModel(upstream) {
+	if ok && hasModel && (upstream == autoModel || validGatewayModel(upstream)) {
 		for _, scope := range scopes {
 			if name == scope.Name {
 				return scope, upstream, nil

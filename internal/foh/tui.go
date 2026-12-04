@@ -88,6 +88,7 @@ type TUI struct {
 	splashWidth int
 	splashColor bool
 	splashModel string
+	routedModel string
 
 	escMode  escAbsorbMode
 	escUntil time.Time
@@ -955,7 +956,7 @@ const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline �
 /dispatch [task]          plan & send a dispatch order (watched automatically)
 /peers [target message]   list live peers & exchanges, or message a peer directly
 /resume [query]           resume a local session from hev, claude, codex, agy or pi
-/model [alias]            browse gateway models or select an alias
+/model [auto|alias]       browse models or select automatic routing or a gateway alias
 /effort [none|low|medium|high]  set reasoning effort (empty resets to gateway default)
 /bad <reason>             label the turn bad (alias /baddog)
 /good [note]              label the turn gold (alias /gooddog)
@@ -1118,6 +1119,7 @@ func (m *TUI) runAgentTurn(text string) tea.Cmd {
 
 func (m *TUI) launchAgentTurn(run func(context.Context, string, func(Event))) tea.Cmd {
 	m.closeModelPicker()
+	m.routedModel = ""
 	m.setBusy(true)
 	m.thinkVerb = pickAlpineVerb()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1330,6 +1332,8 @@ func (m *TUI) applyEvent(ev Event) tea.Cmd {
 				return tea.Batch(cmds...)
 			}
 		}
+	case EventRoute:
+		m.routedModel = ev.Model
 	case EventUsage:
 		m.usage = ev.Usage
 	case EventSteer:
@@ -1557,7 +1561,7 @@ func (m *TUI) headerBar() string {
 	if m.busy {
 		state = "working"
 	}
-	model := m.opts.Agent.Model()
+	model := m.turnModelLabel()
 	return badge.Render("hev kit") + " " + userStyle.Render(model) + dimStyle.Render(" ["+m.opts.Agent.ProviderFor(model)+"]  "+state+" · "+m.opts.Cwd)
 }
 
@@ -1757,9 +1761,17 @@ func (m *TUI) effortLabel() string {
 	return "gateway default"
 }
 
+func (m *TUI) turnModelLabel() string {
+	model := m.opts.Agent.Model()
+	if m.routedModel != "" && model == withModelAlias(model, autoModel) {
+		return model + " → " + m.routedModel
+	}
+	return model
+}
+
 func (m *TUI) statusChromeBar(width int) string {
 	inner := max(20, width-2)
-	model := m.opts.Agent.Model()
+	model := m.turnModelLabel()
 	details := " · " + m.opts.Agent.ProviderFor(model) + " · effort " + m.effortLabel()
 	right := model + details
 	if m.opts.Color {

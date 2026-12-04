@@ -20,6 +20,7 @@ const (
 	EventDone                        // the user turn finished
 	EventError                       // the turn failed
 	EventNotice                      // status for the operator
+	EventRoute                       // concrete alias chosen for an auto turn
 )
 
 // Event is one typed loop event for the TUI or --once output.
@@ -304,10 +305,18 @@ func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string
 				err = errors.New("escalation retry failed; check the gateway connection and model availability")
 			}
 		}
-		return a.fail(turn, err, emit)
+		return a.fail(turn, cur, err, emit)
 	}
 	if err := validateTextInput(user); err != nil {
 		return fail(err)
+	}
+	if escalation == nil && cur == withModelAlias(cur, autoModel) {
+		preflight, cancel := context.WithTimeout(ctx, chooseTimeout)
+		client, _ := labelClient(preflight, a.Provider, cur)
+		cancel()
+		alias := client.routeModel(ctx, user)
+		cur = withModelAlias(cur, alias)
+		emit(Event{Kind: EventRoute, Model: alias})
 	}
 	live := ""
 	if a.LiveContext != nil {
@@ -328,6 +337,7 @@ func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string
 			return fail(err)
 		}
 		req := a.request(live)
+		req.Model = cur
 		res, err := a.Provider.Stream(ctx, req, func(d Delta) {
 			if d.Text != "" {
 				emit(Event{Kind: EventText, Text: d.Text})
@@ -400,12 +410,11 @@ func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string
 	return fail(fmt.Errorf("stopped after %d model requests in one turn", steps))
 }
 
-func (a *Agent) fail(turn int, err error, emit func(Event)) error {
+func (a *Agent) fail(turn int, cur string, err error, emit func(Event)) error {
 	err = scrubErr(err, ProviderSecrets(a.Provider)...)
 	if errors.Is(err, context.Canceled) {
 		err = fmt.Errorf("turn cancelled: %w", err)
 	}
-	cur := a.Model()
 	a.Session.Write(Record{Type: "error", Turn: turn, Model: cur, Provider: a.ProviderFor(cur), Content: err.Error(), IsError: true})
 	emit(Event{Kind: EventError, Err: err})
 	return err

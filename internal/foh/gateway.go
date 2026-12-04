@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -139,7 +140,7 @@ func (*Client) ID() string { return "gateway" }
 func (c *Client) Secrets() []string { return []string{c.APIKey} }
 
 func validGatewayModel(model string) bool {
-	return model == summaryModel || validChatModel(model)
+	return model == summaryModel || (model != autoModel && validChatModel(model))
 }
 
 func (c *Client) timeout() time.Duration {
@@ -290,6 +291,7 @@ type GatewayModel struct {
 	ID          string `json:"id"`
 	Tier        string `json:"tier"`
 	Description string `json:"description"`
+	Default     bool   `json:"default,omitempty"`
 }
 
 func defaultGatewayModels() []GatewayModel {
@@ -344,7 +346,7 @@ func (c *Client) loadModels(ctx context.Context) ([]GatewayModel, error) {
 	models := catalog.Data[:0]
 	seen := make(map[string]bool)
 	for _, model := range catalog.Data {
-		if !validChatModel(model.ID) || Scrub(model.ID, c.APIKey) != model.ID || seen[model.ID] {
+		if model.ID == autoModel || !validChatModel(model.ID) || Scrub(model.ID, c.APIKey) != model.ID || seen[model.ID] {
 			continue
 		}
 		seen[model.ID] = true
@@ -353,6 +355,70 @@ func (c *Client) loadModels(ctx context.Context) ([]GatewayModel, error) {
 		models = append(models, model)
 	}
 	return models, nil
+}
+
+const (
+	autoModel         = "auto"
+	autoFallbackModel = "hev-core-mantle-0-0"
+	chooseTimeout     = 5 * time.Second
+)
+
+func (c *Client) routeModel(ctx context.Context, prompt string) string {
+	candidates := []string{"hev-core-inner-0-0", "hev-core-outer-0-0", autoFallbackModel}
+	fallback := autoFallbackModel
+	if c == nil {
+		return fallback
+	}
+	models, _ := c.loadModels(ctx)
+	if models != nil {
+		candidates = slices.DeleteFunc(candidates, func(id string) bool {
+			return !slices.ContainsFunc(models, func(model GatewayModel) bool { return model.ID == id })
+		})
+		if !slices.Contains(candidates, fallback) {
+			for _, model := range models {
+				if model.Default || model.Tier == "default" {
+					fallback = model.ID
+					break
+				}
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return fallback
+	}
+
+	// Keep routing diagnostics private. Only an exact candidate can leave this method as a choice.
+	body, _ := json.Marshal(struct {
+		Mode       string   `json:"mode"`
+		Prompt     string   `json:"prompt"`
+		Candidates []string `json:"candidates"`
+	}{"route", prompt, candidates})
+	req, err := c.newRequest(ctx, http.MethodPost, "/v1/choose", bytes.NewReader(body))
+	if err != nil {
+		return fallback
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	client := c.httpClient()
+	if client.Timeout == 0 || client.Timeout > chooseTimeout {
+		client.Timeout = chooseTimeout
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fallback
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fallback
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
+	var result struct {
+		Choice string `json:"choice"`
+	}
+	if err == nil && len(data) <= maxErrorBody && json.Unmarshal(data, &result) == nil && slices.Contains(candidates, result.Choice) {
+		return result.Choice
+	}
+	return fallback
 }
 
 func catalogLabel(text, key string) string {
