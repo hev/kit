@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/hev/kit/internal/layer"
 	"github.com/hev/kit/pkg/kitapi"
 )
 
@@ -22,6 +23,18 @@ const (
 )
 
 type sessionKey [16]byte
+
+// uploadRows is the most rows one request of kind may carry. Chunk rows are
+// embedded on ingest, so they stay under the store's embedding batch limit;
+// blocks and sessions are not embedded and use the published contract cap.
+// inspect still accepts queued files up to kitapi.MaxBatchRows, and post
+// splits older, larger chunk files before sending them.
+func uploadRows(kind string) int {
+	if kind == KindChunks {
+		return layer.MaxEmbeddedWriteRows
+	}
+	return kitapi.MaxBatchRows
+}
 
 type queuedBatch struct {
 	name, kind       string
@@ -157,7 +170,7 @@ func (u *upload) fits(b *queuedBatch) bool {
 	first := u.files[0]
 	return !first.invalid && !b.invalid && first.kind != KindDelete &&
 		first.kind == b.kind && first.rows > 0 && b.rows > 0 && u.bytes+b.bytes <= kitapi.MaxBatchBytes &&
-		u.rows+b.rows <= kitapi.MaxBatchRows
+		u.rows+b.rows <= uploadRows(first.kind)
 }
 
 func (u *upload) add(b *queuedBatch) {
@@ -208,6 +221,9 @@ func (o *Outbox) post(ctx context.Context, c *kitapi.Client, files []*queuedBatc
 	b := files[0]
 	if b.invalid {
 		return o.refuse(b, "invalid or oversized trace batch")
+	}
+	if len(files) == 1 && b.rows > uploadRows(b.kind) {
+		return o.postSplit(ctx, c, b, p)
 	}
 	body, err := o.combine(files)
 	if err != nil {
@@ -281,6 +297,67 @@ func (o *Outbox) post(ctx context.Context, c *kitapi.Client, files []*queuedBatc
 		}
 		result.sent++
 	}
+	return result, nil
+}
+
+// postSplit sends one queued file whose rows exceed its kind's request cap
+// (a chunk file queued before the embedding cap) as several requests, and
+// removes the file only after every request succeeded. Rows are upserts by
+// ID, so a retry after a transient failure may safely resend earlier parts.
+func (o *Outbox) postSplit(ctx context.Context, c *kitapi.Client, b *queuedBatch, p kitapi.SyncProgress) (uploadResult, error) {
+	var result uploadResult
+	raw, err := o.readBatch(b.name)
+	if err != nil {
+		return result, errors.New("could not read a queued trace batch")
+	}
+	if raw, err = rowsJSON(raw); err != nil {
+		return o.refuse(b, "invalid or oversized trace batch")
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) != b.rows {
+		return o.refuse(b, "invalid or oversized trace batch")
+	}
+	limit := uploadRows(b.kind)
+	bad := false
+	for start := 0; start < len(rows); start += limit {
+		part := rows[start:min(start+limit, len(rows))]
+		var body bytes.Buffer
+		body.WriteString(`{"rows":[`)
+		for i, row := range part {
+			if i > 0 {
+				body.WriteByte(',')
+			}
+			body.Write(row)
+		}
+		body.WriteString(`]}`)
+		p.Scanning = o.isScanning()
+		n, rejected, err := c.PostSyncBatch(ctx, b.kind, body.Bytes(), p)
+		if err != nil {
+			var e *kitapi.Error
+			if !errors.As(err, &e) || e.Status/100 != 4 || kitapi.Retryable(err) || kitapi.ReadOnly(err) {
+				return result, safeDrainError(err)
+			}
+			return o.refuse(b, "Club Kit API refused trace batch (HTTP "+strconv.Itoa(e.Status)+")")
+		}
+		for _, i := range rejected {
+			if i < 0 || i >= len(part) {
+				return uploadResult{}, &kitapi.Error{Status: http.StatusBadGateway, Message: "invalid rejected row index"}
+			}
+			bad = true
+		}
+		result.rows += n
+	}
+	if bad {
+		if err := o.fail(b, "Club Kit API refused one or more rows"); err != nil {
+			return result, err
+		}
+		result.failed++
+		return result, nil
+	}
+	if err := os.Remove(filepath.Join(o.dir, b.name)); err != nil {
+		return result, errors.New("could not remove an accepted trace batch")
+	}
+	result.sent++
 	return result, nil
 }
 

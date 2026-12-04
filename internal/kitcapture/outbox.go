@@ -306,17 +306,18 @@ func syncDir(dir string) error {
 }
 
 // EnqueueRows splits rows into contract-sized batches and enqueues each.
+// Chunk batches also stay within the embedding cap (uploadRows).
 func EnqueueRows[T any](o *Outbox, kind string, rows []T) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	bodies, err := kitapi.Batches(rows)
-	if err != nil {
-		return err
-	}
-	for _, b := range bodies {
-		if err := o.Enqueue(kind, b); err != nil {
+	limit := uploadRows(kind)
+	for start := 0; start < len(rows); start += limit {
+		bodies, err := kitapi.Batches(rows[start:min(start+limit, len(rows))])
+		if err != nil {
 			return err
+		}
+		for _, b := range bodies {
+			if err := o.Enqueue(kind, b); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
