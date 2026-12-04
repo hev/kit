@@ -386,26 +386,11 @@ func (m *TUI) openModelPicker() tea.Cmd {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	picker := &modelPicker{cancel: cancel, loading: true}
 	m.modelPicker = picker
-	provider, model := m.opts.Agent.Provider, m.opts.Agent.Model()
+	load := modelCatalogLoader(m.opts.Agent.Provider, m.opts.Agent.Model())
 	return func() tea.Msg {
 		defer cancel()
 		msg := modelCatalogMsg{picker: picker}
-		switch p := provider.(type) {
-		case *Client:
-			msg.models, msg.err = p.Models(ctx)
-		case *scopedInference:
-			var scope KeyScope
-			scope, _, msg.err = p.scope(model)
-			if msg.err == nil {
-				var client *Client
-				client, msg.err = p.client(ctx, scope)
-				if msg.err == nil {
-					msg.models, msg.err = client.Models(ctx)
-				}
-			}
-		default:
-			msg.models = defaultGatewayModels()
-		}
+		msg.models, msg.err = load(ctx)
 		return msg
 	}
 }
@@ -419,6 +404,7 @@ func (m *TUI) loadModelCatalog(msg modelCatalogMsg) {
 	if msg.err != nil {
 		picker.note = msg.err.Error()
 	}
+	m.setCatalog(msg.models)
 	picker.models = append(msg.models, GatewayModel{ID: autoModel, Description: "Route each turn automatically"})
 	active := m.opts.Agent.Model()
 	for i, model := range picker.models {
@@ -471,7 +457,7 @@ func (m *TUI) updateModelPicker(msg tea.KeyMsg) {
 
 func (m *TUI) modelPickerView(width, height int) string {
 	picker := m.modelPicker
-	lines := []string{"Gateway models"}
+	lines := []string{"Models"}
 	if picker.loading {
 		lines = append(lines, "Loading models…")
 	} else {

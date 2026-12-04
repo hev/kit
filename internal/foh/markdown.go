@@ -8,12 +8,15 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/glamour/ansi"
+	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
+	xansi "github.com/charmbracelet/x/ansi"
 )
 
 var (
 	hevCmdStyle   = lipgloss.NewStyle().Bold(true).Foreground(brandInk)
-	hevBadgeStyle = lipgloss.NewStyle().Bold(true).Foreground(accent)
+	hevBadgeStyle = lipgloss.NewStyle().Bold(true).Foreground(hlCyan)
 
 	// hevCmdRe matches plain-text `hev <subcommand>...` tokens inside rendered
 	// Markdown or tool lines so hev CLI invocations share one consistent style.
@@ -44,19 +47,55 @@ func getMarkdownRenderer(width int, color bool) *glamour.TermRenderer {
 	if len(mdRenderers) >= 16 {
 		clear(mdRenderers)
 	}
-	style := "notty"
+	styleOpt := glamour.WithStandardStyle("notty")
 	if color {
-		style = "dark"
+		styleOpt = glamour.WithStyles(darkMarkdownStyle())
 	}
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStandardStyle(style),
-		glamour.WithWordWrap(width),
-	)
+	r, err := glamour.NewTermRenderer(styleOpt, glamour.WithWordWrap(width))
 	if err != nil {
 		return nil
 	}
 	mdRenderers[key] = r
 	return r
+}
+
+// darkMarkdownStyle is Glamour's dark style with its orange-red accents
+// (inline code, preprocessor comments) moved onto the hl* highlight palette,
+// so orange stays reserved for the input cursor.
+func darkMarkdownStyle() ansi.StyleConfig {
+	cfg := styles.DarkStyleConfig
+	cyan, amber := string(hlCyan), string(hlAmber)
+	cfg.Code.Color = &cyan
+	if cfg.CodeBlock.Chroma != nil {
+		chroma := *cfg.CodeBlock.Chroma
+		chroma.CommentPreproc.Color = &amber
+		cfg.CodeBlock.Chroma = &chroma
+	}
+	return cfg
+}
+
+// fitLines keeps every rendered line within width. Glamour does not wrap
+// code blocks or break words longer than the wrap width (URLs, paths, hashes),
+// so those lines are hard-wrapped with their styling preserved.
+func fitLines(s string, width int) string {
+	if width <= 0 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	out := lines[:0:0]
+	for _, l := range lines {
+		if xansi.StringWidth(l) <= width {
+			out = append(out, l)
+			continue
+		}
+		if xansi.StringWidth(strings.TrimRight(xansi.Strip(l), " ")) <= width {
+			// Only padding overflows: drop it rather than wrap blank cells.
+			out = append(out, xansi.Truncate(l, width, ""))
+			continue
+		}
+		out = append(out, strings.Split(xansi.Hardwrap(l, width, true), "\n")...)
+	}
+	return strings.Join(out, "\n")
 }
 
 // renderMarkdown formats assistant prose with Glamour and applies consistent
@@ -68,7 +107,7 @@ func renderMarkdown(text string, width int, color bool) string {
 	}
 	r := getMarkdownRenderer(width, color)
 	if r == nil {
-		out := lipgloss.NewStyle().Width(width).Render(text)
+		out := fitLines(lipgloss.NewStyle().Width(width).Render(text), width)
 		if color {
 			return styleHevCommands(out)
 		}
@@ -76,13 +115,13 @@ func renderMarkdown(text string, width int, color bool) string {
 	}
 	rendered, err := r.Render(trimmed)
 	if err != nil {
-		return lipgloss.NewStyle().Width(width).Render(text)
+		return fitLines(lipgloss.NewStyle().Width(width).Render(text), width)
 	}
 	rendered = strings.Trim(rendered, "\n")
 	if color {
 		rendered = styleHevCommands(rendered)
 	}
-	return rendered
+	return fitLines(rendered, width)
 }
 
 // styleHevCommands highlights `hev <subcommand> ...` invocations consistently
@@ -149,7 +188,7 @@ func renderShimmer(text string, frame int, color bool) string {
 		sp := asciiFrames[frame%len(asciiFrames)]
 		return sp + " " + text
 	}
-	sp := lipgloss.NewStyle().Foreground(accent).Bold(true).Render(brailleFrames[frame%len(brailleFrames)])
+	sp := lipgloss.NewStyle().Foreground(hlCyan).Bold(true).Render(brailleFrames[frame%len(brailleFrames)])
 	runes := []rune(text)
 	n := len(runes)
 	if n == 0 {
@@ -171,9 +210,9 @@ func renderShimmer(text string, frame int, color bool) string {
 		case dist == 0:
 			r, g, bl = 250, 250, 245 // brand --ink (#FAFAF5)
 		case dist == 1:
-			r, g, bl = 255, 107, 51 // brand --signal-text (#FF6B33)
+			r, g, bl = 125, 196, 228 // hlCyan (#7DC4E4)
 		case dist == 2:
-			r, g, bl = 226, 88, 34 // brand --signal (#E25822)
+			r, g, bl = 180, 190, 254 // hlLavender (#B4BEFE)
 		case dist == 3:
 			r, g, bl = 216, 213, 204 // brand --ink-soft (#D8D5CC)
 		default:

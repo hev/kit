@@ -173,7 +173,7 @@ func validateClientTarget(baseURL, key string) error {
 
 var (
 	gatewayAliasPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$`)
-	errChatModel        = errors.New("unsupported FOH model: use an unqualified gateway alias, such as hev-core")
+	errChatModel        = errors.New("unsupported FOH model: use a model alias, such as hev-core")
 )
 
 // The gateway owns the alias catalog. Limit user selections to plain alias
@@ -182,7 +182,7 @@ func validChatModel(model string) bool {
 	return len(model) <= 64 && model != summaryModel && gatewayAliasPattern.MatchString(model) && Scrub(model) == model
 }
 
-var errReasoningEffort = errors.New("unsupported reasoning effort: use none, low, medium, high, or empty for the gateway default")
+var errReasoningEffort = errors.New("unsupported reasoning effort: use none, low, medium, high, or empty for the default")
 
 func validateEffort(effort string) error {
 	switch effort {

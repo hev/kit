@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const catalogTestKey = "hev_12345678901234567890123456789012"
@@ -167,7 +168,7 @@ func TestReasoningEffortCommand(t *testing.T) {
 	m, agent := newTestTUI(t, &scripted{})
 	for _, effort := range []string{"none", "low", "medium", "high"} {
 		submit(m, "/effort "+effort)
-		if agent.request("").ReasoningEffort != effort || !strings.Contains(m.statusChromeBar(120), "effort "+effort) {
+		if agent.request("").ReasoningEffort != effort || !strings.HasSuffix(ansi.Strip(m.statusChromeBar(120)), agent.Model()+" · "+effort) {
 			t.Fatalf("reasoning effort %q did not reach the request and status bar", effort)
 		}
 	}
@@ -181,7 +182,8 @@ func TestReasoningEffortCommand(t *testing.T) {
 		t.Fatal("switching models changed reasoning effort")
 	}
 	submit(m, "/effort")
-	if agent.request("").ReasoningEffort != "" || !strings.Contains(m.statusChromeBar(120), "effort gateway default") {
+	if bar := ansi.Strip(m.statusChromeBar(120)); agent.request("").ReasoningEffort != "" || !strings.HasSuffix(bar, "hev-core-inner") ||
+		strings.Contains(bar, "effort") || strings.Contains(bar, "default") || strings.Contains(plain(m), "gateway") {
 		t.Fatal("bare effort command did not restore the gateway default")
 	}
 }

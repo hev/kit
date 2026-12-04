@@ -64,7 +64,7 @@ func (m *TUI) escalate(arg string) tea.Cmd {
 
 	agent := m.opts.Agent
 	if target == autoModel || safeEscalationModel(target, agent.labelSecrets()) != target || !validChatModel(target) {
-		m.system("usage: /escalate [--model <gateway alias>] [why]")
+		m.system("usage: /escalate [--model <alias>] [why]")
 		return nil
 	}
 	agent.mu.Lock()
@@ -110,7 +110,7 @@ func (a *Agent) retryEscalated(ctx context.Context, session, active, target, rea
 		return
 	}
 	if err != nil {
-		emit(Event{Kind: EventNotice, Text: "could not check the escalation catalog; check the gateway connection and try again"})
+		emit(Event{Kind: EventNotice, Text: "could not check the escalation catalog; check your connection and try again"})
 		return
 	}
 
@@ -133,7 +133,7 @@ func (a *Agent) retryEscalated(ctx context.Context, session, active, target, rea
 	case !saved:
 		emit(Event{Kind: EventNotice, Text: "warning: could not save the bad label and pinned eval"})
 	case local && client != nil && strings.HasPrefix(client.APIKey, "hev_"):
-		emit(Event{Kind: EventNotice, Text: "warning: gateway label write failed; saved the bad label and pinned eval locally"})
+		emit(Event{Kind: EventNotice, Text: "warning: label write failed; saved the bad label and pinned eval locally"})
 	}
 	if ctx.Err() != nil {
 		return
