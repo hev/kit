@@ -240,7 +240,7 @@ func (m *TUI) peersOverlayView(width, height int) string {
 	b.WriteString(badge.Render("peers") + dimStyle.Render(status) + "\n")
 	caret := "▏"
 	if m.opts.Color {
-		caret = lipgloss.NewStyle().Foreground(accent).Render(caret)
+		caret = selectStyle.Render(caret)
 	}
 	b.WriteString("filter › " + p.query + caret + "\n")
 	logBudget := 0
@@ -268,7 +268,7 @@ func (m *TUI) peersOverlayView(width, height int) string {
 			ansi.Truncate(r.Cwd, cwdMax, "…"),
 			youTag)
 		if i == p.cursor {
-			cur = lipgloss.NewStyle().Foreground(accent).Render("› ")
+			cur = selectStyle.Render("› ")
 			line = lipgloss.NewStyle().Bold(true).Render(line)
 		}
 		b.WriteString(cur + line + "\n")

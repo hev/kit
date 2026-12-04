@@ -431,9 +431,9 @@ func TestTUITextOnlyAndGatewayStatus(t *testing.T) {
 	if len(p.requests) != 1 || p.requests[0].Model != "claude-sonnet-5.5" || p.requests[0].Messages[len(p.requests[0].Messages)-1].Content != link {
 		t.Fatal("markdown link did not reach the selected gateway alias")
 	}
-	m.applyEvent(Event{Kind: EventUsage, Usage: Usage{PromptTokens: 100, CompletionTokens: 12, CachedTokens: 75}})
-	if got := ansi.Strip(m.statusChromeBar(80)); !strings.Contains(got, "100 in / 12 out · 75% cached") {
-		t.Fatalf("status does not show token accounting: %q", got)
+	m.applyEvent(Event{Kind: EventUsage, Model: "claude-sonnet-5.5", Usage: Usage{PromptTokens: 100, CompletionTokens: 12, CachedTokens: 75}})
+	if got := ansi.Strip(m.statusChromeBar(80)); !strings.Contains(got, "<$0.001 · <1% context · claude-sonnet-5.5") || strings.Contains(got, "cached") {
+		t.Fatalf("status does not show the cost and context estimate: %q", got)
 	}
 }
 

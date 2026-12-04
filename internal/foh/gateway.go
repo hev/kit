@@ -292,6 +292,9 @@ type GatewayModel struct {
 	Tier        string `json:"tier"`
 	Description string `json:"description"`
 	Default     bool   `json:"default,omitempty"`
+	// ContextLength is optional OpenRouter-style metadata; when present it
+	// overrides the built-in context window for the status bar's context meter.
+	ContextLength int `json:"context_length,omitempty"`
 }
 
 func defaultGatewayModels() []GatewayModel {
@@ -533,7 +536,7 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 		req.Model = DefaultModel
 	}
 	if !validGatewayModel(req.Model) {
-		return ChatResult{}, errors.New("unsupported FOH gateway model")
+		return ChatResult{}, errors.New("unsupported FOH model")
 	}
 	if err := validateEffort(req.ReasoningEffort); err != nil {
 		return ChatResult{}, err

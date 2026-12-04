@@ -101,13 +101,15 @@ type TUI struct {
 	peerLog       []peerExchange
 	pendingAuto   []string
 	callArgs      map[string]struct{ tool, action, args string }
-	usage         Usage
+	meter         sessionMeter
+	catalog       map[string]GatewayModel
 	resumer       *resumePicker
 	modelPicker   *modelPicker
 	peers         *peersOverlay
 	steerer       *steerOverlay
 	quitting      bool
 	nativePeer    *nativePeers
+	inputRows     int
 }
 
 type resumePicker struct {
@@ -154,10 +156,10 @@ func NewTUI(opts TUIOptions) *TUI {
 	// Keep the input clean and unboxed; horizontal rules frame it in View().
 	in.FocusedStyle.CursorLine = lipgloss.NewStyle()
 	in.BlurredStyle.CursorLine = lipgloss.NewStyle()
-	in.FocusedStyle.Prompt = lipgloss.NewStyle().Bold(true).Foreground(accent)
+	in.FocusedStyle.Prompt = lipgloss.NewStyle().Bold(true).Foreground(hlLavender)
 	in.BlurredStyle.Prompt = dimStyle
 	if opts.Color {
-		in.Cursor.Style = lipgloss.NewStyle().Foreground(accent)
+		in.Cursor.Style = lipgloss.NewStyle().Foreground(brandCursor)
 	}
 	in.KeyMap.InsertNewline.SetEnabled(false)
 	in.Focus()
@@ -172,7 +174,7 @@ func NewTUI(opts TUIOptions) *TUI {
 
 // Init loads cluster chrome in the background.
 func (m *TUI) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, m.fetchChrome(), m.scheduleChrome(), m.pollPeers())
+	return tea.Batch(textarea.Blink, m.fetchChrome(), m.scheduleChrome(), m.pollPeers(), m.fetchCatalog())
 }
 
 func (m *TUI) fetchChrome() tea.Cmd {
@@ -183,31 +185,76 @@ func (m *TUI) scheduleChrome() tea.Cmd {
 	return tea.Tick(chromeTick(), func(time.Time) tea.Msg { return chromeTickMsg{} })
 }
 
-func wrappedVisualLines(line string, width int) int {
-	if width <= 0 || line == "" {
+// maxInputRows caps how tall the input grows before it scrolls vertically.
+const maxInputRows = 8
+
+// textareaRows counts the visual rows the bubbles textarea gives one logical
+// line at width. It mirrors textarea's own soft wrap (words move whole to the
+// next row, words longer than a row are hard-broken, and a row filled to the
+// last column gets a trailing cursor row) so the input box is sized to what
+// the textarea actually draws.
+func textareaRows(runes []rune, width int) int {
+	if width <= 0 {
 		return 1
 	}
-	wrapped := ansi.Wordwrap(line, width, "")
-	hard := ansi.Hardwrap(wrapped, width, true)
-	n := strings.Count(hard, "\n") + 1
-	if n < 1 {
-		return 1
+	rows, lineW, wordW, spaces := 1, 0, 0, 0
+	for _, r := range runes {
+		if unicode.IsSpace(r) {
+			spaces++
+		} else {
+			wordW += ansi.StringWidth(string(r))
+		}
+		if spaces > 0 {
+			if lineW+wordW+spaces > width {
+				rows++
+				lineW = wordW + spaces
+			} else {
+				lineW += wordW + spaces
+			}
+			wordW, spaces = 0, 0
+		} else if last := ansi.StringWidth(string(r)); wordW+last > width {
+			if lineW > 0 {
+				rows++
+			}
+			lineW, wordW = wordW, 0
+		}
 	}
-	return n
+	if lineW+wordW+spaces >= width {
+		rows++
+	}
+	return rows
 }
 
+func inputRows(value string, width int) int {
+	rows := 0
+	for _, line := range strings.Split(value, "\n") {
+		rows += textareaRows([]rune(line), width)
+	}
+	return max(1, rows)
+}
+
+// syncInputHeight grows the input with its wrapped content. The textarea keeps
+// its scroll offset when it grows or its content shrinks, which hid the first
+// rows of a wrapped draft behind blank ones; scrolling it back up and letting
+// it re-pin the cursor shows the whole draft whenever it fits.
 func (m *TUI) syncInputHeight() {
-	lines := strings.Split(m.input.Value(), "\n")
-	w := max(10, m.input.Width())
-	visual := 0
-	for _, l := range lines {
-		visual += wrappedVisualLines(l, w)
-	}
-	if li := m.input.LineInfo(); li.Height > visual {
-		visual = li.Height
-	}
-	h := max(1, min(8, visual))
+	rows := inputRows(m.input.Value(), m.input.Width())
+	h := max(1, min(maxInputRows, rows))
+	resized := h != m.input.Height() || rows < m.inputRows
+	m.inputRows = rows
 	m.input.SetHeight(h)
+	if !resized && rows > maxInputRows {
+		return
+	}
+	// Each wheel step scrolls three rows; three steps cover the most a stale
+	// offset can sit above the ideal one (maxInputRows-1 rows).
+	// The textarea clamps scrolling to the content of its last render, so
+	// render once at the new height first.
+	_ = m.input.View()
+	up := tea.MouseMsg{X: 0, Y: 0, Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress}
+	for range 3 {
+		m.input, _ = m.input.Update(up)
+	}
 }
 
 func shimmerTick() tea.Cmd {
@@ -299,6 +346,9 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	case modelCatalogMsg:
 		m.loadModelCatalog(msg)
+		return m, nil
+	case catalogMsg:
+		m.setCatalog(msg.models)
 		return m, nil
 	case resumeListMsg:
 		if m.resumer != nil {
@@ -837,8 +887,8 @@ var slashCommands = []slashCmd{
 	{Name: "/steer", Summary: "steer a BOH run or orchestrator (--urgent|--halt|--redirect)", TakesArg: true},
 	{Name: "/peers", Summary: "list live peers, view exchanges, or /peers TARGET MSG", TakesArg: true},
 	{Name: "/resume", Summary: "resume a local session (hev, claude, codex, agy, pi)", TakesArg: true},
-	{Name: "/effort", Summary: "set reasoning effort or reset to the gateway default", TakesArg: true},
-	{Name: "/model", Summary: "browse gateway models or select an alias", TakesArg: true},
+	{Name: "/effort", Summary: "set reasoning effort or reset to the default", TakesArg: true},
+	{Name: "/model", Summary: "browse models or select an alias", TakesArg: true},
 	{Name: "/prompt", Summary: "show the composed system prompt"},
 	{Name: "/reload", Summary: "recompose the system prompt"},
 	{Name: "/clear", Summary: "start a new thread"},
@@ -956,8 +1006,8 @@ const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline �
 /dispatch [task]          plan & send a dispatch order (watched automatically)
 /peers [target message]   list live peers & exchanges, or message a peer directly
 /resume [query]           resume a local session from hev, claude, codex, agy or pi
-/model [auto|alias]       browse models or select automatic routing or a gateway alias
-/effort [none|low|medium|high]  set reasoning effort (empty resets to gateway default)
+/model [auto|alias]       browse models, or select automatic routing or an alias
+/effort [none|low|medium|high]  set reasoning effort (empty resets to the default)
 /bad <reason>             label the turn bad (alias /baddog)
 /good [note]              label the turn gold (alias /gooddog)
 /pin <rule>               pin an evaluation rule for the turn
@@ -1053,7 +1103,11 @@ func (m *TUI) command(text string) tea.Cmd {
 			m.system(err.Error())
 		} else {
 			m.scroll = 0
-			m.system("reasoning effort set to " + m.effortLabel())
+			if effort := m.opts.Agent.Effort(); effort != "" {
+				m.system("reasoning effort set to " + effort)
+			} else {
+				m.system("reasoning effort reset to the model default")
+			}
 		}
 	case "/prompt":
 		parts, err := m.opts.Composer.Parts()
@@ -1335,7 +1389,7 @@ func (m *TUI) applyEvent(ev Event) tea.Cmd {
 	case EventRoute:
 		m.routedModel = ev.Model
 	case EventUsage:
-		m.usage = ev.Usage
+		m.recordUsage(ev.Model, ev.Usage)
 	case EventSteer:
 		if m.nativePeer != nil && m.nativePeer.steering == ev.Text {
 			m.nativePeer.steering = ""
@@ -1451,7 +1505,7 @@ func (m *TUI) resumePickerView(width, height int) string {
 	b.WriteString(badge.Render("resume session") + dimStyle.Render(status) + "\n")
 	caret := "▏"
 	if m.opts.Color {
-		caret = lipgloss.NewStyle().Foreground(accent).Render(caret)
+		caret = selectStyle.Render(caret)
 	}
 	b.WriteString("filter › " + r.query + caret + "\n")
 	rows := max(3, height-4)
@@ -1470,7 +1524,7 @@ func (m *TUI) resumePickerView(width, height int) string {
 		title := ansi.Truncate(s.Title, titleMax, "…")
 		line := fmt.Sprintf("%s %s %-10s %s", hBadge, age, dir, title)
 		if i == r.cursor {
-			cur = lipgloss.NewStyle().Foreground(accent).Render("› ")
+			cur = selectStyle.Render("› ")
 			line = lipgloss.NewStyle().Bold(true).Render(line)
 		}
 		b.WriteString(cur + line + "\n")
@@ -1508,24 +1562,32 @@ func fuzzyScore(q, s string) int {
 	return score
 }
 
-// Hevmind dark palette (hevmind.com/brand):
-// Eight tokens. Burnt orange #E25822 is the only color; everything else is
-// paper, ink, and the gray between them.
+// Hevmind dark palette (hevmind.com/brand): paper, ink and the gray between
+// them, plus one brand orange. The orange is reserved for the input cursor:
+// anywhere else, orange-red reads as "something is going wrong". Highlights
+// use the hl* palette instead.
 var (
 	brandPaper     = lipgloss.Color("#111111") // --paper (dark)
 	brandPaperWarm = lipgloss.Color("#1A1A18") // --paper-warm (dark)
 	brandInk       = lipgloss.Color("#FAFAF5") // --ink (dark primary text)
 	brandInkSoft   = lipgloss.Color("#D8D5CC") // --ink-soft (dark secondary text)
 	brandMuted     = lipgloss.Color("#6B6B66") // --muted (tertiary text)
-	signal         = lipgloss.Color("#E25822") // --signal (burnt orange)
-	accent         = lipgloss.Color("#FF6B33") // --signal-text (brightens on dark)
+	brandCursor    = lipgloss.Color("#FF6B33") // --signal-text: the input cursor only
 	brandRule      = lipgloss.Color("#2A2A28") // --rule (dark dividers)
 
-	userStyle = lipgloss.NewStyle().Bold(true).Foreground(brandInk)
-	sysStyle  = lipgloss.NewStyle().Foreground(brandInkSoft).Italic(true)
-	errStyle  = lipgloss.NewStyle().Foreground(accent).Bold(true)
-	dimStyle  = lipgloss.NewStyle().Foreground(brandMuted)
-	badge     = lipgloss.NewStyle().Foreground(brandInk).Background(signal).Bold(true).Padding(0, 1)
+	hlCyan     = lipgloss.Color("#7DC4E4") // tool badges & active shimmer
+	hlMint     = lipgloss.Color("#59C9A5") // online status
+	hlAmber    = lipgloss.Color("#F3AE35") // offline/warning
+	hlRose     = lipgloss.Color("#F38BA8") // errors
+	hlLavender = lipgloss.Color("#B4BEFE") // prompt, selection and badge text
+	hlBadgeBg  = lipgloss.Color("#262B38") // subtle slate pill background
+
+	userStyle   = lipgloss.NewStyle().Bold(true).Foreground(brandInk)
+	sysStyle    = lipgloss.NewStyle().Foreground(brandInkSoft).Italic(true)
+	errStyle    = lipgloss.NewStyle().Foreground(hlRose).Bold(true)
+	dimStyle    = lipgloss.NewStyle().Foreground(brandMuted)
+	selectStyle = lipgloss.NewStyle().Foreground(hlLavender)
+	badge       = lipgloss.NewStyle().Foreground(hlLavender).Background(hlBadgeBg).Bold(true).Padding(0, 1)
 )
 
 func (m *TUI) splash() string {
@@ -1538,31 +1600,44 @@ func (m *TUI) splash() string {
 	if ws == "" {
 		ws = "default"
 	}
-	infoWidth := max(24, m.width-lipgloss.Width(mascot)-5)
-	info := lipgloss.NewStyle().Width(infoWidth).Render(strings.Join([]string{
+	info := []string{
 		badge.Render("hev kit") + " " + dimStyle.Render(m.opts.Version),
 		"",
 		"cwd        " + m.opts.Cwd,
 		"workspace  " + ws,
-		"model      " + userStyle.Render(model) + dimStyle.Render(" via "+m.opts.Agent.ProviderFor(model)),
+		"model      " + userStyle.Render(model),
 		"",
 		dimStyle.Render("/prompt · /help"),
 		dimStyle.Render("hev kit runs without permissions. It's your responsibility to secure your compute."),
-	}, "\n"))
-	m.splashCache = lipgloss.JoinHorizontal(lipgloss.Top, mascot, "   ", info)
+	}
+	// Transcript rows are indented one column inside a one-column margin.
+	avail := max(1, max(20, m.width)-2)
+	mw := lipgloss.Width(mascot)
+	const gap, minInfo = 3, 30
+	switch {
+	case avail >= mw+gap+minInfo:
+		// Mascot left, metadata right.
+		block := wrapBlock(strings.Join(info, "\n"), avail-mw-gap)
+		m.splashCache = lipgloss.JoinHorizontal(lipgloss.Top, mascot, strings.Repeat(" ", gap), block)
+	case avail >= mw:
+		// Too narrow to sit side by side: stack the metadata under the mascot.
+		m.splashCache = mascot + "\n\n" + wrapBlock(strings.Join(info, "\n"), avail)
+	default:
+		m.splashCache = wrapBlock(strings.Join(info, "\n"), avail)
+	}
 	m.splashWidth = m.width
 	m.splashColor = m.opts.Color
 	m.splashModel = model
 	return m.splashCache
 }
 
-func (m *TUI) headerBar() string {
+func (m *TUI) headerBar(width int) string {
 	state := "idle"
 	if m.busy {
 		state = "working"
 	}
 	model := m.turnModelLabel()
-	return badge.Render("hev kit") + " " + userStyle.Render(model) + dimStyle.Render(" ["+m.opts.Agent.ProviderFor(model)+"]  "+state+" · "+m.opts.Cwd)
+	return ansi.Truncate(badge.Render("hev kit")+" "+userStyle.Render(model)+dimStyle.Render("  "+state+" · "+m.opts.Cwd), width, "…")
 }
 
 func (m *TUI) renderCard(c *Card, width int, running bool) string {
@@ -1579,7 +1654,7 @@ func (m *TUI) renderCard(c *Card, width int, running bool) string {
 		title += " " + hevCmdStyle.Render(c.Action)
 	}
 	if running {
-		return title + "  " + renderShimmer("running…", m.frame, m.opts.Color)
+		return wrapBlock(title+"  "+renderShimmer("running…", m.frame, m.opts.Color), width)
 	}
 	header := title
 	if c.Summary != "" {
@@ -1589,6 +1664,7 @@ func (m *TUI) renderCard(c *Card, width int, running bool) string {
 			header += dimStyle.Render(" · ") + c.Summary
 		}
 	}
+	header = wrapBlock(header, width)
 	body := strings.TrimSpace(c.Body)
 	if body == "" {
 		return header
@@ -1597,7 +1673,7 @@ func (m *TUI) renderCard(c *Card, width int, running bool) string {
 	// Collapsed by default on success: single sleek line with Ctrl+O hint.
 	if !m.expandCards && c.OK {
 		if len(bl) > 1 {
-			return header + dimStyle.Render(fmt.Sprintf("  (%d lines · Ctrl+O)", len(bl)))
+			return wrapBlock(header+dimStyle.Render(fmt.Sprintf("  (%d lines · Ctrl+O)", len(bl))), width)
 		}
 		return header
 	}
@@ -1613,7 +1689,7 @@ func (m *TUI) renderCard(c *Card, width int, running bool) string {
 	}
 	for i, l := range bl {
 		if i == limit {
-			lines = append(lines, dimStyle.Render(fmt.Sprintf("  … %d more line(s) · Ctrl+O", len(bl)-limit)))
+			lines = append(lines, dimStyle.Render(ansi.Truncate(fmt.Sprintf("  … %d more line(s) · Ctrl+O", len(bl)-limit), width, "…")))
 			break
 		}
 		lines = append(lines, bar+dimStyle.Render(ansi.Truncate(l, max(10, width-6), "…")))
@@ -1626,7 +1702,7 @@ const streamMarkdownInterval = 75 * time.Millisecond
 func (m *TUI) renderEntry(e *entry, width int, streaming bool) string {
 	switch e.kind {
 	case entryUser:
-		return userStyle.Render("you › ") + e.text
+		return wrapBlock(userStyle.Render("you › ")+e.text, width)
 	case entryAssistant:
 		if e.cacheRender != "" && e.cacheWidth == width && e.cacheColor == m.opts.Color {
 			if e.cacheText == e.text {
@@ -1645,18 +1721,18 @@ func (m *TUI) renderEntry(e *entry, width int, streaming bool) string {
 		return rendered
 	case entryTool:
 		if e.running {
-			return renderShimmer(e.text, m.frame, m.opts.Color)
+			return renderShimmer(ansi.Truncate(e.text, max(1, width-2), "…"), m.frame, m.opts.Color)
 		}
 		line := e.text
 		if m.opts.Color {
 			line = styleHevCommands(line)
 		}
-		out := dimStyle.Render("· ") + line + "\n"
+		out := wrapBlock(dimStyle.Render("· ")+line, width) + "\n"
 		if e.detail != "" {
 			dl := strings.Split(strings.TrimRight(e.detail, "\n"), "\n")
 			for i, l := range dl {
 				if i == 4 {
-					out += dimStyle.Render(fmt.Sprintf("    … %d more line(s)", len(dl)-4)) + "\n"
+					out += dimStyle.Render(ansi.Truncate(fmt.Sprintf("    … %d more line(s)", len(dl)-4), width, "…")) + "\n"
 					break
 				}
 				out += dimStyle.Render("    "+ansi.Truncate(l, max(10, width-6), "…")) + "\n"
@@ -1670,11 +1746,30 @@ func (m *TUI) renderEntry(e *entry, width int, streaming bool) string {
 		if e.detail != "" {
 			s += "\n" + dimStyle.Render(e.detail)
 		}
-		return s
+		return wrapBlock(s, width)
 	case entryError:
-		return errStyle.Render("✗ " + e.text)
+		return wrapBlock(errStyle.Render("✗ "+e.text), width)
 	}
 	return ""
+}
+
+// wrapBlock word-wraps every line of s to width, hard-breaking words that are
+// longer than a line, so no rendered row exceeds the viewport. Styling
+// survives the wrap.
+func wrapBlock(s string, width int) string {
+	if width <= 0 {
+		return s
+	}
+	return ansi.Wrap(s, width, "")
+}
+
+// truncateLines cuts every line of a picker to width with an ellipsis.
+func truncateLines(s string, width int) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = ansi.Truncate(l, width, "…")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m *TUI) horizontalRule(width int) string {
@@ -1754,13 +1849,6 @@ func (m *TUI) activeVerb() string {
 	return alpineVerbs[0]
 }
 
-func (m *TUI) effortLabel() string {
-	if effort := m.opts.Agent.Effort(); effort != "" {
-		return effort
-	}
-	return "gateway default"
-}
-
 func (m *TUI) turnModelLabel() string {
 	model := m.opts.Agent.Model()
 	if m.routedModel != "" && model == withModelAlias(model, autoModel) {
@@ -1770,12 +1858,19 @@ func (m *TUI) turnModelLabel() string {
 }
 
 func (m *TUI) statusChromeBar(width int) string {
-	inner := max(20, width-2)
+	inner := max(1, width-2)
 	model := m.turnModelLabel()
-	details := " · " + m.opts.Agent.ProviderFor(model) + " · effort " + m.effortLabel()
-	right := model + details
+	details := ""
+	if effort := m.opts.Agent.Effort(); effort != "" {
+		details = " · " + effort
+	}
+	usage := m.usageSummary()
+	if usage != "" {
+		usage += " · "
+	}
+	right := usage + model + details
 	if m.opts.Color {
-		right = userStyle.Render(model) + dimStyle.Render(details)
+		right = dimStyle.Render(usage) + userStyle.Render(model) + dimStyle.Render(details)
 	}
 	left := renderChrome(m.chrome, m.opts.Color)
 	if len(m.watched) > 0 {
@@ -1795,10 +1890,6 @@ func (m *TUI) statusChromeBar(width int) string {
 		} else {
 			left = dimStyle.Render("/dispatch · Shift+Enter newline · /help")
 		}
-	}
-	if m.usage.PromptTokens > 0 {
-		hit := 100 * float64(m.usage.CachedTokens) / float64(m.usage.PromptTokens)
-		right = fmt.Sprintf("%d in / %d out · %.0f%% cached · ", m.usage.PromptTokens, m.usage.CompletionTokens, hit) + right
 	}
 	lw := lipgloss.Width(left)
 	rw := lipgloss.Width(right)
@@ -1841,27 +1932,27 @@ func (m *TUI) View() string {
 		footer = status + "\n" + footer
 	}
 	if m.modelPicker != nil {
-		header := " " + m.headerBar()
+		header := " " + m.headerBar(innerWidth)
 		room := max(3, m.height-lipgloss.Height(header)-lipgloss.Height(footer)-2)
-		body := lipgloss.NewStyle().Padding(0, 1).Render(m.modelPickerView(innerWidth, room))
+		body := lipgloss.NewStyle().Padding(0, 1).Render(truncateLines(m.modelPickerView(innerWidth, room), innerWidth))
 		return header + "\n\n" + body + "\n" + footer
 	}
 	if m.resumer != nil {
-		header := " " + m.headerBar()
+		header := " " + m.headerBar(innerWidth)
 		room := max(3, m.height-lipgloss.Height(header)-lipgloss.Height(footer)-2)
-		body := lipgloss.NewStyle().Padding(0, 1).Render(m.resumePickerView(innerWidth, room))
+		body := lipgloss.NewStyle().Padding(0, 1).Render(truncateLines(m.resumePickerView(innerWidth, room), innerWidth))
 		return header + "\n\n" + body + "\n" + footer
 	}
 	if m.peers != nil {
-		header := " " + m.headerBar()
+		header := " " + m.headerBar(innerWidth)
 		room := max(3, m.height-lipgloss.Height(header)-lipgloss.Height(footer)-2)
-		body := lipgloss.NewStyle().Padding(0, 1).Render(m.peersOverlayView(innerWidth, room))
+		body := lipgloss.NewStyle().Padding(0, 1).Render(truncateLines(m.peersOverlayView(innerWidth, room), innerWidth))
 		return header + "\n\n" + body + "\n" + footer
 	}
 	if m.steerer != nil {
-		header := " " + m.headerBar()
+		header := " " + m.headerBar(innerWidth)
 		room := max(3, m.height-lipgloss.Height(header)-lipgloss.Height(footer)-2)
-		body := lipgloss.NewStyle().Padding(0, 1).Render(m.steerOverlayView(innerWidth, room))
+		body := lipgloss.NewStyle().Padding(0, 1).Render(truncateLines(m.steerOverlayView(innerWidth, room), innerWidth))
 		return header + "\n\n" + body + "\n" + footer
 	}
 	var transcript strings.Builder
@@ -1893,7 +1984,7 @@ func (m *TUI) View() string {
 		} else {
 			transcript.WriteString("\n\n")
 		}
-		transcript.WriteString(renderShimmer(m.activeVerb(), m.frame, m.opts.Color))
+		transcript.WriteString(renderShimmer(ansi.Truncate(m.activeVerb(), max(1, innerWidth-2), "…"), m.frame, m.opts.Color))
 	}
 	rawLines := strings.Split(transcript.String(), "\n")
 	lines := make([]string, len(rawLines))

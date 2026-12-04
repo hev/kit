@@ -302,7 +302,7 @@ func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string
 			if errors.Is(err, context.Canceled) {
 				err = context.Canceled
 			} else {
-				err = errors.New("escalation retry failed; check the gateway connection and model availability")
+				err = errors.New("escalation retry failed; check your connection and model availability")
 			}
 		}
 		return a.fail(turn, cur, err, emit)

@@ -232,7 +232,7 @@ func (t *Toolset) runImageGen(ctx context.Context, raw json.RawMessage, generate
 	summary := truncateLine(prompt, 120)
 	body := fmt.Sprintf("Model %s\nFile %q\nSize %d bytes", model, filepath.ToSlash(path), len(res.Data))
 	return ToolResult{
-		Content: fmt.Sprintf("%s\nFormat %s\nGateway latency %d ms", body, res.MIMEType, res.LatencyMS),
+		Content: fmt.Sprintf("%s\nFormat %s\nLatency %d ms", body, res.MIMEType, res.LatencyMS),
 		Card:    &Card{Tool: imageGenName, Summary: summary, Body: body, OK: true},
 	}
 }

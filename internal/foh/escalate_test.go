@@ -237,7 +237,7 @@ func TestEscalateRestoresModelAndHistoryOnFailureOrEscape(t *testing.T) {
 					t.Fatal("escalation surfaced private fixture data")
 				}
 			}
-			if !strings.Contains(output.String(), "warning: gateway label write failed") ||
+			if !strings.Contains(output.String(), "warning: label write failed") ||
 				!strings.Contains(string(local), `"pinned_eval":true`) ||
 				!strings.Contains(string(local), `"reason":"api_key=[REDACTED] [REDACTED] keep this"`) {
 				t.Fatal("fallback must warn and preserve the redacted reason and pin")
