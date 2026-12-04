@@ -193,8 +193,8 @@ type WebSearchResult struct {
 	Text          string `json:"text"`
 }
 
-// Web search accepts only the hosted gateway origin or a loopback gateway.
-func validateWebSearchOrigin(baseURL string) error {
+// Gateway tools accept only the hosted gateway origin or a loopback gateway.
+func validateToolGatewayOrigin(baseURL string) error {
 	if err := validateHostedBaseURL(baseURL); err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func validateWebSearchOrigin(baseURL string) error {
 		(strings.EqualFold(u.Hostname(), hosted.Hostname()) && u.Scheme == "https" && (u.Port() == "" || u.Port() == "443")) {
 		return nil
 	}
-	return errors.New("web search refuses to send gateway credentials to an untrusted origin")
+	return errors.New("refusing to send gateway credentials to an untrusted origin")
 }
 
 // WebSearch queries the configured gateway within a fixed deadline.
@@ -216,7 +216,7 @@ func (c *Client) WebSearch(ctx context.Context, search WebSearchRequest) (WebSea
 	if !strings.HasPrefix(c.APIKey, "hev_") {
 		return result, c.scrub(errors.New("web search requires a Club Kit gateway key"))
 	}
-	if err := validateWebSearchOrigin(c.BaseURL); err != nil {
+	if err := validateToolGatewayOrigin(c.BaseURL); err != nil {
 		return result, c.scrub(err)
 	}
 	search.Query = strings.TrimSpace(search.Query)

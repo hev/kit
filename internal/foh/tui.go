@@ -1206,13 +1206,14 @@ func (m *TUI) applyEvent(ev Event) tea.Cmd {
 		}
 	case EventToolStart:
 		action := ""
-		if ev.Call.Function.Name != webSearchName {
+		gatewayCard := ev.Call.Function.Name == webSearchName || ev.Call.Function.Name == imageGenName
+		if !gatewayCard {
 			action = argField(ev.Call.Function.Arguments, "action")
 		}
 		if m.callArgs != nil {
 			m.callArgs[ev.Call.ID] = struct{ tool, action, args string }{ev.Call.Function.Name, action, ev.Call.Function.Arguments}
 		}
-		if IsHevTool(ev.Call.Function.Name) || ev.Call.Function.Name == webSearchName {
+		if IsHevTool(ev.Call.Function.Name) || gatewayCard {
 			m.entries = append(m.entries, entry{kind: entryCard, callID: ev.Call.ID, running: true,
 				card: &Card{Tool: ev.Call.Function.Name, Action: action, Summary: "running…"}})
 		} else if ev.Call.Function.Name == "bash" {

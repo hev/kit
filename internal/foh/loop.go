@@ -67,9 +67,13 @@ func NewAgent(p Provider, tools *Toolset, model, system string) *Agent {
 		switch gateway := p.(type) {
 		case *Client:
 			tools.Register(tools.webSearchTool(gateway.WebSearch))
+			tools.Register(tools.imageGenTool(gateway.generateImage))
 		case *scopedInference:
 			tools.Register(tools.webSearchTool(func(ctx context.Context, req WebSearchRequest) (WebSearchResponse, error) {
 				return gateway.webSearch(ctx, a.Model(), req)
+			}))
+			tools.Register(tools.imageGenTool(func(ctx context.Context, req imageGenRequest) (imageGenResponse, error) {
+				return gateway.generateImage(ctx, a.Model(), req)
 			}))
 		}
 	}
