@@ -63,7 +63,7 @@ func (m *TUI) escalate(arg string) tea.Cmd {
 	}
 
 	agent := m.opts.Agent
-	if safeEscalationModel(target, agent.labelSecrets()) != target || !validChatModel(target) {
+	if target == autoModel || safeEscalationModel(target, agent.labelSecrets()) != target || !validChatModel(target) {
 		m.system("usage: /escalate [--model <gateway alias>] [why]")
 		return nil
 	}

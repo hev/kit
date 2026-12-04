@@ -43,7 +43,7 @@ See https://hevkit.com/docs/foh-harness.`,
 func init() {
 	f := fohCmd.Flags()
 	f.String("effort", "", "Reasoning effort: none, low, medium, high, or empty for the gateway default")
-	f.String("model", "", "Gateway alias or scope/<name>/<alias>; defaults to hev-core")
+	f.String("model", "", "auto, gateway alias, or scope/<name>/<alias>; defaults to hev-core")
 	f.String("prompt", "", "Extra system prompt file appended to the composed prompt")
 	f.String("once", "", "Run one non-interactive turn with this message and exit")
 	f.Bool("show-mascot", false, "Print the mascot and exit")
