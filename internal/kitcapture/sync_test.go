@@ -71,7 +71,8 @@ func TestDrainCoalescesNewestFirstAndBoundsConcurrentPosts(t *testing.T) {
 			rows[j] = syncRow{ID: fmt.Sprintf("%d/%d", i, j), SessionID: fmt.Sprint(i), End: int64(11 - i)}
 		}
 		// Enqueue earlier activity last, as a newest-first scanner would.
-		if err := EnqueueRows(o, KindChunks, rows); err != nil {
+		// Sessions are not embedded, so they coalesce to the contract cap.
+		if err := EnqueueRows(o, KindSessions, rows); err != nil {
 			t.Fatal(err)
 		}
 	}
