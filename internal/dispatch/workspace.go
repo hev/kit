@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hev/kit/internal/license"
 	"github.com/hev/kit/internal/platformops"
+	"github.com/hev/kit/pkg/license"
 )
 
 type WorkspaceConfig struct {

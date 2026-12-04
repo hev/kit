@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hev/kit/internal/license"
+	"github.com/hev/kit/pkg/license"
 	"github.com/spf13/cobra"
 )
 
