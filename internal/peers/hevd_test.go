@@ -56,7 +56,10 @@ func TestHEVDAuthFailureNoFallback(t *testing.T) {
 		t.Fatal(err, fallback)
 	}
 }
-func TestHEVDUnreachableFallbackReplaysStdin(t *testing.T) {
+
+// Rule: a configured endpoint that refuses the connection is an error; the
+// message is not replayed over SSH.
+func TestHEVDUnreachableNeverFallsBack(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -65,11 +68,12 @@ func TestHEVDUnreachableFallbackReplaysStdin(t *testing.T) {
 	ln.Close()
 	fallback := &recordingTransport{}
 	tr := HEVDTransport{Hosts: map[string]Endpoint{"remote": {URL: "http://" + addr, Token: "secret"}}, Fallback: fallback}
-	if err := tr.Execute(context.Background(), "remote", []string{"send", "desk", "-", "--from", "local/sender"}, strings.NewReader("body"), io.Discard, io.Discard); err != nil {
+	err = tr.Execute(context.Background(), "remote", []string{"send", "desk", "-", "--from", "local/sender"}, strings.NewReader("body"), io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "not falling back to ssh") || !strings.Contains(err.Error(), "not delivered") {
 		t.Fatal(err)
 	}
-	if fallback.host != "remote" || fallback.body != "body" {
-		t.Fatal(fallback)
+	if fallback.host != "" {
+		t.Fatal("unreachable hevd fell back to SSH", fallback)
 	}
 }
 func TestHEVDRealInboxAndRetry(t *testing.T) {
@@ -191,16 +195,30 @@ func TestStartListenerConfiguration(t *testing.T) {
 	}
 }
 
-func TestBadNetworkConfigFallsBackForSSHCommands(t *testing.T) {
+// Rule: a configuration that cannot be read cannot say whether a host has
+// an endpoint, so every remote verb is refused rather than sent over SSH.
+// Kept: a readable configuration without an endpoint for the host uses SSH.
+func TestBadNetworkConfigRefusesRatherThanSSH(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	os.WriteFile(path, []byte("[peers]\nlisten = 123\n"), 0600)
+	os.WriteFile(path, []byte("[peers]\nlisten = 123\ntoken = \"leaked-token-value\"\n"), 0600)
 	t.Setenv("HEV_CONFIG", path)
-	for _, args := range [][]string{{"ls", "--json"}, {"inbox", "--peek", "--json"}, {"send", "desk", "body", "--from", "local/sender"}} {
+	verbs := [][]string{{"ls", "--json"}, {"inbox", "--peek", "--json"}, {"send", "desk", "body", "--from", "local/sender"}}
+	for _, args := range verbs {
 		fallback := &recordingTransport{}
-		var warnings bytes.Buffer
-		err := (configuredTransport{fallback: fallback}).Execute(context.Background(), "remote", args, strings.NewReader(""), io.Discard, &warnings)
-		if err != nil || fallback.host != "remote" || !strings.Contains(warnings.String(), "warning:") {
-			t.Fatal(err, fallback, warnings.String())
+		err := (configuredTransport{fallback: fallback}).Execute(context.Background(), "remote", args, strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil || fallback.host != "" || !strings.Contains(err.Error(), "invalid peers configuration") {
+			t.Fatal(args, err, fallback)
+		}
+		if strings.Contains(err.Error(), "leaked-token-value") || strings.Contains(err.Error(), path) {
+			t.Fatal("configuration error leaks file contents or path:", err)
+		}
+	}
+	os.WriteFile(path, []byte("[peers.hosts.other]\nurl = \"http://127.0.0.1:1\"\ntoken = \"t\"\n"), 0600)
+	for _, args := range verbs {
+		fallback := &recordingTransport{}
+		err := (configuredTransport{fallback: fallback}).Execute(context.Background(), "remote", args, strings.NewReader(""), io.Discard, io.Discard)
+		if err != nil || fallback.host != "remote" {
+			t.Fatal(args, err, fallback)
 		}
 	}
 }

@@ -268,6 +268,18 @@ func rpcTransport(ctx context.Context, h Host, q Request) (Response, error) {
 		return Handle(q)
 	}
 	var r Response
+	via, ep, e := hostTransport(h, q)
+	if e != nil {
+		return r, e
+	}
+	if via == TransportHEVD {
+		r, e = hevdRPC(ctx, h, ep, q)
+		if !errors.Is(e, errHEVDNotServed) || h.Transport == TransportHEVD {
+			return r, e
+		}
+	}
+	ctx, cancel := sshDeadline(ctx, q.Action)
+	defer cancel()
 	b, e := json.Marshal(q)
 	if e != nil {
 		return r, e
@@ -285,6 +297,7 @@ func rpcTransport(ctx context.Context, h Host, q Request) (Response, error) {
 	}
 	remote := RemoteCommand(h, verb)
 	c := helperCommand(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=1", h.SSH, remote)
+	c.WaitDelay = 2 * time.Second
 	var errout strings.Builder
 	c.Stderr = &errout
 	c.Stdin = bytes.NewReader(b)

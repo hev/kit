@@ -161,6 +161,10 @@ no external peers program is required. Use `hev peers read` to see what another
 agent is doing and `hev peers send` to coordinate before touching shared work.
 See [peers](https://hevkit.com/docs/peers).
 
+Hosts with a hevd endpoint (`[peers.hosts.NAME]`) are reached through hevd for
+peer sends and dispatch reads, with a 15 s bound and no SSH fallback; see
+[`docs/transport.md`](docs/transport.md) for the transport matrix.
+
 ## Native FOH harness (optional)
 
 `hev foh` is an optional front-of-house harness built into `hev`: a lean Go

@@ -23,6 +23,9 @@ type Host struct {
 	OS             string   `toml:"os"`
 	PathPrefix     []string `toml:"path_prefix"`
 	Namespace      string   `toml:"namespace"`
+	// Transport is "" (hevd where served, else SSH), "hevd" or "ssh" (the
+	// explicit legacy path). See transport.go.
+	Transport string `toml:"transport"`
 }
 type ValidationConfig struct {
 	AllowSameHost bool   `toml:"allow_same_host"`

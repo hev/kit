@@ -59,22 +59,43 @@ func TestHEVDRunInboxLiveAndEnded(t *testing.T) {
 	}
 }
 
-func TestHEVDFallbackNoticeOnce(t *testing.T) {
+// Rule: with a hevd endpoint configured, neither a refused nor a blackholed
+// endpoint runs ssh, and a blackholed one fails within its bound.
+func TestHEVDConfiguredNeverRunsSSH(t *testing.T) {
 	bin := t.TempDir()
+	marker := filepath.Join(bin, "ssh-called")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\ncat >/dev/null\nprintf '{\"log\":\"\"}\\n'\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n: > '"+marker+"'\ncat >/dev/null\nprintf '{\"log\":\"\"}\\n'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := ln.Addr().String()
-	ln.Close()
-	var notices bytes.Buffer
-	tr := HEVDTransport{Hosts: map[string]Endpoint{"remote": {URL: "http://" + addr, Token: "secret"}}, Fallback: SSHTransport{}}
-	err = tr.Execute(context.Background(), "remote", []string{"send", "desk", "body", "--from", "local/sender"}, strings.NewReader(""), io.Discard, &notices)
-	if err != nil || strings.Count(notices.String(), "using ssh") != 1 || strings.Count(notices.String(), "\n") != 1 {
-		t.Fatal(err, notices.String())
+	refused := closed.Addr().String()
+	closed.Close()
+	blackhole := testenv.Blackhole(t)
+	defer testenv.ShortHEVDBounds(t)()
+	for _, addr := range []string{refused, blackhole} {
+		tr := HEVDTransport{Hosts: map[string]Endpoint{"remote": {URL: "http://" + addr, Token: "secret"}}, Fallback: SSHTransport{}}
+		start := time.Now()
+		err = tr.Execute(context.Background(), "remote", []string{"send", "desk", "body", "--from", "local/sender"}, strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "not falling back to ssh") {
+			t.Fatal(addr, err)
+		}
+		if took := time.Since(start); took > 3*time.Second {
+			t.Fatalf("hevd send to %s took %v, past its bound", addr, took)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("ssh ran for a configured hevd endpoint")
+	}
+	// Kept: a host with no endpoint still uses the explicit SSH path.
+	tr := HEVDTransport{Hosts: map[string]Endpoint{}, Fallback: SSHTransport{Quiet: true}}
+	if err := tr.Execute(context.Background(), "remote", []string{"send", "desk", "body", "--from", "local/sender"}, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("host without an endpoint did not use ssh")
 	}
 }

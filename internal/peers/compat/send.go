@@ -252,6 +252,9 @@ func (p *P) cmdSend(args []string) {
 			flags = append(flags, "--force")
 		}
 		flags = append(flags, forwarded...)
+		if p.sendHEVD(host, target, w, message, metadata, replyTo) {
+			return
+		}
 		if p.snapshot(host) != nil && !contains(p.peerHosts(), host) {
 			p.snapshotSend(host, append([]string{target, "-"}, flags...), message)
 			return
