@@ -66,12 +66,12 @@ func TestDrainCoalescesNewestFirstAndBoundsConcurrentPosts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	for i := 1; i <= 10; i++ {
-		rows := make([]syncRow, kitapi.MaxBatchRows/2)
+		rows := make([]syncRow, 16) // two files fill one 32-row request
 		for j := range rows {
 			rows[j] = syncRow{ID: fmt.Sprintf("%d/%d", i, j), SessionID: fmt.Sprint(i), End: int64(11 - i)}
 		}
 		// Enqueue earlier activity last, as a newest-first scanner would.
-		// Sessions are not embedded, so they coalesce to the contract cap.
+		// Small files coalesce in pairs up to combineLimit's 32 rows.
 		if err := EnqueueRows(o, KindSessions, rows); err != nil {
 			t.Fatal(err)
 		}
@@ -80,8 +80,8 @@ func TestDrainCoalescesNewestFirstAndBoundsConcurrentPosts(t *testing.T) {
 	release := make(chan struct{})
 	var calls, active, peak atomic.Int32
 	client := ingestFixture(t, func(w http.ResponseWriter, r *http.Request, rows []syncRow) {
-		if len(rows) != kitapi.MaxBatchRows {
-			t.Errorf("got %d rows, want %d", len(rows), kitapi.MaxBatchRows)
+		if len(rows) != 32 {
+			t.Errorf("got %d rows, want 32", len(rows))
 		}
 		call := calls.Add(1)
 		pending := r.Header.Get("X-Kit-Sync-Pending-Batches")
@@ -90,7 +90,7 @@ func TestDrainCoalescesNewestFirstAndBoundsConcurrentPosts(t *testing.T) {
 			t.Errorf("unexpected progress headers")
 		}
 		if call == 1 {
-			if len(rows) == kitapi.MaxBatchRows && (rows[0].SessionID != "1" || rows[len(rows)/2].SessionID != "2") {
+			if len(rows) == 32 && (rows[0].SessionID != "1" || rows[len(rows)/2].SessionID != "2") {
 				t.Error("first coalesced upload skipped newer sessions")
 			}
 			if pending != "10" || sessions != "10" {
@@ -117,7 +117,7 @@ func TestDrainCoalescesNewestFirstAndBoundsConcurrentPosts(t *testing.T) {
 	result := make(chan error, 1)
 	go func() {
 		res, err := o.Drain(ctx, client, nil)
-		if err == nil && (res.Sent != 10 || res.Pending != 0 || res.Rows != 5*kitapi.MaxBatchRows) {
+		if err == nil && (res.Sent != 10 || res.Pending != 0 || res.Rows != 160) {
 			err = fmt.Errorf("bad drain result: %+v", res)
 		}
 		result <- err
@@ -143,7 +143,7 @@ func TestDrainCoalescesNewestFirstAndBoundsConcurrentPosts(t *testing.T) {
 
 func TestDrainCoalescesWithinEncodedByteLimitAndRefusesOversizedFile(t *testing.T) {
 	o := syncOutbox(t)
-	for i, size := range []int{kitapi.MaxBatchBytes, 2 << 20, 1 << 20, 1 << 20} {
+	for i, size := range []int{kitapi.MaxBatchBytes, 100 << 10, 100 << 10, 80 << 10} {
 		body, err := json.Marshal(map[string][]syncRow{"rows": {{ID: fmt.Sprint(i), End: int64(i), Text: strings.Repeat("x", size)}}})
 		if err != nil {
 			t.Fatal(err)

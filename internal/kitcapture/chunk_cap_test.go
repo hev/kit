@@ -125,20 +125,25 @@ func sortedIDs(rows ...[]syncRow) []string {
 	return out
 }
 
-// Rule: chunk uploads coalesce small files but never past
-// layer.MaxEmbeddedWriteRows; blocks and sessions keep coalescing to
-// kitapi.MaxBatchRows.
-func TestDrainCoalescesChunksToEmbeddingCapAndOthersToContractCap(t *testing.T) {
-	const files, perFile = 10, 50 // 500 rows of each kind
+// Rule: every kind coalesces small files into one request but never past
+// combineLimit (32 rows, under layer.MaxEmbeddedWriteRows for chunks), and
+// a file over the limit (50 rows) is never combined: it goes as 32 + 18.
+func TestDrainCoalescesUploadsToCombineLimit(t *testing.T) {
+	const files = 10
 	for _, tc := range []struct {
-		kind string
-		want []int
+		kind    string
+		perFile int
+		want    []int
 	}{
-		{KindChunks, []int{200, 200, 100}},
-		{KindBlocks, []int{500}},
-		{KindSessions, []int{500}},
+		{KindChunks, 10, []int{30, 30, 30, 10}},
+		{KindBlocks, 10, []int{30, 30, 30, 10}},
+		{KindSessions, 10, []int{30, 30, 30, 10}},
+		{KindChunks, 50, []int{32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18}},
+		{KindBlocks, 50, []int{32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18}},
+		{KindSessions, 50, []int{32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18}},
 	} {
-		t.Run(tc.kind, func(t *testing.T) {
+		perFile := tc.perFile
+		t.Run(fmt.Sprintf("%s/%d", tc.kind, perFile), func(t *testing.T) {
 			o := syncOutbox(t)
 			var all [][]syncRow
 			for i := range files {
@@ -193,8 +198,9 @@ func TestEnqueueRowsCapsChunkFiles(t *testing.T) {
 }
 
 // Rule: a legacy chunk file with more rows than the embedding cap (up to
-// kitapi.MaxBatchRows) is accepted and drained as several <=200-row
-// requests, with no row dropped; the file is removed only once all succeed.
+// kitapi.MaxBatchRows) is accepted and drained as several requests within
+// combineLimit, with no row dropped; the file is removed only once all
+// succeed.
 func TestDrainSplitsLegacyOversizedChunkFile(t *testing.T) {
 	o := syncOutbox(t)
 	legacy := rowsFor("legacy", kitapi.MaxBatchRows, 2)
@@ -212,7 +218,7 @@ func TestDrainSplitsLegacyOversizedChunkFile(t *testing.T) {
 			t.Fatalf("a request carried %d chunk rows: %v", n, sizes)
 		}
 	}
-	if !reflect.DeepEqual(sizes, []int{200, 200, 100, 30}) {
+	if !reflect.DeepEqual(sizes, []int{32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 30, 20}) {
 		t.Fatalf("request sizes=%v", sizes)
 	}
 	if !reflect.DeepEqual(f.ids(KindChunks), sortedIDs(legacy, small)) {
@@ -224,7 +230,8 @@ func TestDrainSplitsLegacyOversizedChunkFile(t *testing.T) {
 }
 
 // Rule: a transient failure partway through a split keeps the legacy file
-// queued; the next drain resends it and then removes it.
+// queued; the next drain resends it and then removes it. (502 is not a
+// timeout, so the part is not halved; TestDrainHalves* cover 503.)
 func TestDrainKeepsSplitChunkFileOnTransientFailure(t *testing.T) {
 	o := syncOutbox(t)
 	legacy := rowsFor("legacy", kitapi.MaxBatchRows, 1)
@@ -232,12 +239,12 @@ func TestDrainKeepsSplitChunkFileOnTransientFailure(t *testing.T) {
 	f, client := newCapFixture(t)
 	f.status = func(_ string, call int) int {
 		if call == 2 {
-			return http.StatusServiceUnavailable
+			return http.StatusBadGateway
 		}
 		return 0
 	}
 	if _, err := o.Drain(t.Context(), client, nil); err == nil {
-		t.Fatal("drain succeeded through a 503")
+		t.Fatal("drain succeeded through a 502")
 	}
 	if names, _ := o.Pending(); len(names) != 1 {
 		t.Fatalf("legacy file not kept: pending=%d", len(names))
@@ -285,7 +292,7 @@ func TestDrainStillRefusesMalformedAndOverContractChunkFiles(t *testing.T) {
 	}
 
 	o = syncOutbox(t)
-	writeLegacy(t, o, KindChunks, rowsFor("legacy", 300, 1))
+	writeLegacy(t, o, KindChunks, rowsFor("legacy", 60, 1))
 	f, client = newCapFixture(t)
 	f.status = func(_ string, call int) int {
 		if call == 2 {
@@ -297,7 +304,7 @@ func TestDrainStillRefusesMalformedAndOverContractChunkFiles(t *testing.T) {
 	if err != nil || res.Sent != 0 || res.Failed != 1 || res.Pending != 0 {
 		t.Fatalf("refused split drain=%+v err=%v", res, err)
 	}
-	if got := f.sizes(KindChunks); !reflect.DeepEqual(got, []int{200, 100}) {
+	if got := f.sizes(KindChunks); !reflect.DeepEqual(got, []int{32, 28}) {
 		t.Fatalf("request sizes=%v", got)
 	}
 	if _, err := os.Stat(filepath.Join(o.Dir(), "failed")); err != nil {

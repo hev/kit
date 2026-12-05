@@ -56,7 +56,11 @@ func (c *Client) ReportSync(ctx context.Context, p SyncProgress) {
 // PostSyncBatch sends trace rows with the queue snapshot. Rejected indices
 // allow callers to retain the source files that contain refused rows.
 func (c *Client) PostSyncBatch(ctx context.Context, kind string, body []byte, p SyncProgress) (int, []int, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	timeout := 30 * time.Second
+	if c.SyncTimeout > 0 && c.SyncTimeout < timeout {
+		timeout = c.SyncTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	p.idempotencyKey = BatchKey(kind, body)
 	raw, err := c.doRaw(ctx, "POST", "/v1/traces/"+kind, nil, body, &p)
