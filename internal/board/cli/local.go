@@ -27,10 +27,10 @@ var local http.Handler
 // localDir is the directory local works on, for whoami.
 var localDir string
 
-// connect decides between a server and this host's files. A machine set up
+// connectWithFiles decides between a server and this host's files. A machine set up
 // for Layer whose shell has no key (storagemode's NoKeyError) talks to its
 // server, which holds the key, as before.
-func connect() error {
+func connectWithFiles(open func(string) error) error {
 	local, localDir = nil, ""
 	if KitClient != nil || settings.Current.URLSet {
 		return nil
@@ -41,7 +41,11 @@ func connect() error {
 	if err != nil || r.Mode != storagemode.Filesystem {
 		return nil
 	}
-	st, err := store.NewFiles(settings.Dir())
+	return open(settings.Dir())
+}
+
+func connectFiles(path string) error {
+	st, err := store.NewFiles(path)
 	if err != nil {
 		return err
 	}
@@ -129,16 +133,27 @@ func workspaceStore(w workspace.Selection) (*store.Store, error) {
 }
 
 func connectWorkspace(w workspace.Selection) error {
+	return connectWorkspaceWithFiles(w, connectFiles)
+}
+
+func connectWorkspaceWithFiles(w workspace.Selection, open func(string) error) error {
 	if !w.IsolatedStorage() {
-		return connect()
+		return connectWithFiles(open)
 	}
 	local, localDir = nil, ""
 	if settings.Current.URLSet {
 		return nil
 	}
-	st, err := workspaceStore(w)
+	key, err := layerenv.WorkspaceKey(w)
 	if err != nil {
 		return err
 	}
-	return connectStore(st)
+	if key == "" {
+		return open(settings.Dir())
+	}
+	cl, err := layer.WithKey(key)
+	if err != nil {
+		return err
+	}
+	return connectStore(store.New(cl))
 }

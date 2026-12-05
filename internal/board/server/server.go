@@ -127,6 +127,8 @@ func (s *Server) routes() {
 	s.handle("POST /api/canvas", s.apiCanvas)
 	s.handle("GET /api/blobs", s.apiBlobLimits)
 	s.handle("POST /api/blobs", s.apiBlob)
+	// The API path also works through the hosted /v1/board proxy.
+	s.handle("GET /api/blobs/{sha256}", s.blobFile)
 	s.handle("GET /blob/{sha256}", s.blobFile)
 	s.handle("GET /c/_/{file}", s.canvasKit)
 	s.handle("GET /c/{id}", func(w http.ResponseWriter, r *http.Request) {

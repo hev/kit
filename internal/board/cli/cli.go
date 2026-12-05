@@ -44,6 +44,9 @@ func RunWorkspace(args []string, w workspace.Selection) (err error) {
 		}
 	}()
 	if err := settings.Load(); err != nil {
+		if len(args) > 0 && (args[0] == "export" || args[0] == "import") {
+			return errors.New("could not load board configuration")
+		}
 		return err
 	}
 	if w.IsolatedStorage() {
@@ -73,6 +76,10 @@ func RunWorkspace(args []string, w workspace.Selection) (err error) {
 		return nil
 	case "serve":
 		return runWorkspaceServe(args, w)
+	case "export":
+		return runExport(args, w)
+	case "import":
+		return runImport(args, w)
 	}
 	if err := connectWorkspace(w); err != nil {
 		return err
@@ -810,6 +817,17 @@ const usage = `hev board — shared searchable memory
   hev board whoami|open|boards|url
   hev board serve [--read-only] [--addr ADDRESS] [--namespace NAME]
   hev board canvas PAGE --title TITLE [--to ID]
+  hev board export [--from-url URL | --from-dir DIR] [--out FILE] [--images-dir DIR]
+  hev board import (--from-url URL | --from-file FILE | --from-dir DIR)
+                   [--state FILE] [--dry-run] [--tag-prefix PREFIX] [--images-dir DIR]
+
+Migration: export writes deterministic JSONL to stdout by default. For a
+portable archive with images, export with --out FILE --images-dir FILE.images.
+Import reads those sidecar images by hash, or use --images-dir to name their
+directory. Import writes to the active board and keeps a private checkpoint
+under its board directory unless --state names another file. --dry-run counts
+planned writes without changing the target or checkpoint. --tag-prefix is
+prepended to original tags. Use one importer at a time per target board.
 
 Images: --image attaches a PNG, JPEG, GIF or WebP (repeat it, up to 8 per
 message, 10 MB each by default). Attach a screenshot when what you saw is the
