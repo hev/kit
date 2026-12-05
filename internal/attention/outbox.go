@@ -16,6 +16,7 @@ import (
 
 	"github.com/hev/kit/internal/hooks"
 	"github.com/hev/kit/internal/platformops"
+	"github.com/hev/kit/internal/workspace"
 )
 
 // Delivery states of a Slack post.
@@ -54,6 +55,10 @@ type Delivery struct {
 	// becomes uncertain rather than being repeated.
 	Sending   time.Time `json:"sending,omitzero"`
 	Delivered time.Time `json:"delivered,omitzero"`
+	// Workspace and Route name a [workspaces.<ws>.slack.channels.<route>]
+	// delivery; both are empty for [notify.slack].
+	Workspace string `json:"workspace,omitempty"`
+	Route     string `json:"route,omitempty"`
 }
 
 // Record is a notice's durable outbox entry, keyed by notice ID. Its
@@ -68,6 +73,52 @@ type Record struct {
 	// include the notice's; SlackSkip then says which.
 	Slack     *Delivery `json:"slack,omitempty"`
 	SlackSkip string    `json:"slack_skip,omitempty"`
+	// Routes are the deliveries after Slack when a workspace has more than
+	// one notify channel taking the notice's kind.
+	Routes []*Delivery `json:"routes,omitempty"`
+}
+
+// slots is how many deliveries the record has.
+func (r *Record) slots() int {
+	if r.Slack == nil {
+		return 0
+	}
+	return 1 + len(r.Routes)
+}
+
+// slot is delivery i: 0 is Slack, then Routes.
+func (r *Record) slot(i int) *Delivery {
+	switch {
+	case i == 0:
+		return r.Slack
+	case i > 0 && i-1 < len(r.Routes):
+		return r.Routes[i-1]
+	}
+	return nil
+}
+
+// deliveries lists every delivery.
+func (r *Record) deliveries() []*Delivery {
+	var out []*Delivery
+	for i := 0; i < r.slots(); i++ {
+		if d := r.slot(i); d != nil {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// shown is the delivery a run's status names: the one most in need of
+// attention.
+func (r *Record) shown() *Delivery {
+	rank := map[string]int{StatusDelivered: 1, StatusQueued: 2, StatusFailed: 3, StatusUncertain: 4}
+	var best *Delivery
+	for _, d := range r.deliveries() {
+		if best == nil || rank[d.Status] > rank[best.Status] || (d.Status == best.Status && d.Attempts > best.Attempts) {
+			best = d
+		}
+	}
+	return best
 }
 
 // RootEnv overrides the outbox directory.
@@ -90,6 +141,12 @@ type Emitter struct {
 	Root      string
 	Config    Config
 	ConfigErr error
+	// Workspaces are this host's workspaces; one whose Slack table has notify
+	// channels takes its notices instead of [notify.slack].
+	Workspaces   map[string]workspace.Workspace
+	WorkspaceErr error
+	// Workspace is the workspace of a notice that names none.
+	Workspace string
 	Post      Poster
 	Token     func(ctx context.Context, ref string) (string, error)
 	// Hooks runs run-lifecycle handlers; nil uses hev-hook-NAME on PATH.
@@ -105,7 +162,93 @@ func Default() *Emitter {
 		return &Emitter{Root: filepath.Join(os.TempDir(), "hev-attention-test-"+fmt.Sprint(os.Getpid())), Hooks: func(context.Context, string, []byte) {}}
 	}
 	cfg, err := LoadConfig(ConfigPath())
-	return &Emitter{Root: Root(), Config: cfg, ConfigErr: err}
+	e := &Emitter{Root: Root(), Config: cfg, ConfigErr: err}
+	e.loadWorkspaces(ConfigPath())
+	return e
+}
+
+// loadWorkspaces reads the workspaces' Slack tables and the workspace this
+// process runs in.
+func (e *Emitter) loadWorkspaces(path string) {
+	wc, err := workspace.Read(path)
+	if err != nil {
+		e.WorkspaceErr = err
+		return
+	}
+	e.Workspaces = wc.Workspaces
+	cwd, _ := os.Getwd()
+	if sel, err := wc.Resolve("", cwd); err == nil {
+		e.Workspace = sel.Name
+	}
+}
+
+// target is where one delivery posts.
+type target struct {
+	Channel, Token, Tag string
+}
+
+// target resolves a delivery against the current config: nil when its
+// channel is no longer configured to take notices (it is then not posted).
+func (e *Emitter) target(d *Delivery) *target {
+	if d.Route == "" {
+		s := e.Config.Slack
+		if s == nil {
+			return nil
+		}
+		return &target{Channel: s.Channel, Token: s.Token, Tag: s.Tag}
+	}
+	w, ok := e.Workspaces[d.Workspace]
+	if !ok || w.Slack == nil || w.Slack.Token == "" {
+		return nil
+	}
+	c, ok := w.Slack.Channels[d.Route]
+	if !ok || c.ID != d.Channel || !workspace.HasCapability(c.Capabilities, workspace.CapabilityNotify) {
+		return nil
+	}
+	return &target{Channel: c.ID, Token: w.Slack.Token, Tag: c.Tag}
+}
+
+// routes picks a notice's deliveries. A workspace whose Slack table has
+// notify channels owns its notices: they go to those of its channels whose
+// kinds include the notice's, with its bot token, and never to a channel
+// without notify. A workspace without notify channels (or none at all) uses
+// [notify.slack].
+func (e *Emitter) routes(n Notice) ([]*Delivery, string) {
+	ws := n.Workspace
+	if ws == "" {
+		ws = e.Workspace
+	}
+	if w, ok := e.Workspaces[ws]; ok && w.Slack != nil {
+		if roles := w.Slack.NotifyChannels(); len(roles) > 0 {
+			var out []*Delivery
+			for _, role := range roles {
+				if c := w.Slack.Channels[role]; c.Wants(n.Event) {
+					out = append(out, &Delivery{Status: StatusQueued, Channel: c.ID, Workspace: ws, Route: role})
+				}
+			}
+			if len(out) == 0 {
+				return nil, "kind not in workspace " + ws + " notify channels' kinds"
+			}
+			return out, ""
+		}
+	}
+	switch s := e.Config.Slack; {
+	case s == nil:
+		return nil, "not configured"
+	case !s.Wants(n.Event):
+		return nil, "kind not in [notify.slack] kinds"
+	}
+	return []*Delivery{{Status: StatusQueued, Channel: e.Config.Slack.Channel}}, ""
+}
+
+// hasRoutes reports whether any workspace posts its own notices.
+func (e *Emitter) hasRoutes() bool {
+	for _, w := range e.Workspaces {
+		if len(w.Slack.NotifyChannels()) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Emitter) now() time.Time {
@@ -212,13 +355,13 @@ func (e *Emitter) emit(ctx context.Context, n Notice, stateDir string, post bool
 	// Every recorded notice says who it is for, and so does its hook event.
 	n = n.attributed()
 	rec := Record{Notice: n, StateDir: stateDir, Created: e.now(), Hooks: e.now()}
-	switch s := e.Config.Slack; {
-	case s == nil:
-		rec.SlackSkip = "not configured"
-	case !s.Wants(n.Event):
-		rec.SlackSkip = "kind not in [notify.slack] kinds"
-	default:
-		rec.Slack = &Delivery{Status: StatusQueued, Channel: s.Channel}
+	if ds, skip := e.routes(n); len(ds) > 0 {
+		rec.Slack, rec.Routes = ds[0], ds[1:]
+		if len(rec.Routes) == 0 {
+			rec.Routes = nil
+		}
+	} else {
+		rec.SlackSkip = skip
 	}
 	err = writeJSON(path, rec)
 	unlock()
@@ -250,12 +393,25 @@ func (e *Emitter) Flush(ctx context.Context) int {
 		}
 		path := filepath.Join(e.Root, "outbox", ent.Name())
 		var r Record
-		if readJSON(path, &r) != nil || r.Slack == nil || r.Slack.Status != StatusQueued {
+		if readJSON(path, &r) != nil {
 			continue
 		}
-		if e.deliver(ctx, path) == nil {
-			if readJSON(path, &r) == nil && r.Slack != nil && r.Slack.Status == StatusDelivered {
-				delivered++
+		var queued []int
+		for i := 0; i < r.slots(); i++ {
+			if d := r.slot(i); d != nil && d.Status == StatusQueued {
+				queued = append(queued, i)
+			}
+		}
+		if len(queued) == 0 {
+			continue
+		}
+		_ = e.deliver(ctx, path)
+		var after Record
+		if readJSON(path, &after) == nil {
+			for _, i := range queued {
+				if d := after.slot(i); d != nil && d.Status == StatusDelivered {
+					delivered++
+				}
 			}
 		}
 	}
@@ -266,7 +422,21 @@ func (e *Emitter) Flush(ctx context.Context) int {
 // once per notice ID: a post that may have reached Slack is never sent again,
 // even across a crash and restart (see Delivery.Sending).
 func (e *Emitter) deliver(ctx context.Context, path string) error {
-	s := e.Config.Slack
+	var rec Record
+	if err := readJSON(path, &rec); err != nil {
+		return err
+	}
+	var first error
+	for i := 0; i < rec.slots(); i++ {
+		if err := e.deliverSlot(ctx, path, i); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// deliverSlot posts delivery i of a record.
+func (e *Emitter) deliverSlot(ctx context.Context, path string, slot int) error {
 	unlock, err := e.lock()
 	if err != nil {
 		return err
@@ -277,7 +447,7 @@ func (e *Emitter) deliver(ctx context.Context, path string) error {
 		return err
 	}
 	now := e.now()
-	d := rec.Slack
+	d := rec.slot(slot)
 	if d == nil || d.Status != StatusQueued || d.NextAttempt.After(now) || d.Lease.After(now) {
 		unlock()
 		return nil
@@ -293,6 +463,7 @@ func (e *Emitter) deliver(ctx context.Context, path string) error {
 		}
 		return err
 	}
+	s := e.target(d)
 	if s == nil {
 		// Configured when queued, not now: keep it for a host that has it.
 		unlock()
@@ -309,7 +480,7 @@ func (e *Emitter) deliver(ctx context.Context, path string) error {
 	// Everything that can fail before the request is a definite miss.
 	tok, err := e.token(ctx, s.Token)
 	if err != nil {
-		return e.settle(path, "", "", err)
+		return e.settle(path, slot, "", "", err)
 	}
 
 	// Commit to sending: from here a stopped process leaves an unknown
@@ -318,24 +489,24 @@ func (e *Emitter) deliver(ctx context.Context, path string) error {
 		return err
 	}
 	var cur Record
-	if err = readJSON(path, &cur); err != nil || cur.Slack == nil || !cur.Slack.Lease.Equal(lease) || cur.Slack.Status != StatusQueued {
+	if err = readJSON(path, &cur); err != nil || cur.slot(slot) == nil || !cur.slot(slot).Lease.Equal(lease) || cur.slot(slot).Status != StatusQueued {
 		// Another sender took it over; leave it to them.
 		unlock()
 		return err
 	}
-	cur.Slack.Sending = e.now()
+	cur.slot(slot).Sending = e.now()
 	err = writeJSON(path, cur)
 	unlock()
 	if err != nil {
 		return err
 	}
 
-	channel, ts, postErr := e.post(ctx, s, rec, tok)
-	return e.settle(path, channel, ts, postErr)
+	channel, ts, postErr := e.post(ctx, s, d, rec, tok)
+	return e.settle(path, slot, channel, ts, postErr)
 }
 
 // settle records a post's answer and releases its lease.
-func (e *Emitter) settle(path, channel, ts string, postErr error) error {
+func (e *Emitter) settle(path string, slot int, channel, ts string, postErr error) error {
 	unlock, err := e.lock()
 	if err != nil {
 		return err
@@ -345,7 +516,7 @@ func (e *Emitter) settle(path, channel, ts string, postErr error) error {
 	if err = readJSON(path, &cur); err != nil {
 		return err
 	}
-	d := cur.Slack
+	d := cur.slot(slot)
 	if d == nil {
 		return postErr
 	}
@@ -400,17 +571,26 @@ type thread struct {
 // ThreadFile is the thread record's name in a run or orchestrator directory.
 const ThreadFile = "slack-thread.json"
 
-func (e *Emitter) threadPath(rec Record) string {
+// threadPath keeps one thread per destination: [notify.slack]'s in
+// ThreadFile, each workspace channel's in slack-thread.WS.ROUTE.json.
+func (e *Emitter) threadPath(rec Record, d *Delivery) string {
 	if rec.StateDir != "" {
+		if d.Route != "" && workspace.ValidName(d.Workspace) && workspace.ValidName(d.Route) {
+			return filepath.Join(rec.StateDir, "slack-thread."+d.Workspace+"."+d.Route+".json")
+		}
 		return filepath.Join(rec.StateDir, ThreadFile)
 	}
-	sum := sha256.Sum256([]byte(rec.Notice.Thread))
+	key := rec.Notice.Thread
+	if d.Route != "" {
+		key += "\x00" + d.Workspace + "\x00" + d.Route
+	}
+	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(e.Root, "threads", hex.EncodeToString(sum[:16])+".json")
 }
 
-func (e *Emitter) post(ctx context.Context, s *Slack, rec Record, tok string) (string, string, error) {
+func (e *Emitter) post(ctx context.Context, s *target, d *Delivery, rec Record, tok string) (string, string, error) {
 	text := rec.Notice.Message(s.Tag)
-	tp := e.threadPath(rec)
+	tp := e.threadPath(rec, d)
 	var th thread
 	if readJSON(tp, &th) != nil || th.Configured != s.Channel || th.Key != rec.Notice.Thread {
 		th = thread{}
@@ -466,7 +646,7 @@ func writeStatus(dir string, rec Record) {
 	var list []Entry
 	_ = readJSON(p, &list)
 	ent := Entry{ID: rec.Notice.ID, Event: rec.Notice.Event, Source: rec.Notice.Source, Time: rec.Created, Message: strings.SplitN(rec.Notice.Message(""), "\n", 2)[0], Slack: rec.SlackSkip}
-	if d := rec.Slack; d != nil {
+	if d := rec.shown(); d != nil {
 		ent.Slack, ent.Attempts, ent.Error, ent.NextAttempt = d.Status, d.Attempts, d.Error, d.NextAttempt
 	}
 	replaced := false
@@ -540,22 +720,24 @@ func (e *Emitter) Summarize() Summary {
 		if readJSON(filepath.Join(e.Root, "outbox", ent.Name()), &r) != nil || r.Slack == nil {
 			continue
 		}
-		switch r.Slack.Status {
-		case StatusDelivered:
-			s.Delivered++
-		case StatusFailed:
-			s.Failed++
-		case StatusUncertain:
-			s.Uncertain++
-		case StatusQueued:
-			if r.Slack.Attempts > 0 {
-				s.Retrying++
-			} else {
-				s.Queued++
+		for _, d := range r.deliveries() {
+			switch d.Status {
+			case StatusDelivered:
+				s.Delivered++
+			case StatusFailed:
+				s.Failed++
+			case StatusUncertain:
+				s.Uncertain++
+			case StatusQueued:
+				if d.Attempts > 0 {
+					s.Retrying++
+				} else {
+					s.Queued++
+				}
 			}
-		}
-		if r.Slack.Error != "" && r.Created.After(lastTime) {
-			lastTime, s.LastError = r.Created, r.Slack.Error
+			if d.Error != "" && r.Created.After(lastTime) {
+				lastTime, s.LastError = r.Created, d.Error
+			}
 		}
 	}
 	return s
@@ -563,15 +745,31 @@ func (e *Emitter) Summarize() Summary {
 
 // Describe is the one-line transport status for hev s.
 func (e *Emitter) Describe() string {
+	line := e.describe()
+	if e.WorkspaceErr != nil {
+		line += "; workspace slack: " + OneLine(e.WorkspaceErr.Error(), 120)
+	}
+	return line
+}
+
+func (e *Emitter) describe() string {
 	if e.ConfigErr != nil {
 		return "notify: " + OneLine(e.ConfigErr.Error(), 200)
 	}
 	s := e.Config.Slack
-	if s == nil {
+	routes := e.describeRoutes()
+	if s == nil && routes == "" {
 		return "notify: no [notify.slack] on this host; notices reach owners through peers (or notices pull)"
 	}
 	sum := e.Summarize()
-	line := fmt.Sprintf("notify: slack to %s (%s): %d delivered", s.Channel, strings.Join(s.Kinds, ","), sum.Delivered)
+	var dest []string
+	if s != nil {
+		dest = append(dest, fmt.Sprintf("%s (%s)", s.Channel, strings.Join(s.Kinds, ",")))
+	}
+	if routes != "" {
+		dest = append(dest, routes)
+	}
+	line := fmt.Sprintf("notify: slack to %s: %d delivered", strings.Join(dest, "; "), sum.Delivered)
 	if sum.Queued > 0 {
 		line += fmt.Sprintf(", %d queued", sum.Queued)
 	}
@@ -588,6 +786,28 @@ func (e *Emitter) Describe() string {
 		line += "; last error: " + sum.LastError
 	}
 	return line
+}
+
+// describeRoutes names each workspace's notify channels: "workspace hev
+// ops (needs-you,ready)".
+func (e *Emitter) describeRoutes() string {
+	var names []string
+	for name, w := range e.Workspaces {
+		if len(w.Slack.NotifyChannels()) > 0 {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	var parts []string
+	for _, name := range names {
+		s := e.Workspaces[name].Slack
+		var chans []string
+		for _, role := range s.NotifyChannels() {
+			chans = append(chans, role+" ("+strings.Join(s.Channels[role].ChannelKinds(), ",")+")")
+		}
+		parts = append(parts, "workspace "+name+" "+strings.Join(chans, ", "))
+	}
+	return strings.Join(parts, "; ")
 }
 
 func readJSON(p string, v any) error {
@@ -639,7 +859,7 @@ func Queue(n Notice, stateDir string) error {
 // Flush retries this host's due posts under a deadline.
 func Flush(ctx context.Context) int {
 	e := Default()
-	if e.Config.Slack == nil {
+	if e.Config.Slack == nil && !e.hasRoutes() {
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
