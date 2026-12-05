@@ -572,6 +572,7 @@ func init() {
 	queryCmd.Flags().StringVar(&queryContext, "context", "", "Only chunks from dispatch worker sessions given this context bundle digest")
 	queryCmd.Flags().StringVar(&queryNamespace, "namespace", "", "Layer namespace (default $HEVLAYER_NAMESPACE or hev-traces)")
 	queryCmd.Flags().IntVar(&queryTopK, "top", 8, "results to return")
+	addLimitAlias(queryCmd, &queryTopK)
 	queryCmd.Flags().StringVar(&queryPlan, "plan", "", "only chunks from this plan")
 	queryCmd.Flags().StringVar(&queryWorkdir, "workdir", "", "only chunks from this working directory")
 	queryCmd.Flags().StringVar(&queryHost, "host", "", "only chunks captured on this machine")

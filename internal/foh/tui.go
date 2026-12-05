@@ -36,6 +36,7 @@ const (
 	entryCard
 	entrySystem
 	entryError
+	entryThinking // reasoning: "○ Thought for Ns (summary…)"
 )
 
 type entry struct {
@@ -45,6 +46,10 @@ type entry struct {
 	card    *Card
 	callID  string
 	running bool
+	failed  bool // a finished tool call that errored or was interrupted
+
+	started time.Time     // entryThinking: when reasoning began
+	elapsed time.Duration // entryThinking: how long the model reasoned
 
 	cacheText   string
 	cacheWidth  int
@@ -97,7 +102,12 @@ type TUI struct {
 	watched       []watchedRun
 	watchedSteers []watchedSteer
 	peerActivity  string
+	peerAt        time.Time
 	peerBusy      bool
+	thinkTail     string // the latest live reasoning text, for the ticker
+	stepStart     int    // first entry of the current model request
+	tickerIdx     int
+	tickerPending bool
 	peerLog       []peerExchange
 	pendingAuto   []string
 	callArgs      map[string]struct{ tool, action, args string }
@@ -291,9 +301,20 @@ func waitEvent(ch <-chan Event) tea.Cmd {
 	}
 }
 
-// Update handles keys, agent events and overlays.
+// Update handles keys, agent events and overlays, then starts the ticker
+// when it has more than one item to rotate through.
 func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := m.update(msg)
+	if tick := m.ensureTicker(); tick != nil {
+		cmd = tea.Batch(cmd, tick)
+	}
+	return model, cmd
+}
+
+func (m *TUI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tickerTickMsg:
+		return m, m.advanceTicker()
 	case nativePeerTick:
 		return m, m.receivePeers(msg)
 	case tea.WindowSizeMsg:
@@ -371,7 +392,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case peerSendMsg:
 		if msg.err != nil {
-			m.peerActivity = fmt.Sprintf("⇄ ✗ %s: %s", msg.target, truncateLine(msg.err.Error(), 48))
+			m.notePeer(fmt.Sprintf("⇄ ✗ %s: %s", msg.target, truncateLine(msg.err.Error(), 48)))
 		} else {
 			m.recordPeer("→", msg.target, msg.body)
 		}
@@ -379,7 +400,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case peerBgDoneMsg:
 		m.peerBusy = false
 		if msg.err != nil {
-			m.peerActivity = fmt.Sprintf("⇄ ✗ %s: %s", msg.sender, truncateLine(msg.err.Error(), 48))
+			m.notePeer(fmt.Sprintf("⇄ ✗ %s: %s", msg.sender, truncateLine(msg.err.Error(), 48)))
 		} else if msg.replyTo != "" {
 			m.recordPeer("→", msg.replyTo, msg.replyBody)
 		}
@@ -398,7 +419,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case steerSendMsg:
 		if msg.err != nil {
-			m.peerActivity = fmt.Sprintf("↪ ✗ steer %s: %s", msg.target, truncateLine(msg.err.Error(), 60))
+			m.notePeer(fmt.Sprintf("↪ ✗ steer %s: %s", msg.target, truncateLine(msg.err.Error(), 60)))
 			m.entries = append(m.entries, entry{kind: entryError, text: fmt.Sprintf("steer %s failed: %s", msg.target, msg.err.Error())})
 			return m, nil
 		}
@@ -552,6 +573,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *TUI) finishAgentTurn() tea.Cmd {
+	m.endThinking()
 	m.setBusy(false)
 	m.interrupted = false
 	clear(m.callArgs)
@@ -712,12 +734,14 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				e := &m.entries[i]
 				if e.running && e.callID != "" {
 					e.running = false
+					e.failed = true
 					e.detail = "interrupted"
 					if e.card != nil {
 						e.card.Summary = "interrupted"
 					}
 				}
 			}
+			m.endThinking()
 			m.scroll = 0
 			m.system("turn interrupted")
 		}
@@ -1015,7 +1039,8 @@ const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline �
 Esc                       interrupt the active turn or close slash suggestions
 /prompt                   show composed system prompt
 /reload                   recompose the prompt       /clear   new thread       /help  this help
-/quit                     exit                       Ctrl+O   expand hev cards  Ctrl+C cancel / quit
+Ctrl+O                    expand or collapse tool output, thinking and hev cards
+/quit                     exit                       Ctrl+C   cancel / quit
 Type / to browse hev CLI commands. Use ↑/↓ to select and Tab to complete.`
 
 func (m *TUI) command(text string) tea.Cmd {
@@ -1176,6 +1201,7 @@ func (m *TUI) launchAgentTurn(run func(context.Context, string, func(Event))) te
 	m.routedModel = ""
 	m.setBusy(true)
 	m.thinkVerb = pickAlpineVerb()
+	m.stepStart = len(m.entries)
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	ch := make(chan Event, 256)
@@ -1256,7 +1282,7 @@ func (m *TUI) last(kind entryKind) *entry {
 func (m *TUI) applyEvent(ev Event) tea.Cmd {
 	if m.interrupted {
 		switch ev.Kind {
-		case EventToolStart, EventError:
+		case EventToolStart, EventError, EventReasoning, EventReasoningDone:
 			return nil
 		case EventToolResult:
 			if _, visible := m.callArgs[ev.Call.ID]; !visible {
@@ -1316,9 +1342,7 @@ func (m *TUI) applyEvent(ev Event) tea.Cmd {
 				}
 			} else {
 				e.detail = ev.Result.Content
-				if ev.Result.IsError {
-					e.text += "  ✗"
-				}
+				e.failed = ev.Result.IsError
 			}
 			break
 		}
@@ -1390,6 +1414,11 @@ func (m *TUI) applyEvent(ev Event) tea.Cmd {
 		m.routedModel = ev.Model
 	case EventUsage:
 		m.recordUsage(ev.Model, ev.Usage)
+		m.stepStart = len(m.entries)
+	case EventReasoning:
+		m.addReasoning(ev.Text)
+	case EventReasoningDone:
+		m.doneReasoning(ev.Elapsed)
 	case EventSteer:
 		if m.nativePeer != nil && m.nativePeer.steering == ev.Text {
 			m.nativePeer.steering = ""
@@ -1575,11 +1604,14 @@ var (
 	brandCursor    = lipgloss.Color("#FF6B33") // --signal-text: the input cursor only
 	brandRule      = lipgloss.Color("#2A2A28") // --rule (dark dividers)
 
-	hlCyan     = lipgloss.Color("#7DC4E4") // tool badges & active shimmer
+	hlCyan     = lipgloss.Color("#7DC4E4") // other tools (bash, files) & active shimmer
 	hlMint     = lipgloss.Color("#59C9A5") // online status
 	hlAmber    = lipgloss.Color("#F3AE35") // offline/warning
 	hlRose     = lipgloss.Color("#F38BA8") // errors
 	hlLavender = lipgloss.Color("#B4BEFE") // prompt, selection and badge text
+	hlMauve    = lipgloss.Color("#CBA6F7") // tool family: dispatch + steer
+	hlTeal     = lipgloss.Color("#94E2D5") // tool family: peers + status
+	hlBlue     = lipgloss.Color("#89B4FA") // tool family: traces + board
 	hlBadgeBg  = lipgloss.Color("#262B38") // subtle slate pill background
 
 	userStyle   = lipgloss.NewStyle().Bold(true).Foreground(brandInk)
@@ -1649,52 +1681,80 @@ func (m *TUI) renderCard(c *Card, width int, running bool) string {
 			icon = "❌"
 		}
 	}
-	title := hevBadgeStyle.Render(icon + " " + strings.ReplaceAll(c.Tool, "_", " "))
+	name := strings.ReplaceAll(c.Tool, "_", " ")
+	if m.opts.Color {
+		name = icon + " " + name
+	}
+	title := m.toolName(c.Tool, name)
 	if c.Action != "" {
 		title += " " + hevCmdStyle.Render(c.Action)
 	}
 	if running {
-		return wrapBlock(title+"  "+renderShimmer("running…", m.frame, m.opts.Color), width)
+		return ansi.Truncate(title+"  "+renderShimmer("running…", m.frame, m.opts.Color), width, "…")
 	}
-	header := title
+	header := m.statusDot(!c.OK) + " " + title
 	if c.Summary != "" {
+		summary := oneLine(c.Summary)
 		if !c.OK {
-			header += "  " + errStyle.Render(c.Summary)
+			header += "  " + errStyle.Render(summary)
 		} else {
-			header += dimStyle.Render(" · ") + c.Summary
+			header += dimStyle.Render(" · ") + summary
 		}
 	}
-	header = wrapBlock(header, width)
-	body := strings.TrimSpace(c.Body)
+	// Collapsed (the default): one line, output hidden until Ctrl+O.
+	header = ansi.Truncate(header, width, "…")
+	if !m.expandCards {
+		return header
+	}
+	return header + m.outputLines(c.Body, width)
+}
+
+// expandedOutputLines caps how much of a tool's output Ctrl+O shows.
+const expandedOutputLines = 40
+
+// outputLines renders tool output under an expanded line: indented, with a
+// subtle left bar and a count of what was cut. Empty output adds nothing.
+func (m *TUI) outputLines(body string, width int) string {
+	body = strings.TrimSpace(body)
 	if body == "" {
-		return header
+		return ""
 	}
-	bl := strings.Split(body, "\n")
-	// Collapsed by default on success: single sleek line with Ctrl+O hint.
-	if !m.expandCards && c.OK {
-		if len(bl) > 1 {
-			return wrapBlock(header+dimStyle.Render(fmt.Sprintf("  (%d lines · Ctrl+O)", len(bl))), width)
-		}
-		return header
-	}
-	// Expanded (Ctrl+O) or error: compact indented lines with a subtle left bar, no box outline.
-	bar := "  "
+	bar := "  │ "
 	if m.opts.Color {
-		bar = dimStyle.Render("  │ ")
+		bar = dimStyle.Render(bar)
 	}
-	lines := []string{header}
-	limit := 6
-	if m.expandCards {
-		limit = 40
-	}
+	var b strings.Builder
+	bl := strings.Split(body, "\n")
 	for i, l := range bl {
-		if i == limit {
-			lines = append(lines, dimStyle.Render(ansi.Truncate(fmt.Sprintf("  … %d more line(s) · Ctrl+O", len(bl)-limit), width, "…")))
+		if i == expandedOutputLines {
+			b.WriteString("\n" + dimStyle.Render(ansi.Truncate(fmt.Sprintf("  … %d more line(s)", len(bl)-i), width, "…")))
 			break
 		}
-		lines = append(lines, bar+dimStyle.Render(ansi.Truncate(l, max(10, width-6), "…")))
+		b.WriteString("\n" + bar + dimStyle.Render(ansi.Truncate(l, max(1, width-4), "…")))
 	}
-	return strings.Join(lines, "\n")
+	return b.String()
+}
+
+// statusDot is the finished-call marker: green for success, rose for failure.
+func (m *TUI) statusDot(failed bool) string {
+	if !m.opts.Color {
+		if failed {
+			return "✗"
+		}
+		return "●"
+	}
+	if failed {
+		return lipgloss.NewStyle().Foreground(hlRose).Render("●")
+	}
+	return lipgloss.NewStyle().Foreground(hlMint).Render("●")
+}
+
+// toolName renders label in the colour of tool's family.
+func (m *TUI) toolName(tool, label string) string {
+	if !m.opts.Color {
+		return label
+	}
+	return familyStyle(tool).Render(label)
 }
 
 const streamMarkdownInterval = 75 * time.Millisecond
@@ -1720,25 +1780,22 @@ func (m *TUI) renderEntry(e *entry, width int, streaming bool) string {
 		e.cacheAt = time.Now()
 		return rendered
 	case entryTool:
+		tool, summary, _ := strings.Cut(oneLine(e.text), " ")
 		if e.running {
-			return renderShimmer(ansi.Truncate(e.text, max(1, width-2), "…"), m.frame, m.opts.Color)
+			return renderShimmer(ansi.Truncate(oneLine(e.text), max(1, width-2), "…"), m.frame, m.opts.Color)
 		}
-		line := e.text
-		if m.opts.Color {
-			line = styleHevCommands(line)
+		line := m.statusDot(e.failed) + " " + m.toolName(tool, tool)
+		if summary != "" {
+			line += " " + dimStyle.Render(summary)
 		}
-		out := wrapBlock(dimStyle.Render("· ")+line, width) + "\n"
-		if e.detail != "" {
-			dl := strings.Split(strings.TrimRight(e.detail, "\n"), "\n")
-			for i, l := range dl {
-				if i == 4 {
-					out += dimStyle.Render(ansi.Truncate(fmt.Sprintf("    … %d more line(s)", len(dl)-4), width, "…")) + "\n"
-					break
-				}
-				out += dimStyle.Render("    "+ansi.Truncate(l, max(10, width-6), "…")) + "\n"
-			}
+		// Collapsed (the default): one line, output hidden until Ctrl+O.
+		line = ansi.Truncate(line, width, "…")
+		if !m.expandCards {
+			return line
 		}
-		return strings.TrimRight(out, "\n")
+		return line + m.outputLines(e.detail, width)
+	case entryThinking:
+		return m.renderThinking(e, width)
 	case entryCard:
 		return m.renderCard(e.card, width, e.running)
 	case entrySystem:
@@ -1910,19 +1967,9 @@ func (m *TUI) View() string {
 	innerWidth := max(16, width-2)
 	rule := m.horizontalRule(width)
 	inputBlock := lipgloss.NewStyle().Padding(0, 1).Render(m.input.View())
-	chromeBar := m.statusChromeBar(width)
-	if m.peerActivity != "" {
-		txt := ansi.Truncate(m.peerActivity, innerWidth, "…")
-		var pl string
-		if m.peerBusy {
-			pl = " " + renderShimmer(txt, m.frame, m.opts.Color)
-		} else if m.opts.Color {
-			pl = " " + sysStyle.Render(txt)
-		} else {
-			pl = " " + txt
-		}
-		chromeBar = chromeBar + "\n" + pl
-	}
+	// The ticker owns the last row: context bar, peer messages, steers and
+	// live thinking, one at a time.
+	chromeBar := m.statusChromeBar(width) + "\n" + m.tickerLine(innerWidth)
 	suggestions := m.renderCommandSuggestions(innerWidth)
 	footer := rule + "\n" + inputBlock + "\n" + rule + "\n" + chromeBar
 	if suggestions != "" {
@@ -1961,7 +2008,7 @@ func (m *TUI) View() string {
 	prevCompact := false
 	for i := range m.entries {
 		e := &m.entries[i]
-		if e.running {
+		if e.running && e.kind != entryThinking {
 			hasRunningTool = true
 		}
 		streaming := m.busy && i == len(m.entries)-1
@@ -1969,7 +2016,7 @@ func (m *TUI) View() string {
 		if rendered == "" {
 			continue
 		}
-		compact := e.kind == entryTool || e.kind == entryCard || e.kind == entrySystem
+		compact := e.kind == entryTool || e.kind == entryCard || e.kind == entrySystem || e.kind == entryThinking
 		if prevCompact && compact {
 			transcript.WriteByte('\n')
 		} else {
@@ -1995,7 +2042,7 @@ func (m *TUI) View() string {
 			lines[i] = " " + l
 		}
 	}
-	room := max(3, m.height-lipgloss.Height(footer)-1)
+	room := max(3, m.height-lipgloss.Height(footer))
 	maxScroll := max(0, len(lines)-room)
 	scroll := min(m.scroll, maxScroll)
 	if len(lines) > room {
