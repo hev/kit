@@ -15,8 +15,7 @@ import (
 )
 
 var (
-	hevCmdStyle   = lipgloss.NewStyle().Bold(true).Foreground(brandInk)
-	hevBadgeStyle = lipgloss.NewStyle().Bold(true).Foreground(hlCyan)
+	hevCmdStyle = lipgloss.NewStyle().Bold(true).Foreground(brandInk)
 
 	// hevCmdRe matches plain-text `hev <subcommand>...` tokens inside rendered
 	// Markdown or tool lines so hev CLI invocations share one consistent style.
@@ -124,11 +123,11 @@ func renderMarkdown(text string, width int, color bool) string {
 	return fitLines(rendered, width)
 }
 
-// styleHevCommands highlights `hev <subcommand> ...` invocations consistently
-// across assistant prose and tool lines.
+// styleHevCommands highlights `hev <subcommand> ...` invocations in the colour
+// of the subcommand's tool family, across assistant prose and tool lines.
 func styleHevCommands(s string) string {
 	return hevCmdRe.ReplaceAllStringFunc(s, func(match string) string {
-		return hevCmdStyle.Render(match)
+		return familyStyle(match).Render(match)
 	})
 }
 

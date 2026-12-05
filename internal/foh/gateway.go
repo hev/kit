@@ -109,10 +109,12 @@ type ChatResult struct {
 	Usage          Usage
 }
 
-// Delta is one streamed piece of a response: text or a tool call fragment.
+// Delta is one streamed piece of a response: text, reasoning text or a tool
+// call fragment.
 type Delta struct {
-	Text     string
-	ToolName string // set when a tool call starts
+	Text      string
+	Reasoning string // streamed reasoning (thinking) text, when the model shares it
+	ToolName  string // set when a tool call starts
 }
 
 const (
@@ -506,22 +508,40 @@ func (c *Client) statusError(resp *http.Response) error {
 	}
 }
 
+type streamDelta struct {
+	Content string `json:"content"`
+	// Reasoning text arrives as reasoning_content (DeepSeek-style) or
+	// reasoning (OpenRouter-style, a string; other shapes are ignored).
+	ReasoningContent string          `json:"reasoning_content"`
+	Reasoning        json.RawMessage `json:"reasoning"`
+	ToolCalls        []struct {
+		Index    int    `json:"index"`
+		ID       string `json:"id"`
+		Type     string `json:"type"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	} `json:"tool_calls"`
+}
+
+// reasoningText is the frame's reasoning text, or "" when it carries none.
+func (d streamDelta) reasoningText() string {
+	if d.ReasoningContent != "" {
+		return d.ReasoningContent
+	}
+	var s string
+	if len(d.Reasoning) > 0 && json.Unmarshal(d.Reasoning, &s) == nil {
+		return s
+	}
+	return ""
+}
+
 type streamChunk struct {
 	Model   string `json:"model"`
 	Choices []struct {
-		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
-				Index    int    `json:"index"`
-				ID       string `json:"id"`
-				Type     string `json:"type"`
-				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
-				} `json:"function"`
-			} `json:"tool_calls"`
-		} `json:"delta"`
-		FinishReason *string `json:"finish_reason"`
+		Delta        streamDelta `json:"delta"`
+		FinishReason *string     `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *Usage `json:"usage"`
 	Error *struct {
@@ -583,6 +603,18 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 			}
 		}
 	}
+	// Reasoning has its own redactor so a key split across reasoning frames
+	// is caught; it is flushed before answer text so the two never interleave.
+	thinking := streamRedactor{key: c.APIKey}
+	emitReasoning := func(s string) {
+		if s != "" && onDelta != nil {
+			onDelta(Delta{Reasoning: s})
+		}
+	}
+	flushReasoning := func() {
+		emitReasoning(thinking.write("", true))
+		thinking = streamRedactor{key: c.APIKey}
+	}
 	calls := map[int]*ToolCall{}
 	sc := bufio.NewScanner(io.LimitReader(resp.Body, maxResponseBytes))
 	sc.Buffer(make([]byte, 64<<10), maxSSELine)
@@ -609,7 +641,11 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 			res.Usage = *ch.Usage
 		}
 		for _, choice := range ch.Choices {
+			if s := choice.Delta.reasoningText(); s != "" {
+				emitReasoning(thinking.write(s, false))
+			}
 			if s := choice.Delta.Content; s != "" {
+				flushReasoning()
 				emitText(redactor.write(s, false))
 			}
 			for _, tc := range choice.Delta.ToolCalls {
@@ -640,6 +676,7 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	if err := ctx.Err(); err != nil {
 		return res, c.scrub(fmt.Errorf("club kit inference: stream: %w", err))
 	}
+	flushReasoning()
 	emitText(redactor.write("", true))
 	res.Content = text.String()
 	idx := make([]int, 0, len(calls))
