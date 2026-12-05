@@ -68,6 +68,12 @@ func (m *TUI) startBackgroundPeerTurn(sender, text string) tea.Cmd {
 	tools := m.opts.Agent.Tools
 	model := m.opts.Agent.Model()
 	sidecar := NewAgent(p, tools, model, peerSidecarPrompt)
+	if usesGatewayProfile(model) {
+		// hev core takes no client system message (the gateway owns the
+		// profile), so the sidecar's task instructions ride in the user turn.
+		sidecar = NewAgent(p, tools, model, "")
+		text = peerSidecarPrompt + "\n\n[Peer message]\n" + text
+	}
 	// Session is nil so background peer chatter never pollutes the main trace.
 	return tea.Batch(shimmerTick(), func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)

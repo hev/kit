@@ -22,10 +22,17 @@ import (
 var fohCmd = &cobra.Command{
 	Use:     "kit",
 	Aliases: []string{"foh"},
-	Short:   "Native Ergo agent harness",
-	Long: `hev kit's native agent harness runs Ergo through the inference gateway,
-with a composable system prompt and first-class hev tools (dispatch, peers,
-board, traces, status).
+	Short:   "Native hev core agent harness",
+	Long: `hev kit's native agent harness runs hev core through the inference gateway
+with first-class hev tools (dispatch, peers, board, traces, status).
+
+hev core models (hev-core, hev-core-mantle/outer/inner) use the hosted
+kit-default-v1 profile, managed by the service: hev kit sends that profile name
+and a small, non-secret workspace context (host, workspace, kit version,
+project folder name, docs links, time) and no system prompt of its own. Other
+models use the local system prompt composed from the built-in base,
+AGENTS.md and MISSION.md, ~/.config/hev/foh-prompt.md, [foh].system_prompt
+and --prompt. /prompt shows which applies.
 
 Type / to browse CLI commands. Run /cluster or /board search "swim failover"
 directly and use Ctrl+O to expand command output. /review hands the terminal
@@ -44,7 +51,7 @@ func init() {
 	f := fohCmd.Flags()
 	f.String("effort", "", "Reasoning effort: none, low, medium, high, or empty for the gateway default")
 	f.String("model", "", "auto, gateway alias, or scope/<name>/<alias>; defaults to hev-core")
-	f.String("prompt", "", "Extra system prompt file appended to the composed prompt")
+	f.String("prompt", "", "Extra system prompt file appended to the local prompt (models outside hev core)")
 	f.String("once", "", "Run one non-interactive turn with this message and exit")
 	f.Bool("show-mascot", false, "Print the mascot and exit")
 	f.Bool("no-color", false, "Force the monochrome ASCII rendering")
@@ -108,13 +115,15 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 	workspace := foh.WorkspaceName()
 	host, _ := os.Hostname()
 	composer := foh.PromptComposer{Cwd: cwd, ConfigPrompt: cfg.SystemPrompt, ExtraPath: promptFlag}
-	liveContext := func(activeModel string) string {
+	// hev core sends the sanitized form of this as workspace_context (no
+	// cwd path); other aliases see its text in the newest user message.
+	liveContext := func(activeModel string) foh.WorkspaceContext {
 		ws := workspace
 		if ws == "" {
 			ws = "default"
 		}
-		return fmt.Sprintf("host: %s\ncwd: %s\nworkspace: %s\nmodel: %s\nkit: %s\ndocs: %s\nllms_txt: %s\ntime: %s",
-			host, cwd, ws, activeModel, version.String(), cfg.ResolvedDocsURL(), cfg.DocsLLMsURL(), time.Now().UTC().Format(time.RFC3339))
+		return foh.WorkspaceContext{Host: host, Cwd: cwd, Workspace: ws, Model: activeModel, KitVersion: version.String(),
+			DocsURL: cfg.ResolvedDocsURL(), LLMsTxtURL: cfg.DocsLLMsURL(), Time: time.Now().UTC().Format(time.RFC3339)}
 	}
 	system, err := composer.Compose()
 	if err != nil {
@@ -132,7 +141,7 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 		session = nil
 	}
 	defer session.Close()
-	agent.LiveContext = func() string { return liveContext(agent.Model()) }
+	agent.LiveContext = func() foh.WorkspaceContext { return liveContext(agent.Model()) }
 	agent.Session = session
 	session.Write(foh.Record{Type: "meta", Model: model, Provider: agent.ProviderFor(model), Cwd: cwd,
 		Content: "hev foh " + version.String()})

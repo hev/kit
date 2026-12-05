@@ -105,9 +105,10 @@ func (m *TUI) summarizeCardAsync(callID, tool, action, rawOutput string) tea.Cmd
 		defer cancel()
 		req := ChatRequest{
 			Model: model,
+			// hev-core-summarize is served with the gateway-owned profile, which
+			// refuses client system messages, so the task rides in the user turn.
 			Messages: []Message{
-				{Role: "system", Content: "Summarize what this hev CLI command did or returned in ONE short, plain-English sentence (max 14 words). No markdown, no quotes, no JSON, no secrets."},
-				{Role: "user", Content: fmt.Sprintf("command: %s %s\noutput:\n%s", strings.ReplaceAll(tool, "_", " "), action, snippet)},
+				{Role: "user", Content: fmt.Sprintf("Summarize what this hev CLI command did or returned in ONE short, plain-English sentence (max 14 words). No markdown, no quotes, no JSON, no secrets.\n\ncommand: %s %s\noutput:\n%s", strings.ReplaceAll(tool, "_", " "), action, snippet)},
 			},
 		}
 		res, err := p.Stream(ctx, req, func(Delta) {})

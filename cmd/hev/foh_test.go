@@ -134,18 +134,20 @@ func TestFOHOnceSelectsGatewayAlias(t *testing.T) {
 
 func TestFOHOnce(t *testing.T) {
 	const key = "hev_0123456789abcdef0123456789abcdef"
-	var gotModel, gotAuth string
+	var gotModel, gotAuth, gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		sc := bufio.NewScanner(r.Body)
 		sc.Buffer(nil, 1<<20)
 		for sc.Scan() {
+			gotBody += sc.Text()
 			if i := strings.Index(sc.Text(), `"model":"`); i >= 0 {
 				rest := sc.Text()[i+9:]
 				gotModel = rest[:strings.IndexByte(rest, '"')]
 			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Hev-Prompt-Profile", foh.GatewayPromptProfile)
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"pong\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer srv.Close()
@@ -157,6 +159,26 @@ func TestFOHOnce(t *testing.T) {
 	}
 	if gotModel != "hev-core" || gotAuth != "Bearer "+key {
 		t.Fatalf("model=%q auth ok=%v", gotModel, gotAuth == "Bearer "+key)
+	}
+	// hev core: the gateway profile and structured context, no client system
+	// prompt and no local paths.
+	var wire struct {
+		PromptProfile    string         `json:"prompt_profile"`
+		WorkspaceContext map[string]any `json:"workspace_context"`
+		Messages         []foh.Message  `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(gotBody), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.PromptProfile != "kit-default-v1" || wire.WorkspaceContext["model"] != "hev-core" || wire.WorkspaceContext["kit_version"] == nil {
+		t.Fatalf("hev core request missing profile or context: %q %v", wire.PromptProfile, wire.WorkspaceContext)
+	}
+	if len(wire.Messages) != 1 || wire.Messages[0].Role != "user" || wire.Messages[0].Content != "ping" {
+		t.Fatalf("hev core request messages = %+v", wire.Messages)
+	}
+	cwd, _ := os.Getwd()
+	if strings.Contains(gotBody, home) || strings.Contains(gotBody, cwd) || strings.Contains(gotBody, "You are hev kit") {
+		t.Fatal("hev core request carried a local path or the local system prompt")
 	}
 	sessions, _ := filepath.Glob(filepath.Join(home, ".hev", "foh", "sessions", "*.jsonl"))
 	if len(sessions) != 1 {
@@ -186,6 +208,7 @@ func TestFOHOnceClubKitHostedAndLegacyKeyFailClosed(t *testing.T) {
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Hev-Prompt-Profile", foh.GatewayPromptProfile)
 		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hosted pong %s\"}}]}\n\ndata: [DONE]\n\n", hevKey)
 	}))
 	defer srv.Close()
@@ -294,6 +317,7 @@ awk '{
 			if request.Model != foh.DefaultModel {
 				t.Error("unexpected scoped inference alias")
 			}
+			w.Header().Set("X-Hev-Prompt-Profile", foh.GatewayPromptProfile)
 			if len(request.Messages) > 0 && (strings.Contains(request.Messages[len(request.Messages)-1].Content, "multi-step ping") ||
 				request.Messages[len(request.Messages)-1].Role == "tool") {
 				step := turnSteps.Add(1)
@@ -471,6 +495,7 @@ func TestFOHOnceReasoningEffort(t *testing.T) {
 		default:
 			t.Error("unexpected extra chat request")
 		}
+		w.Header().Set("X-Hev-Prompt-Profile", foh.GatewayPromptProfile)
 		fmt.Fprintln(w, "data: [DONE]")
 	}))
 	defer server.Close()

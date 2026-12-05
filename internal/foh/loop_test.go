@@ -384,6 +384,7 @@ func TestGatewayStaticPromptAndNativeTurnTrace(t *testing.T) {
 		}
 		w.Header().Set("X-Hev-Model", "ergo")
 		w.Header().Set("X-Hev-Adapter", "workspace-adapter "+hvl)
+		w.Header().Set(promptProfileHeader, GatewayPromptProfile)
 		switch step.Add(1) {
 		case 1:
 			sse(w, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"sent","function":{"name":"hev_dispatch","arguments":"{\"action\":\"send\",\"name\":\"one\",\"repo\":\"kit\",\"body\":\"Task\"}"}},{"index":1,"id":"refused","function":{"name":"hev_dispatch","arguments":"{\"action\":\"send\",\"name\":\"two\",\"repo\":\"kit\",\"body\":\"Task\"}"}}]},"finish_reason":"tool_calls"}]}`)
@@ -424,12 +425,12 @@ func TestGatewayStaticPromptAndNativeTurnTrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer agent.Session.Close()
-	timeLabel := "first timestamp"
-	agent.LiveContext = func() string { return timeLabel }
+	hostLabel := "first-host"
+	agent.LiveContext = func() WorkspaceContext { return WorkspaceContext{Host: hostLabel, Cwd: dir} }
 	if err := agent.run(context.Background(), "dispatch now", "peers: 1", nil); err != nil {
 		t.Fatal(err)
 	}
-	timeLabel = "second timestamp"
+	hostLabel = "second-host"
 	var output strings.Builder
 	if err := agent.run(context.Background(), "check again", "peers: 2", func(ev Event) {
 		if ev.Kind == EventText {
@@ -445,14 +446,27 @@ func TestGatewayStaticPromptAndNativeTurnTrace(t *testing.T) {
 	staticSpec, _ := json.Marshal(first.Tools)
 	for _, req := range []ChatRequest{first, followup, second} {
 		gotSpec, _ := json.Marshal(req.Tools)
-		if req.Messages[0].Role != "system" || req.Messages[0].Content != system || string(gotSpec) != string(staticSpec) {
-			t.Fatal("static messages or tool specs changed")
+		if string(gotSpec) != string(staticSpec) {
+			t.Fatal("tool specs changed")
+		}
+		// hev core: the gateway owns the system prompt; the client sends none.
+		for _, m := range req.Messages {
+			if m.Role == "system" || strings.Contains(m.Content, "agent rules") || strings.Contains(m.Content, "[Current workspace context]") {
+				t.Fatalf("hev core request carried client prompt text: %+v", m)
+			}
+		}
+		if req.PromptProfile != GatewayPromptProfile || req.WorkspaceContext == nil || req.WorkspaceContext.Model != DefaultModel {
+			t.Fatalf("hev core request missing profile or context: %q %+v", req.PromptProfile, req.WorkspaceContext)
+		}
+		if req.WorkspaceContext.Project != filepath.Base(dir) {
+			t.Fatalf("project = %q, want the cwd base name only", req.WorkspaceContext.Project)
 		}
 	}
-	if !strings.Contains(first.Messages[1].Content, "first timestamp\npeers: 1") ||
-		second.Messages[1].Content != "dispatch now" ||
-		!strings.Contains(second.Messages[len(second.Messages)-1].Content, "second timestamp\npeers: 2") {
-		t.Fatal("live state was missing, stale, or persisted in history")
+	if first.WorkspaceContext.Host != "first-host" || strings.Join(first.WorkspaceContext.Activity, ";") != "peers: 1" ||
+		second.WorkspaceContext.Host != "second-host" || strings.Join(second.WorkspaceContext.Activity, ";") != "peers: 2" ||
+		first.Messages[0].Content != "dispatch now" || second.Messages[0].Content != "dispatch now" ||
+		second.Messages[len(second.Messages)-1].Content != "check again" {
+		t.Fatal("live state was missing, stale, or mutated the user history")
 	}
 	if output.String() != "safe text [REDACTED] [REDACTED] [REDACTED]" {
 		t.Fatal("gateway output failed to preserve text or redact credentials")
@@ -464,16 +478,17 @@ func TestGatewayStaticPromptAndNativeTurnTrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, token := range []string{testKey, hvl, legacy} {
+	for _, token := range []string{testKey, hvl, legacy, "ergo", "workspace-adapter"} {
 		if strings.Contains(string(data), token) {
-			t.Fatal("session trace exposed a credential")
+			t.Fatalf("session trace exposed %q", token)
 		}
 	}
 	records := readSession(t, agent.Session.Path)
 	last := records[len(records)-1]
 	wantUsage := Usage{PromptTokens: 6143, CompletionTokens: 17, TotalTokens: 6160, CachedTokens: 6121, CacheWriteTokens: 18, ReasoningTokens: 16}
-	if last.Type != "assistant" || last.Turn != 2 || last.Model != DefaultModel || last.GatewayModel != "ergo" ||
-		last.GatewayAdapter != "workspace-adapter [REDACTED]" || last.Usage == nil || *last.Usage != wantUsage {
+	// An upstream identity in X-Hev-Model and the hev core adapter never reach the trace.
+	if last.Type != "assistant" || last.Turn != 2 || last.Model != DefaultModel || last.GatewayModel != "" ||
+		last.GatewayAdapter != "" || last.Usage == nil || *last.Usage != wantUsage {
 		t.Fatalf("missing request telemetry: %+v usage=%+v", last, last.Usage)
 	}
 	links := 0

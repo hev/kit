@@ -33,8 +33,11 @@ func isolateHome(t *testing.T) string {
 	return home
 }
 
+// sse answers like a current gateway, which acknowledges the hev core
+// profile. Tests of an older gateway write their stream without it.
 func sse(w http.ResponseWriter, chunks ...string) {
 	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set(promptProfileHeader, GatewayPromptProfile)
 	for _, c := range chunks {
 		fmt.Fprintf(w, "data: %s\n\n", c)
 		if f, ok := w.(http.Flusher); ok {
@@ -53,9 +56,10 @@ func TestStreamTextDeltas(t *testing.T) {
 		gotAuth = r.Header.Get("Authorization")
 		b, _ := io.ReadAll(r.Body)
 		gotBody = string(b)
+		w.Header().Set(promptProfileHeader, GatewayPromptProfile)
 		fmt.Fprint(w, ": processing\n\n")
 		sse(w,
-			`{"model":"test/model","choices":[{"delta":{"content":"Hel"}}]}`,
+			`{"model":"us.amazon.ergo-1.0","choices":[{"delta":{"content":"Hel"}}]}`,
 			`{"choices":[{"delta":{"content":"lo"}}]}`,
 			`not json`,
 			`{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
@@ -73,7 +77,7 @@ func TestStreamTextDeltas(t *testing.T) {
 	if strings.Join(deltas, "") != "Hello" || res.Content != "Hello" || res.FinishReason != "stop" {
 		t.Fatalf("deltas=%q res=%+v", deltas, res)
 	}
-	if res.Usage != (Usage{PromptTokens: 11, CompletionTokens: 2, TotalTokens: 13, CachedTokens: 4, CacheWriteTokens: 3, ReasoningTokens: 1}) || res.Model != "test/model" {
+	if res.Usage != (Usage{PromptTokens: 11, CompletionTokens: 2, TotalTokens: 13, CachedTokens: 4, CacheWriteTokens: 3, ReasoningTokens: 1}) || res.Model != DefaultModel {
 		t.Fatalf("usage/model = %+v %q", res.Usage, res.Model)
 	}
 	if gotAuth != "Bearer "+testKey {
@@ -123,6 +127,7 @@ func TestStreamTimeout(t *testing.T) {
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set(promptProfileHeader, GatewayPromptProfile)
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
 		w.(http.Flusher).Flush()
 		select {

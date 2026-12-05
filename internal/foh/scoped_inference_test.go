@@ -53,6 +53,7 @@ func TestScopedInferenceRoutesIndependently(t *testing.T) {
 				t.Error("inference did not receive the upstream model")
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set(promptProfileHeader, GatewayPromptProfile)
 			for _, part := range []string{identity[1] + " ", key[:12], key[12:]} {
 				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", part)
 			}
