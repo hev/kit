@@ -10,59 +10,21 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/BurntSushi/toml"
+	"github.com/hev/kit/internal/hevdnet"
 )
 
-const maxWire = 1 << 20
+const maxWire = hevdnet.MaxWire
 
-type Endpoint struct {
-	URL   string `toml:"url"`
-	Token string `toml:"token"`
-}
-type NetworkConfig struct {
-	Listen string              `toml:"listen"`
-	Token  string              `toml:"token"`
-	Hosts  map[string]Endpoint `toml:"hosts"`
-}
+// Endpoint and NetworkConfig are the [peers] table, shared with dispatch.
+type Endpoint = hevdnet.Endpoint
+type NetworkConfig = hevdnet.NetworkConfig
 
-func LoadNetworkConfig(path string) (NetworkConfig, error) {
-	var cfg struct {
-		Peers NetworkConfig `toml:"peers"`
-	}
-	if path == "" {
-		path = os.Getenv("HEV_CONFIG")
-	}
-	if path == "" {
-		home, _ := os.UserHomeDir()
-		path = filepath.Join(home, ".hev", "config.toml")
-	}
-	_, err := toml.DecodeFile(path, &cfg)
-	if os.IsNotExist(err) {
-		err = nil
-	}
-	if err != nil {
-		var parse toml.ParseError
-		if errors.As(err, &parse) {
-			return cfg.Peers, fmt.Errorf("invalid peers configuration at line %d", parse.Position.Line)
-		}
-		// Type errors are plain errors, but carry a numeric line prefix.
-		// Extract only that number: the remaining diagnostic may contain secrets.
-		var line int
-		if n, _ := fmt.Sscanf(err.Error(), "toml: line %d", &line); n == 1 {
-			return cfg.Peers, fmt.Errorf("invalid peers configuration at line %d", line)
-		}
-		return cfg.Peers, fmt.Errorf("invalid peers configuration in %s", path)
-	}
-	return cfg.Peers, nil
-}
+func LoadNetworkConfig(path string) (NetworkConfig, error) { return hevdnet.LoadNetworkConfig(path) }
 
 type enqueue struct {
 	Order     string `json:"order,omitempty"`
@@ -85,12 +47,16 @@ func (e *Engine) Handler(token string) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if r.URL.Path != "/v1/peers/enqueue" {
+		if r.URL.Path != "/v1/peers/enqueue" && r.URL.Path != DispatchRPCPath {
 			http.NotFound(w, r)
 			return
 		}
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.Path == DispatchRPCPath {
+			serveDispatchRPC(w, r)
 			return
 		}
 		var q enqueue
@@ -213,61 +179,22 @@ func (t HEVDTransport) Execute(ctx context.Context, host string, args []string, 
 		}
 		q.Message = string(b)
 	}
-	b, _ := json.Marshal(q)
-	if len(b) > maxWire {
-		return fmt.Errorf("peers message exceeds wire limit")
-	}
-	u, err := url.Parse(ep.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || ep.Token == "" {
-		return fmt.Errorf("invalid hevd endpoint configuration")
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/v1/peers/enqueue"
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(b))
-	req.Header.Set("Authorization", "Bearer "+ep.Token)
-	req.Header.Set("Content-Type", "application/json")
 	client := t.Client
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = hevdnet.Client()
 	}
-	// Never forward credentials through redirects.
-	copyClient := *client
-	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := copyClient.Do(req)
-	if err != nil {
-		var op *net.OpError
-		if errors.As(err, &op) && op.Op == "dial" {
-			fmt.Fprintln(errout, "hevd unreachable; using ssh")
-			fallback := t.Fallback
-			if ssh, ok := fallback.(SSHTransport); ok {
-				ssh.Quiet = true
-				fallback = ssh
-			}
-			replay := []string{"send", q.Target, "-", "--from", q.From}
-			if q.Order != "" {
-				replay = append(replay, "--order", q.Order)
-			}
-			if q.Run != "" {
-				replay = append(replay, "--run", q.Run)
-			}
-			if q.ID != "" {
-				replay = append(replay, "--id", q.ID)
-			}
-			for _, a := range args {
-				if a == "--force" || a == "--inbox-only" {
-					replay = append(replay, a)
-				}
-			}
-			return fallback.Execute(ctx, host, replay, strings.NewReader(q.Message), out, errout)
-		}
-		return fmt.Errorf("hevd request failed; delivery outcome may be unknown; inspect before retrying")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("hevd failed: HTTP %d", resp.StatusCode)
-	}
+	// One attempt: a configured endpoint that is down, slow or ambiguous is an
+	// error, never a reason to deliver again over SSH.
 	var d delivery
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxWire)).Decode(&d); err != nil {
-		return fmt.Errorf("invalid hevd response; delivery outcome may be unknown")
+	if err := hevdnet.PostJSON(ctx, client, host, ep, "/v1/peers/enqueue", q, &d, maxWire); err != nil {
+		var he *hevdnet.Error
+		if errors.As(err, &he) && he.Unreachable {
+			return fmt.Errorf("%w; message not delivered", err)
+		}
+		if errors.As(err, &he) && he.Status != 0 {
+			return fmt.Errorf("hevd failed: HTTP %d", he.Status)
+		}
+		return fmt.Errorf("%w; delivery outcome may be unknown", err)
 	}
 	switch d.Status {
 	case "delivered to session inbox", "delivered to run inbox", "queued for next round", "held for ended run":
@@ -300,6 +227,9 @@ func validSender(s string) bool {
 
 type configuredTransport struct{ fallback Transport }
 
+// Execute routes a host with a [peers.hosts] endpoint through hevd and any
+// other host over SSH. An unreadable configuration is an error: it cannot say
+// whether the host has an endpoint, so SSH would be a silent fallback.
 func (t configuredTransport) Execute(ctx context.Context, host string, args []string, in io.Reader, out, errout io.Writer) error {
 	fallback := t.fallback
 	if fallback == nil {
@@ -307,8 +237,7 @@ func (t configuredTransport) Execute(ctx context.Context, host string, args []st
 	}
 	cfg, err := LoadNetworkConfig("")
 	if err != nil {
-		fmt.Fprintf(errout, "warning: %v; using ssh transport\n", err)
-		return fallback.Execute(ctx, host, args, in, out, errout)
+		return fmt.Errorf("%v; not choosing a transport for %s", err, host)
 	}
 	return (HEVDTransport{Hosts: cfg.Hosts, Fallback: fallback}).Execute(ctx, host, args, in, out, errout)
 }

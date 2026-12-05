@@ -4,11 +4,15 @@ package testenv
 
 import (
 	"context"
+	"net"
 	"os"
 	"os/exec"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/hev/kit/internal/hevdnet"
 )
 
 // ShortDir makes a new private directory short enough to hold Unix sockets
@@ -57,5 +61,48 @@ func PrimeExec(t testing.TB, env []string, paths ...string) {
 		if ctx.Err() != nil {
 			t.Fatalf("priming %s did not finish: does it exit on %s?", p, PrimeArg)
 		}
+	}
+}
+
+// Blackhole listens on loopback, accepts every connection and never answers:
+// a wedged hevd. It closes when the test ends.
+func Blackhole(t testing.TB) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			c.Close()
+		}
+	})
+	return ln.Addr().String()
+}
+
+// ShortHEVDBounds shrinks the hevd request bounds for a test and returns the
+// restore function.
+func ShortHEVDBounds(t testing.TB) func() {
+	t.Helper()
+	dial, header, request := hevdnet.DialTimeout, hevdnet.ResponseHeaderTimeout, hevdnet.RequestTimeout
+	hevdnet.DialTimeout, hevdnet.ResponseHeaderTimeout, hevdnet.RequestTimeout = 500*time.Millisecond, time.Second, 1500*time.Millisecond
+	return func() {
+		hevdnet.DialTimeout, hevdnet.ResponseHeaderTimeout, hevdnet.RequestTimeout = dial, header, request
 	}
 }

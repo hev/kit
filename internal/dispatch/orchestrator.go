@@ -884,9 +884,25 @@ func deferSourceRound(st *OrchestratorState, reason string) error {
 	return fmt.Errorf("%w: %s", ErrSourceDeferred, reason)
 }
 
+// withoutTerminalEnv drops the caller's tmux client identity. Back-of-house
+// supervisors, orchestrators and workers run outside tmux (RFC 0020): a
+// worker that inherited TMUX would address the caller's tmux server, so its
+// own `tmux kill-server` could end someone else's sessions.
+func withoutTerminalEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, v := range env {
+		k, _, _ := strings.Cut(v, "=")
+		if k == "TMUX" || k == "TMUX_PANE" {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
 func orchestratorEnvironment(name string) []string {
 	env := []string{}
-	for _, v := range os.Environ() {
+	for _, v := range withoutTerminalEnv(os.Environ()) {
 		if !strings.HasPrefix(v, "HEV_ORCHESTRATOR=") {
 			env = append(env, v)
 		}
