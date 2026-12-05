@@ -178,8 +178,17 @@ func TestHevStartsWithLegacyFeedAndHasNoFeedCommand(t *testing.T) {
 			t.Fatal("hev feed is still registered")
 		}
 	}
-	rootCmd.SetArgs([]string{"feed", "status"})
-	if err := rootCmd.Execute(); err == nil {
-		t.Fatal("hev feed status succeeded; want unknown command")
+	// Resolve and validate rather than Execute: other tests in this package
+	// leave parsed flags on rootCmd, and under -count>1 Execute then takes
+	// the root's own path and succeeds instead of routing.
+	c, rest, err := rootCmd.Find([]string{"feed", "status"})
+	if err != nil {
+		t.Fatalf("resolve hev feed status: %v", err)
+	}
+	if c != rootCmd {
+		t.Fatalf("hev feed status resolved to %q; want no subcommand", c.CommandPath())
+	}
+	if err := c.ValidateArgs(rest); err == nil || !strings.Contains(err.Error(), `unknown command "feed"`) {
+		t.Fatalf("hev feed status args %q: %v; want unknown command", rest, err)
 	}
 }
