@@ -95,8 +95,7 @@ func (m *TUI) startBackgroundPeerTurn(sender, text string) tea.Cmd {
 const maxPeerLog = 50
 
 func (m *TUI) recordPeer(dir, peer, body string) {
-	summary := fmt.Sprintf("⇄ %s %s: %s", dir, peer, truncateLine(body, 48))
-	m.peerActivity = summary
+	m.notePeer(fmt.Sprintf("⇄ %s %s: %s", dir, peer, truncateLine(body, 48)))
 	m.peerLog = append(m.peerLog, peerExchange{Time: time.Now(), Dir: dir, Peer: peer, Body: truncateLine(body, 100)})
 	if len(m.peerLog) > maxPeerLog {
 		m.peerLog = m.peerLog[len(m.peerLog)-maxPeerLog:]

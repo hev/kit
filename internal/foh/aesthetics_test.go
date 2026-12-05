@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -267,6 +268,37 @@ func TestOrangeOnlyOnCursor(t *testing.T) {
 	m.resumer = &resumePicker{}
 	check("resume picker")
 	m.resumer = nil
+
+	// Round 2 states: quiet tool lines, thinking, family colours, ticker.
+	m.entries = nil
+	m.applyEvent(Event{Kind: EventToolStart, Call: call("t1", "bash", `{"command":"ls"}`)})
+	m.applyEvent(Event{Kind: EventToolResult, Call: call("t1", "bash", ``), Result: ToolResult{Content: "a\nb"}})
+	m.applyEvent(Event{Kind: EventToolStart, Call: call("t2", "read_file", `{"path":"x"}`)})
+	m.applyEvent(Event{Kind: EventToolResult, Call: call("t2", "read_file", ``), Result: ToolResult{Content: "boom", IsError: true}})
+	for _, tool := range []string{"hev_dispatch", "hev_steer", "hev_peers", "hev_status", "hev_traces", "hev_board", "web_search"} {
+		m.entries = append(m.entries,
+			entry{kind: entryCard, card: &Card{Tool: tool, Action: "ls", Summary: "ok", OK: true, Body: "x"}},
+			entry{kind: entryCard, card: &Card{Tool: tool, Action: "ls", Summary: "failed", Body: "y"}})
+	}
+	m.entries = append(m.entries, entry{kind: entryAssistant, text: "Run `hev steer` or hev peers send, then hev traces search and hev board."})
+	m.applyEvent(Event{Kind: EventReasoning, Text: "**Plan**\nthink"})
+	m.applyEvent(Event{Kind: EventReasoningDone, Elapsed: 2 * time.Second})
+	m.applyEvent(Event{Kind: EventReasoning, Text: "live reasoning"})
+	check("collapsed tool lines, cards and thinking")
+	m.expandCards = true
+	check("expanded tool lines, cards and thinking")
+	m.expandCards = false
+	m.recordPeer("←", "foh-kit-6", "ping")
+	m.watchedSteers = []watchedSteer{{Target: "run-a", ID: "s1", Level: "urgent", Body: "stop", State: "queued"}}
+	for _, prompt := range []int{100, 700_000, 900_000} {
+		m.applyEvent(Event{Kind: EventUsage, Model: "claude-sonnet-5.5", Usage: Usage{PromptTokens: prompt}})
+		for range m.tickerItems(time.Now()) {
+			check("ticker")
+			m.Update(tickerTickMsg{})
+		}
+	}
+	m.peerBusy = true
+	check("ticker with a busy peer")
 
 	// Errors are rose, selection lavender and the spinner cyan.
 	if !strings.Contains(errStyle.Render("x"), "243;139;168") {

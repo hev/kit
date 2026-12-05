@@ -135,7 +135,7 @@ func TestPeerBackgroundVsInterruptModes(t *testing.T) {
 	var calls []hevCall
 	a.Tools = NewToolset(t.TempDir(), fakeHev(&calls, `ok`, nil))
 	cmd := submit(m, "[peer message from foh-kit-6 (agent)]\nping")
-	if !strings.Contains(plain(m), "⇄ ← foh-kit-6: ping") {
+	if !strings.Contains(plain(m), "← foh-kit-6: ping") {
 		t.Fatalf("lower pane missing incoming peer message:\n%s", plain(m))
 	}
 	if len(m.entries) != 0 || len(a.History()) != 0 {
@@ -152,7 +152,7 @@ func TestPeerBackgroundVsInterruptModes(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(plain(m), "⇄ → foh-kit-6: pong") {
+	if !strings.Contains(plain(m), "peers → foh-kit-6: pong") {
 		t.Fatalf("lower pane missing outgoing peer reply:\n%s", plain(m))
 	}
 	if len(m.entries) != 0 || len(a.History()) != 0 {
@@ -164,7 +164,7 @@ func TestPeerBackgroundVsInterruptModes(t *testing.T) {
 	m2, a2 := newTestTUI(t, p2)
 	drain(t, m2, submit(m2, "[peer message from foh-kit-6 (agent)]\n[interrupt] need approval"))
 	v2 := plain(m2)
-	if !strings.Contains(v2, "⇄ ← foh-kit-6: [interrupt] need approval") || !strings.Contains(v2, "Surfaced to user.") {
+	if !strings.Contains(v2, "peers ← foh-kit-6: [interrupt] need approval") || !strings.Contains(v2, "Surfaced to user.") {
 		t.Fatalf("interrupt mode missing lower pane or main thread output:\n%s", v2)
 	}
 	if len(a2.History()) == 0 {

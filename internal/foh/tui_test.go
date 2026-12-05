@@ -116,27 +116,21 @@ func TestTUITurnAndHevCards(t *testing.T) {
 	a.Tools = NewToolset(t.TempDir(), fakeHev(&calls, `{"runs":[{"name":"a"},{"name":"b"}]}`, nil))
 	drain(t, m, submit(m, "what is running?"))
 	v := plain(m)
-	for _, want := range []string{"you › what is running?", "◆ hev dispatch ls", "dispatch ls · 2 runs", "· glob *.none", "Two runs are active."} {
+	for _, want := range []string{"you › what is running?", "● hev dispatch ls · dispatch ls · 2 runs", "● glob *.none", "Two runs are active."} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("transcript missing %q:\n%s", want, v)
-		}
-	}
-	// A generic tool is not drawn with a hev card badge.
-	for _, line := range strings.Split(v, "\n") {
-		if strings.Contains(line, "glob") && strings.Contains(line, "◆") {
-			t.Fatalf("generic tool rendered as a hev card: %q", line)
 		}
 	}
 	// Long card bodies are collapsed to one line and expand with Ctrl+O.
 	body := strings.Repeat("line\n", 30)
 	m.applyEvent(Event{Kind: EventToolStart, Call: call("c9", "hev_board", `{"action":"search"}`)})
 	m.applyEvent(Event{Kind: EventToolResult, Call: call("c9", "hev_board", `{}`), Result: ToolResult{Card: &Card{Tool: "hev_board", Action: "search", Summary: "board search · 30", Body: body, OK: true}}})
-	if !strings.Contains(plain(m), "(30 lines · Ctrl+O)") {
+	if strings.Contains(plain(m), "│ line") {
 		t.Fatalf("card body not collapsed:\n%s", plain(m))
 	}
 	m.Update(key(tea.KeyCtrlO))
-	if strings.Contains(plain(m), "(30 lines · Ctrl+O)") {
-		t.Fatal("Ctrl+O did not expand")
+	if strings.Count(plain(m), "│ line") != 30 {
+		t.Fatalf("Ctrl+O did not expand:\n%s", plain(m))
 	}
 }
 

@@ -6,21 +6,24 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 // EventKind names an agent loop event.
 type EventKind int
 
 const (
-	EventText       EventKind = iota // streamed assistant text
-	EventToolStart                   // a tool call is about to run
-	EventToolResult                  // a tool call finished
-	EventSteer                       // a steer was injected
-	EventUsage                       // token usage for one request
-	EventDone                        // the user turn finished
-	EventError                       // the turn failed
-	EventNotice                      // status for the operator
-	EventRoute                       // concrete alias chosen for an auto turn
+	EventText          EventKind = iota // streamed assistant text
+	EventToolStart                      // a tool call is about to run
+	EventToolResult                     // a tool call finished
+	EventSteer                          // a steer was injected
+	EventUsage                          // token usage for one request
+	EventDone                           // the user turn finished
+	EventError                          // the turn failed
+	EventNotice                         // status for the operator
+	EventRoute                          // concrete alias chosen for an auto turn
+	EventReasoning                      // streamed reasoning (thinking) text
+	EventReasoningDone                  // the model stopped reasoning; Elapsed is set
 )
 
 // Event is one typed loop event for the TUI or --once output.
@@ -32,6 +35,8 @@ type Event struct {
 	Model  string
 	Usage  Usage
 	Err    error
+	// Elapsed is how long the model reasoned (EventReasoningDone).
+	Elapsed time.Duration
 }
 
 const (
@@ -374,11 +379,19 @@ func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string
 			return fail(err)
 		}
 		req := a.requestFor(cur, live)
+		thought := newReasoningClock(emit)
 		res, err := a.Provider.Stream(ctx, req, func(d Delta) {
+			if d.Reasoning != "" {
+				thought.reason(d.Reasoning)
+			}
+			if d.Text != "" || d.ToolName != "" {
+				thought.answer()
+			}
 			if d.Text != "" {
 				emit(Event{Kind: EventText, Text: d.Text})
 			}
 		})
+		thought.finish(res.Usage.ReasoningTokens > 0)
 		a.syncSecrets()
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
@@ -454,4 +467,55 @@ func (a *Agent) fail(turn int, cur string, err error, emit func(Event)) error {
 	a.Session.Write(Record{Type: "error", Turn: turn, Model: cur, Provider: a.ProviderFor(cur), Content: err.Error(), IsError: true})
 	emit(Event{Kind: EventError, Err: err})
 	return err
+}
+
+// reasoningClock times one request's reasoning. Reasoning text streams as
+// EventReasoning; EventReasoningDone fires once, when the answer starts or
+// the request ends. A model that reports reasoning tokens without sharing
+// any text is timed from the request to its first answer output.
+type reasoningClock struct {
+	emit     func(Event)
+	start    time.Time
+	answered time.Time
+	reasoned bool
+	done     bool
+}
+
+func newReasoningClock(emit func(Event)) *reasoningClock {
+	return &reasoningClock{emit: emit, start: time.Now()}
+}
+
+func (r *reasoningClock) reason(text string) {
+	if r.done {
+		return
+	}
+	if !r.reasoned {
+		r.reasoned = true
+		r.start = time.Now()
+	}
+	r.emit(Event{Kind: EventReasoning, Text: text})
+}
+
+func (r *reasoningClock) answer() {
+	if r.answered.IsZero() {
+		r.answered = time.Now()
+	}
+	if r.reasoned && !r.done {
+		r.done = true
+		r.emit(Event{Kind: EventReasoningDone, Elapsed: r.answered.Sub(r.start)})
+	}
+}
+
+// finish closes the clock after the stream; reasoningTokens reports whether
+// the usage counted reasoning the stream did not show.
+func (r *reasoningClock) finish(reasoningTokens bool) {
+	if r.done || (!r.reasoned && !reasoningTokens) {
+		return
+	}
+	end := r.answered
+	if end.IsZero() {
+		end = time.Now()
+	}
+	r.done = true
+	r.emit(Event{Kind: EventReasoningDone, Elapsed: end.Sub(r.start)})
 }
