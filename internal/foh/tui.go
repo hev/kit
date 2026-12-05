@@ -2008,7 +2008,7 @@ func (m *TUI) View() string {
 	prevCompact := false
 	for i := range m.entries {
 		e := &m.entries[i]
-		if e.running {
+		if e.running && e.kind != entryThinking {
 			hasRunningTool = true
 		}
 		streaming := m.busy && i == len(m.entries)-1

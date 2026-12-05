@@ -358,6 +358,10 @@ func TestLiveThinkingFeedsTicker(t *testing.T) {
 	if !strings.Contains(lastRow(v), "thinking Looking at the ticker code path") || strings.Contains(v, "Thought for") {
 		t.Fatalf("live thinking:\n%s", v)
 	}
+	// The transcript keeps its working spinner while the model reasons.
+	if !strings.Contains(v, m.activeVerb()) {
+		t.Fatalf("live thinking hid the working spinner:\n%s", v)
+	}
 	m.applyEvent(Event{Kind: EventReasoningDone, Elapsed: 13400 * time.Millisecond})
 	v = plain(m)
 	if strings.Contains(lastRow(v), "thinking") || thoughtLine(v) != "○ Thought for 13.4s (Looking at the ticker…)" {
