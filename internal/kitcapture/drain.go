@@ -22,10 +22,16 @@ type Drainer struct {
 	Logger     *slog.Logger
 	Interval   time.Duration
 	MaxBackoff time.Duration
-	// Requeue, when set, runs after a drain that emptied the outbox: it
-	// queues deferred sessions again from the archive (Archive.Requeue)
-	// and reports how many.
+	// Requeue, when set, queues deferred sessions again from the archive
+	// (Archive.Requeue) and reports how many. It runs after a drain that
+	// emptied the outbox, and during a long drain, checking at most once
+	// per RequeueEvery, as soon as the outbox is below its requeue watermark,
+	// so a backlog that takes hours to send does not hold deferred
+	// sessions back until it is gone.
 	Requeue func(context.Context) (int, error)
+	// RequeueEvery spaces the checks a long drain makes between its waves
+	// (default one minute): each reads the ledger and scans the outbox.
+	RequeueEvery time.Duration
 
 	kick chan struct{}
 	once sync.Once
@@ -71,7 +77,7 @@ func (d *Drainer) Run(ctx context.Context) {
 		if wait > 0 && !d.sleep(ctx, wait, failures == 0) {
 			return
 		}
-		res, err := d.Outbox.Drain(ctx, d.Client, nil)
+		res, err := d.Outbox.Drain(ctx, d.Client, d.requeueWhileDraining(ctx))
 		if ctx.Err() != nil {
 			return
 		}
@@ -86,14 +92,7 @@ func (d *Drainer) Run(ctx context.Context) {
 				d.Logger.Info("hevmind.com service API reachable again; outbox drained", "sent", res.Sent)
 			}
 			failures, wait = 0, min(interval, time.Second)
-			if d.Requeue != nil {
-				n, rerr := d.Requeue(ctx)
-				if rerr != nil && ctx.Err() == nil && d.Logger != nil {
-					d.Logger.Warn("kit outbox: could not queue deferred sessions again from the archive; they stay recorded", "err", rerr)
-				} else if n > 0 && d.Logger != nil {
-					d.Logger.Info("kit outbox: queued deferred sessions again from the archive", "sessions", n)
-				}
-			}
+			d.requeue(ctx)
 		case errors.Is(err, ErrDrainBusy):
 			failures, wait = 0, min(interval, time.Second)
 		case kitapi.ReadOnly(err):
@@ -123,6 +122,45 @@ func (d *Drainer) Run(ctx context.Context) {
 				d.Logger.Warn("hevmind.com service API unavailable; rows stay in the outbox", "err", err, "pending", res.Pending, "retry_in", wait)
 			}
 		}
+	}
+}
+
+func (d *Drainer) requeue(ctx context.Context) {
+	if d.Requeue == nil {
+		return
+	}
+	n, err := d.Requeue(ctx)
+	if err != nil && ctx.Err() == nil && d.Logger != nil {
+		d.Logger.Warn("kit outbox: could not queue deferred sessions again from the archive; they stay recorded", "err", err)
+	} else if n > 0 && d.Logger != nil {
+		d.Logger.Info("kit outbox: queued deferred sessions again from the archive", "sessions", n)
+	}
+}
+
+// requeueWhileDraining is the progress hook for one drain: after a wave,
+// if RequeueEvery has passed since the last try, the ledger names work and
+// the outbox is below its requeue watermark, it requeues. Requeued files
+// are new names, so the drain's next refresh picks them up behind any
+// older file of the same session.
+func (d *Drainer) requeueWhileDraining(ctx context.Context) func(DrainResult) {
+	if d.Requeue == nil {
+		return nil
+	}
+	every := d.RequeueEvery
+	if every <= 0 {
+		every = time.Minute
+	}
+	var last time.Time
+	return func(DrainResult) {
+		if ctx.Err() != nil || time.Since(last) < every {
+			return
+		}
+		last = time.Now()
+		st, err := d.Outbox.Deferred()
+		if err != nil || (st.Sessions == 0 && !st.Overflow) || !d.Outbox.hasRoom() {
+			return
+		}
+		d.requeue(ctx)
 	}
 }
 
