@@ -132,8 +132,9 @@ func newDispatchCommand() *cobra.Command {
 	d.AddCommand(newDispatchNoticesCommand(func() (dispatch.Config, error) { return loadWorkspaceDispatch(dispatch.ConfigPath(configPath)) }, &host))
 	for _, action := range []string{"say", "attach", "ls", "hosts", "show", "logs", "stop", "amend", "rework", "retry", "clean", "validate", "adopt"} {
 		action := action
-		var live bool
-		var repo string
+		var live, compact, active, brief bool
+		var repo, match, states, sections string
+		var tail int
 		c := &cobra.Command{Use: action, Args: cobra.NoArgs}
 		if action != "ls" && action != "hosts" {
 			c.Use += " NAME"
@@ -164,6 +165,19 @@ func newDispatchCommand() *cobra.Command {
 			}()
 			if action == "rework" || action == "say" {
 				cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			}
+			var stateFilter map[string]bool
+			var view dispatchShowView
+			var e error
+			if action == "ls" {
+				if stateFilter, e = parseDispatchStateFilter(states, cmd.Flags().Changed("state"), active); e != nil {
+					return e
+				}
+			}
+			if action == "show" {
+				if view, e = parseDispatchShowView(brief, sections, cmd.Flags().Changed("section"), tail, cmd.Flags().Changed("tail")); e != nil {
+					return e
+				}
 			}
 			cfg, e := load()
 			if e != nil {
@@ -219,6 +233,9 @@ func newDispatchCommand() *cobra.Command {
 					inv[name] = response
 				}
 			}
+			if action == "ls" && !orphaned {
+				filterDispatchRows(inv, match, stateFilter)
+			}
 			if action == "ls" && orphaned {
 				return printOrphans(cmd.OutOrStdout(), orphanRows(cmd.Context(), inv, map[string]bool{"run": true, "orch": true}), asJSON)
 			}
@@ -233,6 +250,8 @@ func newDispatchCommand() *cobra.Command {
 				defer w.Flush()
 				if action == "hosts" {
 					fmt.Fprintln(w, "HOST\tCAP\tRUNNING\tFREE\tORCH\tREACHABLE\tVERSION\tCHANNEL\tBEHIND\tUPDATE")
+				} else if compact {
+					fmt.Fprintln(w, compactDispatchHeader)
 				} else {
 					fmt.Fprintln(w, "NAME\tHOST\tSENDER\tPOSITION\tKIND\tORCH\tSTATE\tDECISION\tVALIDATION\tAGE\tPR\tTRACE\tROUNDS\tLAST\tNEXT\tSTEER\tERROR")
 				}
@@ -254,13 +273,17 @@ func newDispatchCommand() *cobra.Command {
 						fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\tyes\t%s\t%s\t%s\t%s\n", n, r.Cap, r.Running, r.Free, r.Orchestrators, v, channel, behind, hostUpdateColumn(r))
 					} else {
 						for _, row := range r.Rows {
-							if all || dispatch.VisibleByDefault(row) {
+							if all || stateFilter != nil || dispatch.VisibleByDefault(row) {
 								if row.SameHost {
 									row.Validation += " (same-host)"
 								}
 								position := "-"
 								if row.Position > 0 {
 									position = fmt.Sprint(row.Position)
+								}
+								if compact {
+									compactDispatchRow(w, n, row, position)
+									continue
 								}
 								steerCol := "-"
 								if row.Steer != nil {
@@ -294,7 +317,7 @@ func newDispatchCommand() *cobra.Command {
 					}
 				}
 				if r, ok := hostedDispatchShow(cmd, unreachable, host, name); ok {
-					return emitDispatchShow(cmd, r, asJSON)
+					return emitDispatchShowView(cmd.OutOrStdout(), r, asJSON, view, nil)
 				}
 			}
 			if len(matches) != 1 {
@@ -393,13 +416,14 @@ func newDispatchCommand() *cobra.Command {
 				if e != nil {
 					if action == "show" && !live && !h.Local && dispatch.IsTransportError(e) {
 						if snapshot, ok := hostedDispatchShow(cmd, cfg, matches[0], name); ok {
-							return emitDispatchShow(cmd, snapshot, asJSON)
+							return emitDispatchShowView(cmd.OutOrStdout(), snapshot, asJSON, view, nil)
 						}
 					}
 					return e
 				}
 				if action == "show" {
-					return emitDispatchShow(cmd, r, asJSON)
+					logs := func() (string, error) { return dispatchLogsFetch(cmd.Context(), h, name) }
+					return emitDispatchShowView(cmd.OutOrStdout(), r, asJSON, view, logs)
 				}
 				if asJSON {
 					return emit(r)
@@ -445,6 +469,15 @@ func newDispatchCommand() *cobra.Command {
 			c.Flags().StringVar(&repo, "repo", "", "Only list runs for this repository")
 			c.Flags().BoolVar(&orphaned, "orphaned", false, "List open runs and live orchestrators whose owner session is gone, with the adopt command")
 			c.Flags().BoolVar(&all, "all", false, "Include completed runs")
+			c.Flags().StringVar(&match, "match", "", "Only runs whose name contains this text (case-insensitive)")
+			c.Flags().StringVar(&states, "state", "", "Only runs in these comma-separated states, e.g. running,blocked,needs-review (includes completed runs)")
+			c.Flags().BoolVar(&active, "active", false, "Only open runs: "+strings.Join(activeDispatchStates, ", "))
+			c.Flags().BoolVar(&compact, "compact", false, "Narrow table: drop TRACE, ROUNDS, LAST, NEXT and STEER and cap ERROR")
+		}
+		if action == "show" {
+			c.Flags().BoolVar(&brief, "brief", false, "One-screen summary: name, host, state, branch, head, PR, decision or error, and the last lines of status.md and report.md")
+			c.Flags().StringVar(&sections, "section", "", "Print only these comma-separated sections: "+strings.Join(dispatchShowSections, ", "))
+			c.Flags().IntVar(&tail, "tail", 0, "Keep only the last N lines of each printed section")
 		}
 		if action == "logs" {
 			c.Flags().BoolVarP(&follow, "follow", "f", false, "Follow worker output")
@@ -671,14 +704,6 @@ func hostedDispatchShow(cmd *cobra.Command, cfg dispatch.Config, host, name stri
 	}
 	fmt.Fprintln(cmd.ErrOrStderr(), "dispatch: direct inspection unavailable; showing hosted order")
 	return r, true
-}
-
-func emitDispatchShow(cmd *cobra.Command, r dispatch.Response, asJSON bool) error {
-	if asJSON {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
-	}
-	printDispatchShow(cmd.OutOrStdout(), r)
-	return nil
 }
 
 // rowDecision shows what a finished run is waiting on.

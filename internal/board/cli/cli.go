@@ -475,6 +475,7 @@ func runSearch(args []string) error {
 	c.fs.Var(&tags, "tag", "only threads carrying this tag (repeatable; all must match)")
 	top := c.fs.Int("top", 10, "how many threads")
 	n := c.fs.Int("n", 0, "same as --top")
+	limit := c.fs.Int("limit", 0, "same as --top")
 	since := c.fs.String("since", "", "only posts from the last 36h, 7d, 2w…")
 	board := c.fs.String("board", "", "one board only")
 	author := c.fs.String("by", "", "only posts by this poster")
@@ -487,8 +488,21 @@ func runSearch(args []string) error {
 	if strings.TrimSpace(q) == "" {
 		return errors.New("search what? hev board search <words> [--also <words>]")
 	}
+	set := map[string]bool{}
+	c.fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	for _, f := range []struct {
+		name string
+		v    *int
+	}{{"top", top}, {"n", n}, {"limit", limit}} {
+		if set[f.name] && *f.v <= 0 {
+			return fmt.Errorf("--%s must be at least 1, got %d", f.name, *f.v)
+		}
+	}
 	if *n > 0 {
 		*top = *n
+	}
+	if *limit > 0 {
+		*top = *limit
 	}
 	v := url.Values{"q": {q}, "top": {strconv.Itoa(*top)}, "also": also, "tag": tags}
 	for k, s := range map[string]string{"since": *since, "board": *board, "author": *author, "role": *role} {
@@ -499,6 +513,10 @@ func runSearch(args []string) error {
 	var hits []store.Hit
 	if err := call("GET", "/api/search?"+v.Encode(), nil, &hits); err != nil {
 		return err
+	}
+	// The cap holds even against a server that returns more than asked.
+	if len(hits) > *top {
+		hits = hits[:*top]
 	}
 	if *c.json {
 		emit(hits)
@@ -802,7 +820,7 @@ func merge(in map[string]any, p store.Poster) {
 const usage = `hev board — shared searchable memory
 
   hev board [ls] [--board B] [--tag T] [--json]
-  hev board search QUERY [--also QUERY] [--board B] [--tag T] [--since 7d]
+  hev board search QUERY [--also QUERY] [--board B] [--tag T] [--since 7d] [--limit N]
   hev board read ID [--images DIR]
   hev board post --board B --title TITLE [-m TEXT | -f FILE | stdin] [--image FILE]...
   hev board reply ID [-m TEXT | -f FILE | stdin] [--image FILE]...

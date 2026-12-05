@@ -29,7 +29,7 @@ func newOrchestrateCommand() *cobra.Command {
 	c := &cobra.Command{Use: "orchestrate", Short: "Manage opt-in orchestrators with durable checkpoints"}
 	c.AddCommand(newFollowCommand())
 	var file string
-	var dry bool
+	var dry, replace bool
 	var scopeOwner, seed string
 	apply := &cobra.Command{Use: "apply -f FILE", Short: "Apply an orchestrator and register scope on managed hosts", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		b, e := os.ReadFile(file)
@@ -51,13 +51,17 @@ func newOrchestrateCommand() *cobra.Command {
 				return err
 			}
 		}
-		return applyOrchestratorFile(cmd, string(b), scopeOwner, seed, dry)
+		if replace && scopeOwner != "" {
+			return fmt.Errorf("--replace needs an owner apply; --scope-only-owner never runs the orchestrator")
+		}
+		return applyOrchestratorFile(cmd, string(b), scopeOwner, seed, dry, replace)
 	}}
 	apply.Flags().StringVarP(&file, "file", "f", "", "Markdown spec")
 	_ = apply.MarkFlagRequired("file")
 	apply.Flags().StringVar(&scopeOwner, "scope-only-owner", "", "Register admission scope only; configured owner host controls lifecycle")
 	apply.Flags().BoolVar(&dry, "dry-run", false, "Validate without writing state or launching a session")
 	apply.Flags().StringVar(&seed, "seed-checkpoint", "", "Record FILE as round 000, the checkpoint round 001 reads")
+	apply.Flags().BoolVar(&replace, "replace", false, "Stop a running orchestrator of the same name on the target host first, then apply")
 	c.AddCommand(apply)
 	c.AddCommand(&cobra.Command{Use: "say NAME MSG", Args: cobra.MinimumNArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireLocalOrchestrator(args[0]); err != nil {
@@ -320,7 +324,7 @@ func parseSourceEvents(b []byte) ([]dispatch.SourceEvent, error) {
 
 // resolveSpecPaths stores relative templates and pause_file as absolute
 // paths beside the input spec, so the CLI and API resolve the same files.
-func applyOrchestratorFile(cmd *cobra.Command, spec, scopeOwner, seed string, dry bool) error {
+func applyOrchestratorFile(cmd *cobra.Command, spec, scopeOwner, seed string, dry, replace bool) error {
 	parsed, err := dispatch.ParseOrchestrator(spec)
 	if err != nil {
 		return err
@@ -415,15 +419,34 @@ func applyOrchestratorFile(cmd *cobra.Command, spec, scopeOwner, seed string, dr
 			return fmt.Errorf("scope on %s (owner %s): %w", target, scopeOwner, err)
 		}
 	case hostlabel.Same(target, self):
-		if _, err := dispatch.ApplyOrchestrator(spec, dry); err != nil {
-			return err
+		if replace {
+			// Validate before stopping anything: a bad spec must not cost
+			// the running orchestrator.
+			if _, err := dispatch.ApplyOrchestrator(spec, true); err != nil {
+				return err
+			}
+			if err := replaceLocalOrchestrator(cmd, parsed.Name, target, dry); err != nil {
+				return err
+			}
+		}
+		if !dry || !replace {
+			if _, err := dispatch.ApplyOrchestrator(spec, dry); err != nil {
+				return err
+			}
 		}
 	default:
 		if seed != "" {
 			return fmt.Errorf("--seed-checkpoint is not supported for remote host %s; run on %s directly", target, target)
 		}
+		replaced := false
+		if replace {
+			var err error
+			if replaced, err = replaceRemoteOrchestrator(cmd, applyRemote, parsed.Name, target, dry); err != nil {
+				return err
+			}
+		}
 		if !dry {
-			if _, err := applyRemote(target, dispatch.Request{Action: "orchestrator-apply", Name: parsed.Name, Order: spec}); err != nil {
+			if err := applyRemoteAfterStop(applyRemote, target, dispatch.Request{Action: "orchestrator-apply", Name: parsed.Name, Order: spec}, replaced); err != nil {
 				return err
 			}
 		}
@@ -465,7 +488,7 @@ func applyOrchestratorFile(cmd *cobra.Command, spec, scopeOwner, seed string, dr
 		}
 	}
 	if hostlabel.Same(target, self) {
-		if err := dispatch.LaunchOrchestrator(parsed.Name); err != nil {
+		if err := orchestrateLaunch(parsed.Name); err != nil {
 			return err
 		}
 		fmt.Fprintln(out, "applied", parsed.Name)
