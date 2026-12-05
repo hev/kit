@@ -84,15 +84,27 @@ func (m *TUI) usageSummary() string {
 		}
 		parts = append(parts, s)
 	}
-	if n := m.contextLength(m.meter.lastModel); n > 0 && m.meter.lastPrompt > 0 {
-		pct := 100 * float64(m.meter.lastPrompt) / float64(n)
-		if pct < 1 {
-			parts = append(parts, "<1% context")
-		} else {
-			parts = append(parts, fmt.Sprintf("%.0f%% context", math.Min(pct, 999)))
-		}
+	if pct, ok := m.contextPercent(); ok {
+		parts = append(parts, contextLabel(pct))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// contextPercent is how full the context window was on the last request,
+// and false when the prompt size or the window is unknown.
+func (m *TUI) contextPercent() (float64, bool) {
+	n := m.contextLength(m.meter.lastModel)
+	if n <= 0 || m.meter.lastPrompt <= 0 {
+		return 0, false
+	}
+	return math.Min(100*float64(m.meter.lastPrompt)/float64(n), 999), true
+}
+
+func contextLabel(pct float64) string {
+	if pct < 1 {
+		return "<1% context"
+	}
+	return fmt.Sprintf("%.0f%% context", pct)
 }
 
 // modelCatalogLoader fetches the catalog for the active provider. The model

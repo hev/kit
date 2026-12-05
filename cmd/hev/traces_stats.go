@@ -115,6 +115,7 @@ func newTracesStatsCmd(rt statsRuntime) *cobra.Command {
 	cmd.Flags().BoolVar(&opt.installed, "installed", false, "List the skills installed on this host that no session in the window loaded")
 	cmd.Flags().BoolVar(&opt.scanBlocks, "scan-blocks", true, "Derive tool facts from block rows for sessions captured before them")
 	cmd.Flags().IntVar(&opt.top, "top", 15, "Skill rows to print (0 for all; --json always has all)")
+	addLimitAlias(cmd, &opt.top)
 	cmd.Flags().StringVar(&opt.namespace, "namespace", "", "Layer namespace (default $HEVLAYER_NAMESPACE or hev-traces)")
 	return cmd
 }
