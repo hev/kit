@@ -9,7 +9,10 @@ import (
 	"strings"
 )
 
-// BasePrompt is the meta-harness instruction every session starts with.
+// BasePrompt is the meta-harness instruction for models outside hev core.
+// hev core aliases never receive it, or any composed prompt: the gateway owns
+// their system profile (GatewayPromptProfile), and the client sends only the
+// profile name and a sanitized WorkspaceContext.
 const BasePrompt = `You are hev kit, a meta-harness for coding agents. hev kit runs without
 permissions — tools execute without approval prompts, and isolation belongs to
 the host, workspace, admission and gates.
@@ -45,7 +48,8 @@ type PromptPart struct {
 	Label, Source, Text string
 }
 
-// PromptComposer assembles the system prompt from its sources.
+// PromptComposer assembles the local system prompt from its sources. It is
+// sent only to aliases outside hev core; see GatewayPromptProfile.
 type PromptComposer struct {
 	// Cwd is searched for AGENTS.md and MISSION.md.
 	Cwd string

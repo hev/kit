@@ -47,11 +47,14 @@ const SteerPrefix = "[steer from the user, mid-turn] "
 
 // Agent is the streaming multi-turn loop.
 type Agent struct {
-	Provider    Provider
-	Tools       *Toolset
-	Session     *SessionLog
-	MaxSteps    int
-	LiveContext func() string
+	Provider Provider
+	Tools    *Toolset
+	Session  *SessionLog
+	MaxSteps int
+	// LiveContext snapshots the workspace for each user turn. hev core
+	// requests carry it as the gateway's structured workspace_context; other
+	// aliases see its Text in the newest user message.
+	LiveContext func() WorkspaceContext
 
 	mu        sync.Mutex
 	model     string
@@ -221,30 +224,62 @@ func (a *Agent) append(msgs ...Message) {
 	}
 }
 
-func (a *Agent) request(live string) ChatRequest {
+func (a *Agent) request(live WorkspaceContext) ChatRequest {
+	return a.requestFor(a.Model(), live)
+}
+
+// requestFor builds the request for model. hev core aliases are served with
+// the gateway-owned GatewayPromptProfile: the request names the profile,
+// carries the sanitized WorkspaceContext and has no client system message.
+// Every other alias keeps the locally composed system prompt and the live
+// context in the newest user message. Stored history is never rewritten.
+func (a *Agent) requestFor(model string, live WorkspaceContext) ChatRequest {
+	secrets := ProviderSecrets(a.Provider)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	gateway := usesGatewayProfile(model)
 	msgs := make([]Message, 0, len(a.history)+1)
-	if a.system != "" {
+	if a.system != "" && !gateway {
 		msgs = append(msgs, Message{Role: "system", Content: a.system})
 	}
 	msgs = append(msgs, a.history...)
-	// Keep the first system message and all stored history independent of the
-	// current workspace snapshot. Only the newest user message carries it.
-	if live != "" {
+	req := ChatRequest{Model: model, Messages: msgs, ReasoningEffort: a.effort}
+	if gateway {
+		live.Model = modelAlias(model)
+		ctx := live.Sanitized(secrets...)
+		req.PromptProfile = GatewayPromptProfile
+		req.WorkspaceContext = &ctx
+	} else if text := live.Text(); text != "" {
+		// Keep the first system message and all stored history independent of
+		// the current workspace snapshot. Only the newest user message carries it.
 		for i := len(msgs) - 1; i >= 0; i-- {
 			if msgs[i].Role == "user" {
-				msgs[i].Content = "[Current workspace context]\n" + live + "\n\n[User message]\n" + msgs[i].Content
+				msgs[i].Content = "[Current workspace context]\n" + text + "\n\n[User message]\n" + msgs[i].Content
 				break
 			}
 		}
 	}
-	req := ChatRequest{Model: a.model, Messages: msgs, ReasoningEffort: a.effort}
 	if a.Tools != nil {
 		req.Tools = a.Tools.Specs()
 	}
 	return req
 }
+
+// GatewayContext is the sanitized workspace_context the next hev core
+// request would carry, for /prompt.
+func (a *Agent) GatewayContext() WorkspaceContext {
+	var live WorkspaceContext
+	if a.LiveContext != nil {
+		live = a.LiveContext()
+	}
+	model := a.Model()
+	live.Model = modelAlias(model)
+	return live.Sanitized(ProviderSecrets(a.Provider)...)
+}
+
+// UsesGatewayProfile reports whether the active model is served with the
+// gateway-managed profile instead of the local system prompt.
+func (a *Agent) UsesGatewayProfile() bool { return usesGatewayProfile(a.Model()) }
 
 // syncSecrets hands every provider credential loaded so far (including
 // refreshed tokens) to the session log and the tool scrubber.
@@ -318,12 +353,14 @@ func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string
 		cur = withModelAlias(cur, alias)
 		emit(Event{Kind: EventRoute, Model: alias})
 	}
-	live := ""
+	var live WorkspaceContext
 	if a.LiveContext != nil {
 		live = a.LiveContext()
 	}
-	if workspace != "" {
-		live = strings.TrimSpace(live + "\n" + workspace)
+	for _, line := range strings.Split(workspace, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			live.Activity = append(live.Activity, line)
+		}
 	}
 	a.syncSecrets()
 	a.append(Message{Role: "user", Content: user, turn: turn})
@@ -336,8 +373,7 @@ func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
-		req := a.request(live)
-		req.Model = cur
+		req := a.requestFor(cur, live)
 		res, err := a.Provider.Stream(ctx, req, func(d Delta) {
 			if d.Text != "" {
 				emit(Event{Kind: EventText, Text: d.Text})

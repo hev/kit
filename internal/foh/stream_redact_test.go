@@ -15,6 +15,7 @@ func TestGatewayStreamEmitsSafeTextBeforeDone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(promptProfileHeader, GatewayPromptProfile)
 		fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"Ready "}}]}`)
 		w.(http.Flusher).Flush()
 		select {
@@ -57,6 +58,7 @@ func TestGatewayStreamRedactsEveryCredentialSplit(t *testing.T) {
 			input := tc.label + tc.token
 			for split := 1; split < len(input); split++ {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set(promptProfileHeader, GatewayPromptProfile)
 					for _, part := range []string{keep + input[:split], input[split:] + " after"} {
 						fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", part)
 					}

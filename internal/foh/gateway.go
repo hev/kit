@@ -96,6 +96,10 @@ type ChatRequest struct {
 	Messages        []Message  `json:"messages"`
 	Tools           []ToolSpec `json:"tools,omitempty"`
 	ReasoningEffort string     `json:"reasoning_effort,omitempty"`
+	// PromptProfile and WorkspaceContext are sent only for hev core aliases,
+	// which the gateway serves with its own system profile.
+	PromptProfile    string            `json:"prompt_profile,omitempty"`
+	WorkspaceContext *WorkspaceContext `json:"workspace_context,omitempty"`
 }
 
 // ChatResult is an assembled streamed response.
@@ -456,6 +460,31 @@ func (c *Client) postLabel(ctx context.Context, label turnLabel) bool {
 
 func (c *Client) scrub(err error) error { return scrubErr(err, c.APIKey) }
 
+// extractErrorCode returns the gateway's flat string error code, as in
+// {"error":"invalid_prompt_profile","message":"..."}.
+func extractErrorCode(b []byte) string {
+	var flat struct {
+		Error any `json:"error"`
+	}
+	if json.Unmarshal(b, &flat) == nil {
+		if code, ok := flat.Error.(string); ok {
+			return strings.TrimSpace(code)
+		}
+		if nested, ok := flat.Error.(map[string]any); ok {
+			if code, ok := nested["code"].(string); ok {
+				return strings.TrimSpace(code)
+			}
+		}
+	}
+	return ""
+}
+
+// Gateway codes for a refused hev core profile request.
+var profileErrorCodes = []string{"invalid_prompt_profile", "invalid_workspace_context", "system_message_not_allowed"}
+
+var errProfileNotApplied = errors.New("club kit inference: the gateway did not confirm the " + GatewayPromptProfile +
+	" prompt profile for hev core; it may be older than this hev kit. Update the gateway; hev kit does not fall back to a client system prompt")
+
 func extractErrorMessage(b []byte) string {
 	var nested struct {
 		Error struct {
@@ -480,12 +509,18 @@ func extractErrorMessage(b []byte) string {
 	return strings.TrimSpace(string(b))
 }
 
-// statusError reads a bounded, scrubbed error body.
-func (c *Client) statusError(resp *http.Response) error {
+// statusError reads a bounded, scrubbed error body. Upstream model and
+// provider identity is removed from gateway messages.
+func (c *Client) statusError(resp *http.Response, profiled bool) error {
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
-	msg := ""
+	msg, code := "", ""
 	if err == nil && len(b) <= maxErrorBody {
-		msg = extractErrorMessage(b)
+		msg = scrubUpstream(extractErrorMessage(b))
+		code = extractErrorCode(b)
+	}
+	if profiled && resp.StatusCode == http.StatusBadRequest && slices.Contains(profileErrorCodes, code) {
+		return c.scrub(fmt.Errorf("club kit inference: %s: the gateway refused the %s prompt profile request (%s); update hev kit or the gateway. hev kit does not fall back to a client system prompt for hev core",
+			resp.Status, GatewayPromptProfile, code))
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return c.scrub(fmt.Errorf("club kit inference: %s: redirect refused to protect credentials", resp.Status))
@@ -506,8 +541,8 @@ func (c *Client) statusError(resp *http.Response) error {
 	}
 }
 
+// streamChunk deliberately has no model field: frames may carry an upstream id.
 type streamChunk struct {
-	Model   string `json:"model"`
 	Choices []struct {
 		Delta struct {
 			Content   string `json:"content"`
@@ -544,6 +579,28 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	if err := validateChatInput(req.Messages); err != nil {
 		return ChatResult{}, err
 	}
+	// hev core is served with the gateway-owned profile. The client never
+	// sends its own system prompt there, and never silently downgrades to one.
+	profiled := usesGatewayProfile(req.Model)
+	if profiled {
+		for _, m := range req.Messages {
+			if m.Role == "system" || m.Role == "developer" {
+				return ChatResult{}, errors.New("refusing to send a client system message to hev core: the gateway manages the " + GatewayPromptProfile + " profile")
+			}
+		}
+		var wc WorkspaceContext
+		if req.WorkspaceContext != nil {
+			wc = *req.WorkspaceContext
+		}
+		wc = wc.Sanitized(c.APIKey)
+		req.PromptProfile = GatewayPromptProfile
+		req.WorkspaceContext = nil
+		if !wc.IsZero() {
+			req.WorkspaceContext = &wc
+		}
+	} else {
+		req.PromptProfile, req.WorkspaceContext = "", nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 	body, err := json.Marshal(struct {
@@ -566,12 +623,20 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return ChatResult{}, c.statusError(resp)
+		return ChatResult{}, c.statusError(resp, profiled)
 	}
-	res := ChatResult{
-		Model:          req.Model,
-		GatewayModel:   Scrub(resp.Header.Get("X-Hev-Model"), c.APIKey),
-		GatewayAdapter: Scrub(resp.Header.Get("X-Hev-Adapter"), c.APIKey),
+	if profiled && resp.Header.Get(promptProfileHeader) != GatewayPromptProfile {
+		return ChatResult{}, errProfileNotApplied
+	}
+	// Consume only public gateway aliases. The response model is always the
+	// alias requested; upstream ids in headers or SSE frames are ignored.
+	res := ChatResult{Model: req.Model}
+	if alias := resp.Header.Get("X-Hev-Model"); validGatewayModel(alias) && scrubUpstream(alias) == alias {
+		res.GatewayModel = Scrub(alias, c.APIKey)
+	}
+	if !profiled {
+		// The adapter names the upstream provider, which hev core keeps private.
+		res.GatewayAdapter = Scrub(scrubUpstream(resp.Header.Get("X-Hev-Adapter")), c.APIKey)
 	}
 	var text strings.Builder
 	redactor := streamRedactor{key: c.APIKey}
@@ -600,10 +665,7 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 			continue
 		}
 		if ch.Error != nil {
-			return res, c.scrub(fmt.Errorf("club kit inference: %s", ch.Error.Message))
-		}
-		if ch.Model != "" {
-			res.Model = Scrub(ch.Model, c.APIKey)
+			return res, c.scrub(fmt.Errorf("club kit inference: %s", scrubUpstream(ch.Error.Message)))
 		}
 		if ch.Usage != nil {
 			res.Usage = *ch.Usage

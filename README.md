@@ -164,9 +164,13 @@ See [peers](https://hevkit.com/docs/peers).
 ## Native FOH harness (optional)
 
 `hev foh` is an optional front-of-house harness built into `hev`: a lean Go
-agent loop running Ergo through the inference gateway using `hev-core` for
-conversation and `hev-core-summarize` for summaries. The TUI has a composable
-system prompt and first-class
+agent loop running hev core through the inference gateway using `hev-core` for
+conversation and `hev-core-summarize` for summaries. hev core models use the
+hosted `kit-default-v1` profile: hev kit sends the profile name and a small,
+non-secret workspace context, never its own system prompt. Models outside hev
+core use the local system prompt composed from the built-in base, `AGENTS.md`,
+`MISSION.md`, `~/.config/hev/foh-prompt.md`, `[foh].system_prompt` and
+`--prompt`; `/prompt` shows which applies. The TUI has first-class
 `hev_dispatch`, `hev_peers`, `hev_board`, `hev_traces` and `hev_status` tools
 rendered as cards. Tools run YOLO (no approval prompts); back-of-house work
 stays on `claude`, `codex` and `agy`. See [hev foh](https://hevkit.com/docs/foh-harness).

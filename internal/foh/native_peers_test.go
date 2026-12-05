@@ -38,8 +38,9 @@ func TestTUINativeInboxModesAndPresence(t *testing.T) {
 			m.Update(done)
 		}
 	}
-	if len(agent.History()) != 0 || len(provider.requests) != 1 ||
-		!strings.Contains(provider.requests[0].Messages[1].Content, "background context") {
+	if len(agent.History()) != 0 || len(provider.requests) != 1 || provider.requests[0].Messages[0].Role != "user" ||
+		!strings.Contains(provider.requests[0].Messages[0].Content, "background context") ||
+		!strings.Contains(provider.requests[0].Messages[0].Content, "Stop rule") {
 		t.Fatalf("background did not stay in the sidecar: %+v", provider.requests)
 	}
 	deliver(nativeinbox.Message{

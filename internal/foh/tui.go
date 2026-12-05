@@ -889,8 +889,8 @@ var slashCommands = []slashCmd{
 	{Name: "/resume", Summary: "resume a local session (hev, claude, codex, agy, pi)", TakesArg: true},
 	{Name: "/effort", Summary: "set reasoning effort or reset to the default", TakesArg: true},
 	{Name: "/model", Summary: "browse models or select an alias", TakesArg: true},
-	{Name: "/prompt", Summary: "show the composed system prompt"},
-	{Name: "/reload", Summary: "recompose the system prompt"},
+	{Name: "/prompt", Summary: "show the system prompt (hev core: hosted profile and context sent)"},
+	{Name: "/reload", Summary: "recompose the local system prompt (used outside hev core)"},
 	{Name: "/clear", Summary: "start a new thread"},
 	{Name: "/help", Summary: "show shortcuts and commands"},
 	{Name: "/quit", Summary: "exit hev kit"},
@@ -1013,7 +1013,7 @@ const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline �
 /pin <rule>               pin an evaluation rule for the turn
 /escalate [--model <alias>] [why]  pin a bad answer and retry once (default claude-opus-5.5)
 Esc                       interrupt the active turn or close slash suggestions
-/prompt                   show composed system prompt
+/prompt                   show the system prompt
 /reload                   recompose the prompt       /clear   new thread       /help  this help
 /quit                     exit                       Ctrl+O   expand hev cards  Ctrl+C cancel / quit
 Type / to browse hev CLI commands. Use ↑/↓ to select and Tab to complete.`
@@ -1110,6 +1110,15 @@ func (m *TUI) command(text string) tea.Cmd {
 			}
 		}
 	case "/prompt":
+		if m.opts.Agent.UsesGatewayProfile() {
+			// hev core: the gateway owns the system prompt. Show only what this
+			// client actually sends, never a local prompt it does not send.
+			detail, _ := json.MarshalIndent(m.opts.Agent.GatewayContext(), "", "  ")
+			m.entries = append(m.entries, entry{kind: entrySystem,
+				text:   "system prompt: hosted profile " + GatewayPromptProfile + ", managed by the hev core service; no local system prompt is sent. Context sent with it:",
+				detail: string(detail)})
+			return nil
+		}
 		parts, err := m.opts.Composer.Parts()
 		if err != nil {
 			m.entries = append(m.entries, entry{kind: entryError, text: err.Error()})
@@ -1127,7 +1136,11 @@ func (m *TUI) command(text string) tea.Cmd {
 			return nil
 		}
 		m.opts.Agent.SetSystem(s)
-		m.system(fmt.Sprintf("⟳ system prompt reloaded (%d bytes)", len(s)))
+		if m.opts.Agent.UsesGatewayProfile() {
+			m.system(fmt.Sprintf("⟳ local system prompt reloaded (%d bytes); hev core does not send it: the hosted %s profile applies. It is used when you switch to a model outside hev core.", len(s), GatewayPromptProfile))
+		} else {
+			m.system(fmt.Sprintf("⟳ system prompt reloaded (%d bytes)", len(s)))
+		}
 	case "/clear":
 		if m.busy {
 			m.system("wait for the turn to finish before /clear")

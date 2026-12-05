@@ -155,8 +155,9 @@ func TestModelPickerSwitchPreservesThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := <-requests
-	if request.Model != "hev-core-mantle" || len(request.Messages) < 4 ||
-		!reflect.DeepEqual(request.Messages[1:3], history) {
+	// hev core: no client system message, so the prior history leads.
+	if request.Model != "hev-core-mantle" || len(request.Messages) < 3 || request.PromptProfile != GatewayPromptProfile ||
+		!reflect.DeepEqual(request.Messages[0:2], history) {
 		t.Fatalf("subsequent request did not use the selected model and prior history: %+v", request)
 	}
 	if cmd := submit(m, "/model curated"); cmd != nil || agent.Model() != "curated" || m.modelPicker != nil {
@@ -168,7 +169,7 @@ func TestReasoningEffortCommand(t *testing.T) {
 	m, agent := newTestTUI(t, &scripted{})
 	for _, effort := range []string{"none", "low", "medium", "high"} {
 		submit(m, "/effort "+effort)
-		if agent.request("").ReasoningEffort != effort || !strings.HasSuffix(ansi.Strip(m.statusChromeBar(120)), agent.Model()+" · "+effort) {
+		if agent.request(WorkspaceContext{}).ReasoningEffort != effort || !strings.HasSuffix(ansi.Strip(m.statusChromeBar(120)), agent.Model()+" · "+effort) {
 			t.Fatalf("reasoning effort %q did not reach the request and status bar", effort)
 		}
 	}
@@ -178,11 +179,11 @@ func TestReasoningEffortCommand(t *testing.T) {
 		t.Fatal("invalid effort must retain the previous value and render a safe diagnostic")
 	}
 	submit(m, "/model hev-core-inner")
-	if agent.request("").ReasoningEffort != "high" {
+	if agent.request(WorkspaceContext{}).ReasoningEffort != "high" {
 		t.Fatal("switching models changed reasoning effort")
 	}
 	submit(m, "/effort")
-	if bar := ansi.Strip(m.statusChromeBar(120)); agent.request("").ReasoningEffort != "" || !strings.HasSuffix(bar, "hev-core-inner") ||
+	if bar := ansi.Strip(m.statusChromeBar(120)); agent.request(WorkspaceContext{}).ReasoningEffort != "" || !strings.HasSuffix(bar, "hev-core-inner") ||
 		strings.Contains(bar, "effort") || strings.Contains(bar, "default") || strings.Contains(plain(m), "gateway") {
 		t.Fatal("bare effort command did not restore the gateway default")
 	}

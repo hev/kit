@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	errImageInput = errors.New("Ergo accepts text only. Remove the image and send a text description instead.")
+	errImageInput = errors.New("hev kit accepts text only. Remove the image and send a text description instead.")
 	imageDataURL  = regexp.MustCompile(`(?i)data:image/[a-z0-9.+-]+[;,]`)
 )
 

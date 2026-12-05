@@ -160,7 +160,7 @@ func TestTUISlashCommands(t *testing.T) {
 		t.Fatal("/help")
 	}
 	submit(m, "/prompt")
-	if v := plain(m); !strings.Contains(v, "system prompt: base(built-in") {
+	if v := plain(m); !strings.Contains(v, "system prompt: hosted profile kit-default-v1") {
 		t.Fatalf("/prompt:\n%s", v)
 	}
 	submit(m, "/reload")
@@ -413,7 +413,7 @@ func TestTUITextOnlyAndGatewayStatus(t *testing.T) {
 	}
 	typeText(m, "Describe ")
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("data:image/png;base64,cG5n")})
-	if m.input.Value() != "Describe " || !strings.Contains(plain(m), "Ergo accepts text only") {
+	if m.input.Value() != "Describe " || !strings.Contains(plain(m), "hev kit accepts text only") || strings.Contains(strings.ToLower(plain(m)), "ergo") {
 		t.Fatal("image paste changed the draft or failed to show a refusal")
 	}
 	m.input.Reset()
