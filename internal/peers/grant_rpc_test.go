@@ -311,6 +311,23 @@ func TestIdempotencyStoreIsBounded(t *testing.T) {
 		t.Fatal("refused mutation ran")
 	}
 	close(release)
+	waitIdle(t)
+}
+
+// waitIdle waits for detached mutations to record their results, so none
+// writes into a test directory being removed.
+func waitIdle(t *testing.T) {
+	t.Helper()
+	s := idempotency()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		s.mu.Lock()
+		n := len(s.running)
+		s.mu.Unlock()
+		if n == 0 {
+			return
+		}
+	}
+	t.Fatal("detached mutations still running")
 }
 
 // Rule: a client that times out on a grant mutation reports the outcome

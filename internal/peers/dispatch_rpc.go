@@ -104,10 +104,11 @@ func serveDispatchGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec := idemRecord{Fingerprint: fingerprint(grant.ID, b), Grant: grant.Name, Action: q.Action, Name: q.Name}
+	run, limit := dispatchGrantRunner, dispatchMutationTimeout
 	out, err := idempotency().do(key, rec, dispatchMutationWait, func() dispatch.Response {
-		ctx, cancel := context.WithTimeout(context.Background(), dispatchMutationTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
-		return dispatchGrantRunner(ctx, grant.ID, q)
+		return run(ctx, grant.ID, q)
 	})
 	switch {
 	case errors.Is(err, errIdemConflict):
