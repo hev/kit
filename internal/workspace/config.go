@@ -70,6 +70,8 @@ type Workspace struct {
 	Login    string             `toml:"login,omitempty" json:"login,omitempty"`
 	Archived bool               `toml:"archived,omitempty" json:"archived,omitempty"`
 	Hosts    []string           `toml:"hosts,omitempty" json:"hosts,omitempty"`
+	// Slack is [workspaces.<name>.slack]; nil when absent.
+	Slack *Slack `toml:"slack,omitempty" json:"slack,omitempty"`
 }
 
 type Picker struct {
@@ -86,6 +88,9 @@ type Config struct {
 	ActiveWorkspace string               `toml:"active_workspace"`
 	Workspaces      map[string]Workspace `toml:"workspaces"`
 	Pick            Picker               `toml:"pick"`
+	// Slack is the top-level [slack] table (org App Configuration tokens).
+	// Update never rewrites it.
+	Slack SlackOrgs `toml:"slack"`
 }
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
@@ -115,7 +120,10 @@ func Read(path string) (Config, error) {
 		w.Dir = "~/workspace"
 		cfg.Workspaces[Default] = w
 	}
-	return cfg, validateStorage(cfg.Workspaces)
+	if err := validateStorage(cfg.Workspaces); err != nil {
+		return cfg, err
+	}
+	return cfg, validateSlack(cfg.Workspaces, cfg.Slack)
 }
 
 // Update preserves the values of unrelated kit settings, including unknown keys.
@@ -159,6 +167,9 @@ func edit(path string, change func(*Config) error) error {
 		return err
 	}
 	if err := validateStorage(cfg.Workspaces); err != nil {
+		return err
+	}
+	if err := validateSlack(cfg.Workspaces, cfg.Slack); err != nil {
 		return err
 	}
 	if cfg.Workspaces[cfg.ActiveWorkspace].Archived {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/redact"
+	"github.com/hev/kit/internal/workspace"
 )
 
 // Schema names the notice and hook event version
@@ -103,6 +104,16 @@ type Notice struct {
 	// Addressee lists the persons or roles the notice asks; it defaults to
 	// [requested_by.person]. Delivery does not depend on it.
 	Addressee []string `json:"addressee,omitempty"`
+	// Workspace names the workspace the notice is about. A host whose
+	// [workspaces.<name>.slack] has notify channels posts it there with that
+	// workspace's bot; otherwise [notify.slack] applies.
+	Workspace string `json:"workspace,omitempty"`
+}
+
+// In returns n for workspace ws.
+func (n Notice) In(ws string) Notice {
+	n.Workspace = ws
+	return n.Clean()
 }
 
 // textLimit bounds Text before the message is assembled.
@@ -181,6 +192,9 @@ func (n Notice) Clean() Notice {
 			}
 		}
 		n.Addressee = to
+	}
+	if n.Workspace != "" && (len(n.Workspace) > 64 || !workspace.ValidName(n.Workspace)) {
+		n.Workspace = ""
 	}
 	if n.Client {
 		// A client host may name only the run or orchestrator and state.

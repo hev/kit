@@ -41,7 +41,8 @@
       "maxItems": 16,
       "items": { "type": "string", "maxLength": 120 },
       "description": "Persons (as in requested_by.person) or roles the notice asks. Defaults to [requested_by.person]. Delivery does not depend on it: [notify.slack] posts to the host's configured channel."
-    }
+    },
+    "workspace": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$", "maxLength": 64, "description": "The workspace the run or orchestrator belongs to. A delivering host whose [workspaces.<name>.slack] declares channels with the notify capability posts the notice to those channels (matching their kinds) with that workspace's bot; a workspace without them falls back to [notify.slack]." }
   },
   "additionalProperties": false
 }
