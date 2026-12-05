@@ -335,19 +335,7 @@ func (p *P) lsJSON(rows []*Row, showAll, everywhere bool) *Obj {
 	}
 	hosts := []any{}
 	if everywhere {
-		for _, h := range p.peerHosts() {
-			args := []string{"ls", "--json"}
-			if showAll {
-				args = append(args, "-a")
-			}
-			r := p.remote(h, args, "", empty())
-			remote, err := LoadObj([]byte(r.stdout))
-			if err == nil && remote.Has("at") && remote.Has("panes") {
-				hosts = append(hosts, NewObj("host", h, "source", "ssh", "at", remote.Get("at"), "stale", false, "panes", remote.Get("panes")))
-			} else {
-				hosts = append(hosts, NewObj("host", h, "source", "ssh", "error", lastLine(r.stderr, "ssh failed")))
-			}
-		}
+		hosts = append(hosts, p.remoteInventory(p.peerHosts(), showAll)...)
 	}
 	for _, snap := range p.snapshotList() {
 		if !p.scope.Workspace.AllowsHost(snap.Str("host")) {

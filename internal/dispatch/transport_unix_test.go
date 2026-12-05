@@ -41,7 +41,7 @@ func sshProbe(t *testing.T, hang bool) func() bool {
 func hevdHosts(t *testing.T, url string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(path, []byte("[peers.hosts.buildbox]\nurl = \""+url+"\"\ntoken = \"secret-token\"\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("[peers.hosts.buildbox]\nurl = \""+url+"\"\ntoken = \"secret-token-0123456789abcdefghijklmnop\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HEV_CONFIG", path)
@@ -51,7 +51,7 @@ func fakeHEVD(t *testing.T, status int, hits *atomic.Int32, seen *Request) strin
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		if r.URL.Path != HEVDRPCPath || r.Header.Get("Authorization") != "Bearer secret-token" {
+		if r.URL.Path != HEVDRPCPath || r.Header.Get("Authorization") != "Bearer secret-token-0123456789abcdefghijklmnop" {
 			t.Errorf("unexpected request %s %q", r.URL.Path, r.Header.Get("Authorization"))
 		}
 		if seen != nil {
@@ -114,7 +114,7 @@ func TestHEVDFailureNeverFallsBackToSSH(t *testing.T) {
 			if sshRan() {
 				t.Fatal("ssh ran after a hevd failure")
 			}
-			if strings.Contains(err.Error(), "secret-token") {
+			if strings.Contains(err.Error(), "secret-token-0123456789abcdefghijklmnop") {
 				t.Fatal("error leaks the token:", err)
 			}
 		})

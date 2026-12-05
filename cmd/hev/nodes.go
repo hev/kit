@@ -14,6 +14,7 @@ import (
 	"github.com/hev/kit/internal/nodes"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
 )
 
 func newNodesCommand() *cobra.Command {
@@ -151,6 +152,41 @@ func newNodesCommand() *cobra.Command {
 		return nil
 	}}
 	root.AddCommand(pending)
+	var hevdOut string
+	hevdToken := &cobra.Command{Use: "hevd-token NAME", Short: "Issue a teammate grant's hevd credential (replaces any earlier one)", Long: `Issue the hevd credential for an existing grant. A caller that presents it
+to this host's hevd ([peers.hosts.HOST] grant) acts exactly as that grant does
+over its SSH key: same sender, same ownership rules, same capabilities. Only
+the credential's SHA-256 is kept here; ` + "`hev nodes remove NAME`" + ` revokes both.
+
+The credential is written to --out (mode 0600, must not exist) or, with
+--out -, to stdout for piping into ` + "`hev peers hosts set HOST --grant-file -`" + `
+on the caller. It is never printed to a terminal.`, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if hevdOut == "" {
+			return fmt.Errorf("--out FILE or --out - is required")
+		}
+		if hevdOut == "-" {
+			if f, ok := cmd.OutOrStdout().(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+				return fmt.Errorf("refusing to print a credential to a terminal; pipe it or use --out FILE")
+			}
+		} else if _, e := os.Lstat(hevdOut); e == nil {
+			return fmt.Errorf("%s exists; refusing to overwrite a credential file", filepath.Base(hevdOut))
+		}
+		token, a, e := nodes.Default().MintHEVD(args[0])
+		if e != nil {
+			return e
+		}
+		if hevdOut == "-" {
+			_, e = fmt.Fprintln(cmd.OutOrStdout(), token)
+		} else {
+			e = os.WriteFile(hevdOut, []byte(token+"\n"), 0o600)
+		}
+		if e == nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "issued hevd credential for grant %s\n", a.Name)
+		}
+		return e
+	}}
+	hevdToken.Flags().StringVar(&hevdOut, "out", "", "Write the credential to FILE (0600) or - for stdout (not a terminal)")
+	root.AddCommand(hevdToken)
 	for _, on := range []bool{true, false} {
 		on := on
 		use, short := "allow", "Grant a teammate a capability (repos)"
