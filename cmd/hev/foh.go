@@ -7,12 +7,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/hev/kit/internal/foh"
+	"github.com/hev/kit/internal/termimg"
 	"github.com/hev/kit/internal/version"
 	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
@@ -140,20 +142,35 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 	if strings.TrimSpace(once) != "" {
 		return runFOHOnce(ctx, agent, once, out, cmd.ErrOrStderr())
 	}
+	imgEnv := termimg.Env{TTY: writerIsTTY(out), Color: color}
+	images := termimg.NewRenderer(termimg.Options{Protocol: termimg.Detect(imgEnv), Tmux: termimg.InTmux(imgEnv)})
 	tui := foh.NewTUI(foh.TUIOptions{
 		Agent: agent, HevCommands: hevSlashCommands(rootCmd), Composer: composer, Version: version.String(),
 		Cwd: cwd, Workspace: workspace, Color: color,
+		Images: images, ImagineDir: fohImagineDir(),
 	})
 	closePeers, peerErr := tui.RegisterNativePeer(ctx)
 	if peerErr != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "hev kit: native peers unavailable")
 	}
 	defer closePeers()
-	_, err = tea.NewProgram(tui, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx)).Run()
+	_, err = tea.NewProgram(tui, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus(), tea.WithContext(ctx)).Run()
+	if teardown := tui.ImageTeardown(); teardown != "" {
+		_, _ = io.WriteString(out, teardown)
+	}
 	if errors.Is(err, tea.ErrProgramKilled) || errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err
+}
+
+// fohImagineDir is where /imagine writes inside hev kit: ~/.hev/imagine, or
+// a temp folder when there is no home.
+func fohImagineDir() string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".hev", "imagine")
+	}
+	return filepath.Join(os.TempDir(), "hev-imagine")
 }
 
 // hevSlashCommands derives the kit palette from the same commands as CLI help.

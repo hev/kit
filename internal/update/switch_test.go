@@ -152,6 +152,17 @@ func TestWorkWaitsOutTheSwitchWindow(t *testing.T) {
 	u := h.updater(edgeA)
 	u.Config = Config{Auto: true, Channel: ChannelEdge}
 	inWindow := false
+	holdDone := make(chan struct{})
+	var closeHold sync.Once
+	// Wait for the hold writer before TempDir cleanup removes the home it
+	// writes into (registered after the harness, so it runs first).
+	t.Cleanup(func() {
+		select {
+		case <-holdDone:
+		case <-time.After(10 * time.Second):
+			t.Error("SetHold from the switch window never returned")
+		}
+	})
 	switchHook = func() {
 		if _, err := os.Stat(SwitchingPath(u.Home)); err != nil {
 			t.Errorf("no switch marker in the switch window: %v", err)
@@ -160,7 +171,10 @@ func TestWorkWaitsOutTheSwitchWindow(t *testing.T) {
 		inWindow = waited && errors.Is(err, ErrSwitching)
 		holder := h.updater(edgeA)
 		holder.By = "cli"
-		go func() { _, _ = holder.SetHold(0, "set in the window") }()
+		go func() {
+			defer closeHold.Do(func() { close(holdDone) })
+			_, _ = holder.SetHold(0, "set in the window")
+		}()
 		// SetHold writes the hold before it waits on the marker.
 		deadline := time.Now().Add(5 * time.Second)
 		for {
