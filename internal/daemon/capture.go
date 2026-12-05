@@ -157,7 +157,7 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 	var finishScan func()
 	if primary.Kit != nil {
 		logger.Info("signed in to hevmind.com service: capturing to the hevmind.com service API through a local outbox", "team", cfg.Kit.TeamSlug, "archive", primary.Files.Dir(), "outbox", primary.Kit.Outbox.Dir())
-		drainer = &kitcapture.Drainer{Outbox: primary.Kit.Outbox, Client: KitClient(cfg.Kit), Logger: logger, Interval: cfg.ScanInterval}
+		drainer = &kitcapture.Drainer{Outbox: primary.Kit.Outbox, Client: KitClient(cfg.Kit), Logger: logger, Interval: cfg.ScanInterval, Requeue: primary.Kit.Requeue}
 		primary.Kit.Outbox.Logger = logger
 		primary.Kit.Outbox.Notify = drainer.Kick
 		finishScan = primary.Kit.Outbox.BeginScan()

@@ -287,13 +287,47 @@ func kitNotice(d *kitcapture.Drainer, o *kitcapture.Outbox) string {
 	default:
 		notes = append(notes, "capturing to the hevmind.com service API")
 	}
-	if n, at := o.Refused(); n > 0 {
-		notes = append(notes, fmt.Sprintf("outbox full: %d batches not queued (last %s); their rows are in the local archive only", n, at.UTC().Format(time.RFC3339)))
+	if st, err := o.Stats(); err == nil {
+		notes = append(notes, outboxUsageNote(st, time.Now()))
+		if d := st.Deferred; d.Sessions > 0 || d.Overflow {
+			what := fmt.Sprintf("%d sessions", d.Sessions)
+			if d.Overflow {
+				what = "every archive session"
+			}
+			notes = append(notes, fmt.Sprintf("outbox full since %s: %d batches not queued; their rows are in the local archive and %s will be queued again once the outbox drains", d.Since.UTC().Format(time.RFC3339), d.Refused, what))
+		}
+	} else if n, at := o.Refused(); n > 0 {
+		notes = append(notes, fmt.Sprintf("outbox full: %d batches not queued (last %s); their rows are in the local archive", n, at.UTC().Format(time.RFC3339)))
 	}
 	if unbound, _ := o.Unbound(); len(unbound) > 0 {
 		notes = append(notes, fmt.Sprintf("%d batches queued before outboxes were bound to a team are not sent (no record of their team); they are in the local archive", len(unbound)))
 	}
 	return strings.Join(notes, "; ")
+}
+
+// outboxUsageNote is the outbox's size against its bound, its oldest batch's
+// age, and an alert at 90% of either bound.
+func outboxUsageNote(st kitcapture.Stats, now time.Time) string {
+	note := fmt.Sprintf("outbox %d/%d batches, %s/%s", st.Batches, st.MaxBatches, humanBytes(st.Bytes), humanBytes(st.MaxBytes))
+	if !st.Oldest.IsZero() {
+		note += fmt.Sprintf(", oldest queued %s ago", now.Sub(st.Oldest).Round(time.Minute))
+	}
+	if st.NearFull() {
+		note = "ALERT " + note + " (at 90% or more of its bound)"
+	}
+	return note
+}
+
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.2f GiB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", n)
 }
 
 // validateLayerTarget checks a Layer target has what it needs. The file

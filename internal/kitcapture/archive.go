@@ -31,7 +31,7 @@ func (a *Archive) Write(rows []layer.Row) (layer.WriteResult, error) {
 	if err != nil {
 		return res, err
 	}
-	return res, failOpen(EnqueueRows(a.Outbox, KindChunks, rows))
+	return res, a.deferFull(KindChunks, sessionIDsOfChunks(rows), EnqueueRows(a.Outbox, KindChunks, rows))
 }
 
 // WriteBlocks stores blocks locally and queues them.
@@ -40,7 +40,7 @@ func (a *Archive) WriteBlocks(rows []trace.BlockRow) (layer.WriteResult, error) 
 	if err != nil {
 		return res, err
 	}
-	return res, failOpen(EnqueueRows(a.Outbox, KindBlocks, rows))
+	return res, a.deferFull(KindBlocks, sessionIDsOfBlocks(rows), EnqueueRows(a.Outbox, KindBlocks, rows))
 }
 
 // WriteSessions stores session rows locally, then queues the rows as the
@@ -75,7 +75,7 @@ func (a *Archive) DeleteSessionArchive(id string) error {
 	if err := a.Store.DeleteSessionArchive(id); err != nil {
 		return err
 	}
-	return failOpen(a.Outbox.EnqueueDelete(id))
+	return a.deferFull(KindDelete, []string{id}, a.Outbox.EnqueueDelete(id))
 }
 
 func idsOf(rows []trace.SessionRow) []string {
@@ -99,7 +99,7 @@ func (a *Archive) queueSessions(ids []string) error {
 	if err != nil {
 		return err
 	}
-	return failOpen(EnqueueRows(a.Outbox, KindSessions, stored))
+	return a.deferFull(KindSessions, ids, EnqueueRows(a.Outbox, KindSessions, stored))
 }
 
 // PatchOutcomes patches locally and queues the patched row.
@@ -110,11 +110,18 @@ func (a *Archive) PatchOutcomes(ctx context.Context, row trace.SessionRow) error
 	return a.queueSessions(idsOf([]trace.SessionRow{row}))
 }
 
-// failOpen keeps capture going when the outbox is full: the rows are in the
-// local archive, and the outbox has logged that it refused their batch.
-func failOpen(err error) error {
-	if errors.Is(err, ErrFull) {
-		return nil
+// deferFull keeps capture going when the outbox is full without losing the
+// batch: the rows are in the local archive, and their sessions go into the
+// deferred ledger so Requeue queues them again once the outbox drains. A
+// batch that cannot be recorded either is an error the capture cycle
+// reports. EnqueueRows stops at the first refusal, so the ledger names
+// every session of the call, not only the refused batch's.
+func (a *Archive) deferFull(kind string, sessionIDs []string, err error) error {
+	if !errors.Is(err, ErrFull) {
+		return err
 	}
-	return err
+	if derr := a.Outbox.Defer(kind, sessionIDs); derr != nil {
+		return errors.Join(err, derr)
+	}
+	return nil
 }
