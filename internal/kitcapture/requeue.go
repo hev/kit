@@ -63,18 +63,16 @@ func (a *Archive) Requeue(ctx context.Context) (int, error) {
 	}
 	walkDone := false
 	if overflow && len(items) < requeueBatch {
-		all, err := a.Store.ListSessionRows(-1, nil)
+		all, err := a.archiveIDs()
 		if err != nil {
 			return 0, err
 		}
-		ids := make([]string, 0, len(all))
-		for _, r := range all {
-			if id := sessionIDOf(r); id > cursor {
+		var ids []string
+		for _, id := range all {
+			if walkKey(id) > cursor {
 				ids = append(ids, id)
 			}
 		}
-		sort.Strings(ids)
-		ids = compactStrings(ids)
 		take := min(len(ids), requeueBatch-len(items))
 		for _, id := range ids[:take] {
 			items = append(items, requeueItem{id: id, kinds: []string{KindAll}, walk: true})
@@ -136,7 +134,7 @@ func (o *Outbox) resolve(it requeueItem, walkGen int64) error {
 	return o.withLedger(true, func(l *deferredLedger) error {
 		if it.walk {
 			if l.Overflow && l.Walk == walkGen {
-				l.Cursor = it.id
+				l.Cursor = walkKey(it.id)
 			}
 			return nil
 		}
@@ -153,25 +151,27 @@ func (o *Outbox) resolve(it requeueItem, walkGen int64) error {
 func (a *Archive) requeueSession(it requeueItem, sessions []trace.SessionRow) error {
 	o := a.Outbox
 	want := func(kind string) bool { return containsKind(it.kinds, kind) }
-	if want(KindDelete) && !containsKind(it.kinds, KindAll) {
+	// A delete is replayed even beside KindAll; the archive rows queued
+	// after it are whatever the session holds now (none, unless it was
+	// captured again after the delete).
+	if want(KindDelete) && it.id != "" {
 		if err := o.enqueue(KindDelete, deleteBody(it.id), true); err != nil {
 			return err
 		}
 	}
 	if want(KindChunks) {
-		chunks, err := a.Store.SessionRows(it.id)
+		// Exact read: this also finds sessionless chunks (id "") and
+		// instruction-<version> chunks, which have no session row.
+		chunks, err := a.Store.ChunkRowsOf(it.id)
 		if err != nil {
 			return err
 		}
-		own := chunks[:0]
-		for _, ch := range chunks {
-			if ch.SessionID == it.id {
-				own = append(own, ch)
-			}
-		}
-		if err := enqueueRows(o, KindChunks, own, true); err != nil {
+		if err := enqueueRows(o, KindChunks, chunks, true); err != nil {
 			return err
 		}
+	}
+	if it.id == "" {
+		return nil // sessionless rows are chunks only
 	}
 	if want(KindBlocks) {
 		blocks, err := a.Store.ListBlockRows(it.id)
@@ -188,6 +188,37 @@ func (a *Archive) requeueSession(it requeueItem, sessions []trace.SessionRow) er
 		}
 	}
 	return nil
+}
+
+// archiveIDs lists, sorted and distinct, every id the archive holds rows
+// for: session rows, and chunk or block files with no session row
+// (instruction chunks, and "" for chunks that name no session). The
+// overflow walk and DeferSince go over all of them, so no archived row is
+// out of their reach.
+func (a *Archive) archiveIDs() ([]string, error) {
+	rows, err := a.Store.ListSessionRows(-1, nil)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := a.Store.RowSessionIDs()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		ids = append(ids, sessionIDOf(r))
+	}
+	sort.Strings(ids)
+	return compactStrings(ids), nil
+}
+
+// walkKey orders an id for the overflow walk's cursor. The cursor starts
+// at "", so the empty id (sessionless chunks) walks as "\x00", which no
+// real session id is and which sorts before all of them.
+func walkKey(id string) string {
+	if id == "" {
+		return "\x00"
+	}
+	return id
 }
 
 func sessionIDOf(r trace.SessionRow) string {
@@ -241,9 +272,31 @@ func (a *Archive) DeferSince(since time.Time) (int, error) {
 	}
 	cut := since.UnixMilli()
 	var ids []string
+	hasRow := map[string]bool{}
 	for _, r := range rows {
+		id := sessionIDOf(r)
+		hasRow[id] = true
 		if max(r.End, r.Start) >= cut {
-			ids = append(ids, sessionIDOf(r))
+			ids = append(ids, id)
+		}
+	}
+	// Rows with no session row (instruction chunks, sessionless chunks,
+	// blocks whose session row never landed) are dated by their chunks; one
+	// with no readable time is recorded, to be safe.
+	others, err := a.Store.RowSessionIDs()
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range others {
+		if hasRow[id] {
+			continue
+		}
+		recent, err := a.chunksSince(id, since)
+		if err != nil {
+			return 0, err
+		}
+		if recent {
+			ids = append(ids, id)
 		}
 	}
 	sort.Strings(ids)
@@ -252,4 +305,20 @@ func (a *Archive) DeferSince(since time.Time) (int, error) {
 		return 0, nil
 	}
 	return len(ids), a.Outbox.deferSessions(KindAll, ids, false)
+}
+
+// chunksSince reports whether id has a chunk stamped at or after since, or
+// a chunk (or no chunk) whose time cannot be read.
+func (a *Archive) chunksSince(id string, since time.Time) (bool, error) {
+	chunks, err := a.Store.ChunkRowsOf(id)
+	if err != nil || len(chunks) == 0 {
+		return err == nil, err
+	}
+	for _, c := range chunks {
+		ts, err := time.Parse(time.RFC3339Nano, c.TS)
+		if err != nil || !ts.Before(since) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

@@ -2,9 +2,13 @@ package kitcapture_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,14 +155,22 @@ func TestRequeueDelete(t *testing.T) {
 }
 
 // Rule: rows that name no session cannot be recorded by session, so they
-// turn the ledger into a walk over every archive session, which ends once
-// the walk has queued them all.
+// turn the ledger into a walk over every archive id, which ends once the
+// walk has queued them all. The walk covers every row the archive holds,
+// not only rows with a session row: the refused sessionless chunk and an
+// instruction-<version> chunk (no session row) reach the server too.
 func TestOverflowWalksArchive(t *testing.T) {
 	srv := kitapitest.New(t, key, ada)
 	a := newArchive(t)
 	capture(t, a, "w1", "one")
 	capture(t, a, "w2", "two")
 	drainAll(t, a, srv)
+	// An instruction chunk an older kit refused without recording it: in
+	// the archive, never queued.
+	instr := layer.Row{ID: "instr:c1", SessionID: "instruction-" + strings.Repeat("ab", 32), Text: "instruction text", Role: "instruction"}
+	if _, err := a.Store.Write([]layer.Row{instr}); err != nil {
+		t.Fatal(err)
+	}
 	a.Outbox.MaxBatches = 1
 	a.Outbox.Logger = slog.New(slog.NewTextHandler(&syncBuffer{}, nil))
 	if err := a.Outbox.Enqueue(kitcapture.KindSessions, []byte(`{"rows":[]}`)); err != nil {
@@ -170,6 +182,9 @@ func TestOverflowWalksArchive(t *testing.T) {
 	if d, _ := a.Outbox.Deferred(); !d.Overflow {
 		t.Fatalf("deferred = %+v, want an overflow walk", d)
 	}
+	if got, _ := srv.Traces.ChunkRowsOf(""); len(got) != 0 {
+		t.Fatalf("orphan reached the server before the walk: %+v", got)
+	}
 	before := srv.Requests("POST /v1/traces/sessions")
 	a.Outbox.MaxBatches = 0
 	drainAll(t, a, srv)
@@ -178,6 +193,89 @@ func TestOverflowWalksArchive(t *testing.T) {
 	}
 	if srv.Requests("POST /v1/traces/sessions") == before {
 		t.Fatal("the walk sent no session rows")
+	}
+	if got, _ := srv.Traces.ChunkRowsOf(""); len(got) != 1 || got[0].ID != "orphan" || got[0].Text != "no session" {
+		t.Fatalf("server sessionless chunks = %+v, want the refused orphan batch", got)
+	}
+	if got, _ := srv.Traces.ChunkRowsOf(instr.SessionID); len(got) != 1 || got[0].ID != instr.ID {
+		t.Fatalf("server instruction chunks = %+v, want the archived instruction chunk", got)
+	}
+	for _, id := range []string{"w1", "w2"} {
+		serverHas(t, a, srv, id)
+	}
+}
+
+// Rule: a delete refused while the session is seeded with every kind
+// (KindAll) is still replayed: KindAll never stands for a delete. And the
+// other side: a KindAll seed with no refused delete never deletes.
+func TestRequeueDeleteUnderKindAll(t *testing.T) {
+	srv := kitapitest.New(t, key, ada)
+	a := newArchive(t)
+	capture(t, a, "gone", "deleted while seeded")
+	capture(t, a, "kept", "seeded only")
+	drainAll(t, a, srv)
+	a.Outbox.MaxBatches = 1
+	a.Outbox.Logger = slog.New(slog.NewTextHandler(&syncBuffer{}, nil))
+	if err := a.Outbox.Enqueue(kitcapture.KindSessions, []byte(`{"rows":[]}`)); err != nil {
+		t.Fatal(err) // occupies the only slot
+	}
+	if n, err := a.DeferSince(time.Now().Add(-time.Hour)); err != nil || n != 2 {
+		t.Fatalf("DeferSince = %d, %v", n, err)
+	}
+	if err := a.DeleteSessionArchive("gone"); err != nil {
+		t.Fatalf("delete at a full outbox: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(a.Outbox.Dir(), ".deferred.json"))
+	if err != nil || !strings.Contains(string(raw), `"delete"`) {
+		t.Fatalf("ledger does not name the delete: %s, %v", raw, err)
+	}
+	a.Outbox.MaxBatches = 0
+	drainAll(t, a, srv)
+	if rows, _ := srv.Traces.ListSessionRows(-1, []any{"session_id", "In", []string{"gone"}}); len(rows) != 0 {
+		t.Fatalf("server still holds the deleted session: %+v", rows)
+	}
+	if rows, _ := srv.Traces.ListBlockRows("gone"); len(rows) != 0 {
+		t.Fatalf("server still holds the deleted session's blocks: %+v", rows)
+	}
+	serverHas(t, a, srv, "kept")
+}
+
+// Rule: a refused delete is named even when the ledger is at its session
+// bound (the overflow walk reads the archive, which no longer holds a
+// deleted session); a new non-delete session at the bound turns into the
+// walk instead; and past the hard delete bound Defer refuses loudly
+// rather than dropping it.
+func TestDeferDeletePastBound(t *testing.T) {
+	a := newArchive(t)
+	a.Outbox.Logger = slog.New(slog.NewTextHandler(&syncBuffer{}, nil))
+	seed := func(n int) {
+		t.Helper()
+		sessions := make(map[string]any, n)
+		for i := 0; i < n; i++ {
+			sessions[fmt.Sprintf("s%06d", i)] = map[string]any{"kinds": []string{"chunks"}, "gen": 1}
+		}
+		body, _ := json.Marshal(map[string]any{"version": 1, "gen": 1, "sessions": sessions})
+		if err := os.WriteFile(filepath.Join(a.Outbox.Dir(), ".deferred.json"), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(kitcapture.MaxDeferredSessions)
+	if err := a.Outbox.Defer(kitcapture.KindDelete, []string{"deleted"}); err != nil {
+		t.Fatalf("delete at the session bound: %v", err)
+	}
+	d, _ := a.Outbox.Deferred()
+	if d.Overflow || d.Sessions != kitcapture.MaxDeferredSessions+1 {
+		t.Fatalf("deferred = overflow %v, %d sessions; want the delete named", d.Overflow, d.Sessions)
+	}
+	if err := a.Outbox.Defer(kitcapture.KindChunks, []string{"new"}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := a.Outbox.Deferred(); !d.Overflow || d.Sessions != kitcapture.MaxDeferredSessions+1 {
+		t.Fatalf("a chunk refusal at the bound = %+v, want an overflow walk", d)
+	}
+	seed(kitcapture.MaxDeferredSessions + 10_000)
+	if err := a.Outbox.Defer(kitcapture.KindDelete, []string{"one-too-many"}); !errors.Is(err, kitcapture.ErrLedgerFull) {
+		t.Fatalf("delete past the hard bound = %v, want ErrLedgerFull", err)
 	}
 }
 
@@ -209,6 +307,29 @@ func TestDeferSince(t *testing.T) {
 	d, _ := a.Outbox.Deferred()
 	if d.Sessions != 1 || d.Refused != 0 {
 		t.Fatalf("deferred = %+v (a seed is not a refusal)", d)
+	}
+}
+
+// Rule: DeferSince also seeds rows that have no session row (instruction
+// chunks), dated by their chunks: a recent one is recorded, an old one is
+// not.
+func TestDeferSinceInstructionChunks(t *testing.T) {
+	a := newArchive(t)
+	recent := time.Now().UTC().Format(time.RFC3339Nano)
+	old := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339Nano)
+	if _, err := a.Store.Write([]layer.Row{
+		{ID: "i1:c1", SessionID: "instruction-recent", Text: "new", TS: recent},
+		{ID: "i2:c1", SessionID: "instruction-old", Text: "old", TS: old},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.DeferSince(time.Now().Add(-time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("DeferSince = %d, %v; want only the recent instruction", n, err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(a.Outbox.Dir(), ".deferred.json"))
+	if !strings.Contains(string(raw), "instruction-recent") || strings.Contains(string(raw), "instruction-old") {
+		t.Fatalf("ledger = %s", raw)
 	}
 }
 

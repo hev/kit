@@ -27,8 +27,19 @@ import (
 // MaxDeferredSessions bounds how many sessions the ledger names.
 const MaxDeferredSessions = 50_000
 
-// KindAll marks a deferred session whose every row kind should be queued
-// again (a seed from `hev d requeue`, or an overflow walk).
+// maxDeferredDeletes is how far past MaxDeferredSessions the ledger still
+// names a refused delete. A delete cannot fold into the overflow walk: the
+// walk reads the archive, and a deleted session is no longer in it. Past
+// this hard bound Defer returns ErrLedgerFull, which capture reports.
+const maxDeferredDeletes = 10_000
+
+// ErrLedgerFull is Defer's answer when even a delete cannot be named.
+var ErrLedgerFull = errors.New("kit outbox deferred ledger is full")
+
+// KindAll marks a deferred session whose row kinds (chunks, blocks and the
+// session row) should all be queued again from the archive: a seed from
+// `hev d requeue`, or an overflow walk. It never stands for a delete,
+// which the archive cannot replay and the ledger records by itself.
 const KindAll = "all"
 
 type deferredEntry struct {
@@ -132,8 +143,13 @@ func (o *Outbox) deferSessions(kind string, sessionIDs []string, refused bool) e
 			}
 			e, ok := l.Sessions[id]
 			if !ok && len(l.Sessions) >= MaxDeferredSessions {
-				o.overflow(l)
-				continue
+				if kind != KindDelete {
+					o.overflow(l)
+					continue
+				}
+				if len(l.Sessions) >= MaxDeferredSessions+maxDeferredDeletes {
+					return ErrLedgerFull
+				}
 			}
 			if !containsKind(e.Kinds, kind) {
 				e.Kinds = append(e.Kinds, kind)
@@ -157,9 +173,12 @@ func (o *Outbox) overflow(l *deferredLedger) {
 	l.Walk++
 }
 
+// containsKind reports whether kinds asks for kind. KindAll covers the
+// archive's row kinds but not a delete: a delete must be recorded, and
+// replayed, by name.
 func containsKind(kinds []string, kind string) bool {
 	for _, k := range kinds {
-		if k == kind || k == KindAll {
+		if k == kind || (k == KindAll && kind != KindDelete) {
 			return true
 		}
 	}
