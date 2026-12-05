@@ -55,6 +55,8 @@ var (
 	lsLong         bool
 	traceJSON      bool
 	traceNamespace string
+	traceTurns     string
+	traceTail      int
 )
 
 func init() {
@@ -67,6 +69,8 @@ func init() {
 	lsCmd.Flags().BoolVar(&lsLong, "long", false, "Show full session IDs")
 	lsCmd.Flags().StringVar(&traceNamespace, "namespace", "", "Layer namespace (default $HEVLAYER_NAMESPACE or hev-traces)")
 	traceCmd.Flags().StringVar(&traceNamespace, "namespace", "", "Layer namespace (default $HEVLAYER_NAMESPACE or hev-traces)")
+	traceCmd.Flags().StringVar(&traceTurns, "turns", "", "Only these turns, numbered from 1: START..END, ..END, START.. or N")
+	traceCmd.Flags().IntVar(&traceTail, "tail", 0, "Only the last N turns")
 	traceCmd.Flags().BoolVar(&traceJSON, "json", false, "Dump normalized turns as JSON, with tool results, tool outcomes and per-turn usage from the block rows")
 }
 
@@ -193,6 +197,10 @@ func formatTokenPair(in, out int64) string {
 }
 
 func runTrace(cmd *cobra.Command, args []string) error {
+	slice, err := parseTurnSlice(traceTurns, cmd.Flags().Changed("turns"), traceTail, cmd.Flags().Changed("tail"))
+	if err != nil {
+		return err
+	}
 	cl, err := traces(traceNamespace)
 	if err != nil {
 		return err
@@ -204,16 +212,37 @@ func runTrace(cmd *cobra.Command, args []string) error {
 	if traceJSON {
 		turns = blockTurns(cl, turns)
 	}
+	sessionID := turns[0].SessionID
+	turns, note, err := slice.apply(turns)
+	if err != nil {
+		return err
+	}
 	if !traceJSON {
 		if reader, ok := cl.(interface {
 			ReadEvaluation(string) (*preval.Evaluation, string, error)
 		}); ok {
-			if evaluation, _, err := reader.ReadEvaluation(turns[0].SessionID); err == nil && evaluation != nil && evaluation.Valid() {
+			if evaluation, _, err := reader.ReadEvaluation(sessionID); err == nil && evaluation != nil && evaluation.Valid() {
 				fmt.Fprintf(cmd.OutOrStdout(), "PR outcome %s. %s\n", evaluation.Outcome, evaluation.Reason)
 			}
 		}
 	}
-	return showNamespaceTurns(turns, cmd.OutOrStdout())
+	return showTurnsNote(turns, note, cmd.OutOrStdout())
+}
+
+// showTurnsNote is showNamespaceTurns for a sliced trace: the text view
+// names the slice in its header; JSON is the sliced turns alone.
+func showTurnsNote(turns []tracepkg.Turn, note string, w io.Writer) error {
+	if traceJSON || note == "" {
+		return showNamespaceTurns(turns, w)
+	}
+	if len(turns) == 0 {
+		fmt.Fprintln(w, note)
+		return nil
+	}
+	opts := defaultRenderOpts()
+	opts.slice = note
+	renderNamespaceTurns(turns, w, opts)
+	return nil
 }
 
 // blockTurns prefers the session's whole-block rows for --json: unlike the
@@ -293,7 +322,11 @@ func renderNamespaceTurns(turns []tracepkg.Turn, w io.Writer, opts renderOpts) {
 	if ts, err := time.Parse(time.RFC3339, first.TS); err == nil {
 		when = ts.Local().Format("Jan 02 15:04")
 	}
-	fmt.Fprintf(w, "%s  ·  %s  ·  %s  ·  %d turns  ·  %s\n\n", first.SessionID, formatHarness(first.Harness), when, len(turns), first.Workdir)
+	count := fmt.Sprintf("%d turns", len(turns))
+	if opts.slice != "" {
+		count = opts.slice
+	}
+	fmt.Fprintf(w, "%s  ·  %s  ·  %s  ·  %s  ·  %s\n\n", first.SessionID, formatHarness(first.Harness), when, count, first.Workdir)
 	for _, turn := range turns {
 		for _, block := range turn.Blocks {
 			switch block.Type {
@@ -439,6 +472,8 @@ type toolResultMeta struct {
 // in the TUI). The non-interactive `hev traces show` command uses the defaults.
 type renderOpts struct {
 	showTools bool
+	// slice names a --turns or --tail cut in the header, when set.
+	slice string
 }
 
 func defaultRenderOpts() renderOpts { return renderOpts{showTools: true} }
