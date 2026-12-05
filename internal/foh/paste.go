@@ -2,6 +2,7 @@ package foh
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -33,6 +34,10 @@ type ImageAttachment struct {
 	Data      string
 	Bytes     int
 	Label     string
+	// Key identifies the image bytes for the inline render cache.
+	Key string
+	// Path is the file the image came from, when there is one.
+	Path string
 }
 
 // DataURL returns a data: URI suitable for OpenRouter and Codex Responses APIs.
@@ -158,6 +163,7 @@ func loadImageFile(raw string) (att ImageAttachment, ok bool, err error) {
 		return ImageAttachment{}, true, fmt.Errorf("image exceeds %s limit", formatByteSize(maxPasteImageBytes))
 	}
 	att, buildErr := buildImageAttachment(data, filepath.Base(p))
+	att.Path = p
 	return att, true, buildErr
 }
 
@@ -182,6 +188,7 @@ func buildImageAttachment(data []byte, label string) (ImageAttachment, error) {
 		Data:      base64.StdEncoding.EncodeToString(data),
 		Bytes:     len(data),
 		Label:     label,
+		Key:       fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
 	}, nil
 }
 
