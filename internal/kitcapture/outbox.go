@@ -67,6 +67,7 @@ type Outbox struct {
 
 	refused   atomic.Int64
 	refusedAt atomic.Int64 // unix nanos of the last refusal
+	meter     uploadMeter
 }
 
 // Default outbox bounds: room for a long outage of a busy machine, well

@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -286,7 +288,11 @@ func (o *Outbox) post(ctx context.Context, c *kitapi.Client, files []*queuedBatc
 		}
 	} else {
 		p.Scanning = o.isScanning()
-		result.rows, rejected, err = c.PostSyncBatch(ctx, b.kind, body, p)
+		rows := 0
+		for _, f := range files {
+			rows += f.rows
+		}
+		result.rows, rejected, err = o.postSync(ctx, c, b.kind, rows, body, p)
 	}
 	if err != nil && len(files) > 1 && shrinkable(ctx, err) {
 		// The combined request ran out of time. Resending the same body
@@ -301,7 +307,7 @@ func (o *Outbox) post(ctx context.Context, c *kitapi.Client, files []*queuedBatc
 			return result, safeDrainError(err)
 		}
 		if len(files) == 1 {
-			return o.refuse(b, "Club Kit API refused trace batch (HTTP "+strconv.Itoa(e.Status)+")")
+			return o.refuse(b, refusal(e, ""))
 		}
 		// A refusal of the combined request does not establish that any
 		// individual file is bad. Bisect until the refusal is isolated.
@@ -406,6 +412,7 @@ func (o *Outbox) postSplit(ctx context.Context, c *kitapi.Client, b *queuedBatch
 	}
 	maxRows, maxBytes := combineLimit(b.kind)
 	bad := false
+	first := 0
 	for _, part := range splitRows(rows, maxRows, maxBytes) {
 		n, partBad, err := o.postPart(ctx, c, b.kind, part, p)
 		result.rows += n
@@ -415,8 +422,10 @@ func (o *Outbox) postSplit(ctx context.Context, c *kitapi.Client, b *queuedBatch
 			if !errors.As(err, &e) || e.Status/100 != 4 || kitapi.Retryable(err) || kitapi.ReadOnly(err) {
 				return result, safeDrainError(err)
 			}
-			return o.refuse(b, "Club Kit API refused trace batch (HTTP "+strconv.Itoa(e.Status)+")")
+			// The server numbers rows within the request; name the part.
+			return o.refuse(b, refusal(e, fmt.Sprintf("rows %d-%d of %d", first, first+len(part)-1, len(rows))))
 		}
+		first += len(part)
 	}
 	if bad {
 		if err := o.fail(b, "Club Kit API refused one or more rows"); err != nil {
@@ -436,7 +445,7 @@ func (o *Outbox) postSplit(ctx context.Context, c *kitapi.Client, b *queuedBatch
 // sent again as two halves in row order, down to one row.
 func (o *Outbox) postPart(ctx context.Context, c *kitapi.Client, kind string, part []json.RawMessage, p kitapi.SyncProgress) (int, bool, error) {
 	p.Scanning = o.isScanning()
-	n, rejected, err := c.PostSyncBatch(ctx, kind, rowsBody(part), p)
+	n, rejected, err := o.postSync(ctx, c, kind, len(part), rowsBody(part), p)
 	if err != nil && len(part) > 1 && shrinkable(ctx, err) {
 		mid := len(part) / 2
 		left, leftBad, err := o.postPart(ctx, c, kind, part[:mid], p)
@@ -464,6 +473,31 @@ func (o *Outbox) refuse(b *queuedBatch, reason string) (uploadResult, error) {
 	return uploadResult{failed: 1}, nil
 }
 
+var (
+	refusalCode   = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+	refusalDetail = regexp.MustCompile(`^[A-Za-z0-9 _:;,.()'"=-]{1,200}$`)
+)
+
+// refusal is the failed/ note for a non-retryable 4xx: the status, and the
+// server's error code and detail when they have the shape of the ingest
+// API's own (a code like invalid_rows, a detail like "row 3: needs an id"),
+// so a refusal can be traced to the rule that made it. Anything else, a
+// proxy's page or text naming a path, is left out: the note is kept on
+// disk and logged. part names the rows a split file sent in the request.
+func refusal(e *kitapi.Error, part string) string {
+	why := strconv.Itoa(e.Status)
+	if refusalCode.MatchString(e.Message) {
+		why += " " + e.Message
+		if refusalDetail.MatchString(e.Detail) {
+			why += ": " + e.Detail
+		}
+	}
+	if part != "" {
+		why += "; " + part
+	}
+	return "Club Kit API refused trace batch (HTTP " + why + ")"
+}
+
 func (o *Outbox) fail(b *queuedBatch, reason string) error {
 	dest := filepath.Join(o.dir, "failed", b.name)
 	_ = os.WriteFile(dest+".error", []byte(reason+"\n"), 0o600)
@@ -471,6 +505,8 @@ func (o *Outbox) fail(b *queuedBatch, reason string) error {
 		_ = os.Remove(dest + ".error")
 		return errors.New("could not move a refused trace batch to failed/")
 	}
+	o.logger().Warn("kit outbox: kept a refused trace batch in failed/; it is not sent again by itself",
+		"file", b.name, "kind", b.kind, "rows", b.rows, "bytes", b.bytes, "reason", reason)
 	return nil
 }
 

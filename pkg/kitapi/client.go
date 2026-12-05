@@ -40,8 +40,12 @@ var ErrUnauthorized = errors.New("hevmind.com service API rejected the kit key (
 
 // Error is a non-2xx answer the client did not retry (or stopped retrying).
 type Error struct {
-	Status     int
-	Message    string
+	Status  int
+	Message string
+	// Detail is the response's "message" field, when it has one: the
+	// server's own words for a refusal (the ingest API names the refused
+	// row, "row 3: needs an id"). Bounded and stripped like Message.
+	Detail     string
 	RetryAfter time.Duration
 	// Location is where a refused redirect pointed.
 	Location string
@@ -284,7 +288,7 @@ func (c *Client) once(ctx context.Context, method, u string, payload []byte, pro
 		return nil, &Error{Status: resp.StatusCode, Message: "redirect refused", Location: redact.HideKitKeys(resp.Header.Get("Location"), c.key)}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		e := &Error{Status: resp.StatusCode, Message: errorMessage(raw, c.key)}
+		e := &Error{Status: resp.StatusCode, Message: errorMessage(raw, c.key), Detail: errorDetail(raw, c.key)}
 		if s := resp.Header.Get("Retry-After"); s != "" {
 			if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 0 {
 				e.RetryAfter = time.Duration(n) * time.Second
@@ -307,6 +311,28 @@ func errorMessage(raw []byte, key string) string {
 	s := strings.TrimSpace(redact.HideKitKeys(string(raw), key))
 	if len(s) > 200 {
 		s = s[:200] + "…"
+	}
+	return s
+}
+
+// errorDetail is the "message" field of a JSON error body, without kit keys
+// or control characters, at most 200 bytes; "" when there is none.
+func errorDetail(raw []byte, key string) string {
+	var v struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	s := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, redact.HideKitKeys(v.Message, key))
+	s = strings.TrimSpace(s)
+	if len(s) > 200 {
+		s = strings.ToValidUTF8(s[:200], "") + "…"
 	}
 	return s
 }

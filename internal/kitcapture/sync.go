@@ -99,6 +99,9 @@ type drainQueue struct {
 	known    map[string]*queuedBatch
 	done     int
 	progress kitapi.SyncProgress
+	// added is set when a refresh finds a file the previous one did not
+	// (capture or a requeue queued it during the drain).
+	added bool
 }
 
 func (q *drainQueue) refresh(ctx context.Context, o *Outbox) ([]*queuedBatch, error) {
@@ -115,6 +118,7 @@ func (q *drainQueue) refresh(ctx context.Context, o *Outbox) ([]*queuedBatch, er
 		}
 		b := q.known[name]
 		if b == nil {
+			q.added = q.added || q.known != nil
 			b, err = o.inspect(name)
 			if err != nil {
 				return nil, errors.New("could not inspect a queued trace batch")
@@ -147,6 +151,11 @@ func orderBatches(files []*queuedBatch) {
 		for _, k := range b.sessions {
 			activity[k] = max(activity[k], b.activity)
 		}
+	}
+	for _, b := range files {
+		// A drain orders again when files arrive mid-drain; the pending
+		// files' dependencies are rebuilt from scratch, in name order.
+		b.after, b.waiting = nil, 0
 	}
 	for _, b := range files {
 		if b.kind == KindDelete {
@@ -281,6 +290,7 @@ func (o *Outbox) Drain(ctx context.Context, c *kitapi.Client, progress func(Drai
 	probe := true
 	for len(files) != 0 {
 		orderBatches(files)
+		q.added = false
 		for {
 			limit := drainWorkers
 			if probe {
@@ -295,6 +305,12 @@ func (o *Outbox) Drain(ctx context.Context, c *kitapi.Client, progress func(Drai
 			if workErr != nil {
 				return res, workErr
 			}
+			if q.added {
+				// Capture or a requeue queued files during the wave. Order
+				// them in now, so a long backlog does not hold today's
+				// sessions back until it is gone.
+				break
+			}
 		}
 		files, err = q.refresh(ctx, o)
 		if err != nil {
@@ -302,6 +318,7 @@ func (o *Outbox) Drain(ctx context.Context, c *kitapi.Client, progress func(Drai
 		}
 	}
 	o.publish(q.progress)
+	o.meter.flush(o, 0, true)
 	// Report emptiness even mid-scan; a later kick reports any new work.
 	if res.Sent+res.Failed > 0 || previous.PendingBatches > 0 ||
 		(!starting && q.progress.Scanning != previous.Scanning) || (starting && !q.progress.Scanning) {
@@ -361,6 +378,7 @@ func (o *Outbox) drainWave(ctx context.Context, c *kitapi.Client, wave []upload,
 	}
 	res.Pending = q.progress.PendingBatches
 	o.publish(q.progress)
+	o.meter.flush(o, res.Pending, false)
 	if progress != nil {
 		progress(*res)
 	}

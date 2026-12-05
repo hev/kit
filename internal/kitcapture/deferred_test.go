@@ -419,3 +419,63 @@ func TestDrainerRequeues(t *testing.T) {
 	<-done
 	serverHas(t, a, srv, "d2")
 }
+
+// Rule: during a long drain, the drainer queues deferred sessions again as
+// soon as the outbox falls below its requeue watermark (three quarters of
+// its bound), without waiting for the backlog to empty; it never requeues
+// while the outbox is at or above the watermark.
+func TestDrainerRequeuesBelowWatermarkMidDrain(t *testing.T) {
+	srv := kitapitest.New(t, key, ada)
+	a := newArchive(t)
+	a.Outbox.MaxBatches = 12 // watermark: 9 batches
+	a.Outbox.Logger = slog.New(slog.NewTextHandler(&syncBuffer{}, nil))
+	srv.SetDown(true)
+	for i := 1; i <= 4; i++ {
+		capture(t, a, fmt.Sprint("b", i), "backlog") // 12 batches: the bound
+	}
+	capture(t, a, "late", "refused at the bound")
+	if st, _ := a.Outbox.Deferred(); st.Sessions != 1 {
+		t.Fatalf("deferred = %+v, want late recorded", st)
+	}
+	srv.SetDown(false)
+	type call struct{ pending, batches int }
+	var calls []call
+	requeue := func(ctx context.Context) (int, error) {
+		p, _ := a.Outbox.Pending()
+		n, _, _ := a.Outbox.Usage()
+		calls = append(calls, call{len(p), n})
+		return a.Requeue(ctx)
+	}
+	d := &kitcapture.Drainer{Outbox: a.Outbox, Client: srv.Client(key), Interval: 10 * time.Millisecond,
+		MaxBackoff: 20 * time.Millisecond, Requeue: requeue, RequeueEvery: time.Nanosecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { d.Run(ctx); close(done) }()
+	for {
+		p, _ := a.Outbox.Pending()
+		st, _ := a.Outbox.Deferred()
+		if len(p) == 0 && st.Sessions == 0 {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("drainer did not requeue: pending %d, deferred %+v", len(p), st)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	serverHas(t, a, srv, "late")
+	midDrain := false
+	for _, c := range calls {
+		if c.pending > 0 {
+			midDrain = true
+			if c.batches >= 9 {
+				t.Fatalf("requeued at %d batches, at or above the watermark: %+v", c.batches, calls)
+			}
+		}
+	}
+	if !midDrain {
+		t.Fatalf("requeue ran only once the backlog was gone: %+v", calls)
+	}
+}
