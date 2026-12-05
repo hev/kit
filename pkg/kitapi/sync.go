@@ -2,6 +2,8 @@ package kitapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -14,6 +16,9 @@ type SyncProgress struct {
 	PendingBatches  int  `json:"pending_batches"`
 	TotalBatches    int  `json:"total_batches"`
 	PendingSessions int  `json:"pending_sessions"`
+
+	// idempotencyKey names one ingest request across its retries.
+	idempotencyKey string
 }
 
 func (p SyncProgress) setHeaders(h http.Header) {
@@ -21,6 +26,21 @@ func (p SyncProgress) setHeaders(h http.Header) {
 	h.Set("X-Kit-Sync-Pending-Batches", strconv.Itoa(p.PendingBatches))
 	h.Set("X-Kit-Sync-Total-Batches", strconv.Itoa(p.TotalBatches))
 	h.Set("X-Kit-Sync-Pending-Sessions", strconv.Itoa(p.PendingSessions))
+	if p.idempotencyKey != "" {
+		h.Set("Idempotency-Key", p.idempotencyKey)
+	}
+}
+
+// BatchKey is the stable identity of an ingest request: a hash of its kind
+// and body. Every retry of a request, in this process or after a restart,
+// carries the same key, and the rows themselves are upserts by id, so a
+// retry of a request the server already committed never inserts twice.
+func BatchKey(kind string, body []byte) string {
+	h := sha256.New()
+	h.Write([]byte(kind))
+	h.Write([]byte{0})
+	h.Write(body)
+	return "kit-batch-" + hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // ReportSync sends a best-effort snapshot. Older servers may lack this route.
@@ -38,6 +58,7 @@ func (c *Client) ReportSync(ctx context.Context, p SyncProgress) {
 func (c *Client) PostSyncBatch(ctx context.Context, kind string, body []byte, p SyncProgress) (int, []int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	p.idempotencyKey = BatchKey(kind, body)
 	raw, err := c.doRaw(ctx, "POST", "/v1/traces/"+kind, nil, body, &p)
 	if err != nil {
 		return 0, nil, err

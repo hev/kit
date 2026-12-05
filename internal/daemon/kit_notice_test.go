@@ -65,3 +65,41 @@ func TestKitNoticeBillingAndUnbound(t *testing.T) {
 		}
 	}
 }
+
+// Rule: the notice shows the outbox's size against its bound and the age
+// of its oldest batch, raises an ALERT at 90% of a bound and not below, and
+// names the sessions a full outbox deferred.
+func TestKitNoticeOutboxUsageAndDeferred(t *testing.T) {
+	o, err := kitcapture.OpenOutbox(t.TempDir(), "team_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.MaxBatches = 10
+	for i := 0; i < 8; i++ {
+		if err := o.Enqueue(kitcapture.KindSessions, []byte(`{"rows":[]}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &kitcapture.Drainer{Outbox: o}
+	n := kitNotice(d, o)
+	for _, want := range []string{"outbox 8/10 batches", "oldest queued"} {
+		if !strings.Contains(n, want) {
+			t.Fatalf("notice %q lacks %q", n, want)
+		}
+	}
+	if strings.Contains(n, "ALERT") || strings.Contains(n, "queued again") {
+		t.Fatalf("notice at 80%% with nothing deferred = %q", n)
+	}
+	if err := o.Enqueue(kitcapture.KindSessions, []byte(`{"rows":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Defer(kitcapture.KindBlocks, []string{"s1", "s2"}); err != nil {
+		t.Fatal(err)
+	}
+	n = kitNotice(d, o)
+	for _, want := range []string{"ALERT outbox 9/10 batches", "1 batches not queued", "2 sessions will be queued again"} {
+		if !strings.Contains(n, want) {
+			t.Fatalf("notice %q lacks %q", n, want)
+		}
+	}
+}

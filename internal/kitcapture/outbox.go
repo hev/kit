@@ -57,7 +57,9 @@ type Outbox struct {
 	// failed/ together (defaults DefaultMaxBatches, DefaultMaxBytes). At
 	// the bound, the oldest failed/ batches are removed first; if that is
 	// not enough, a new batch is refused with ErrFull and a log line. The
-	// rows stay in the local archive either way.
+	// rows stay in the local archive either way, and Archive records a
+	// refused batch's sessions in the deferred ledger (see Defer), from
+	// which Requeue queues them again once the outbox drains.
 	MaxBatches int
 	MaxBytes   int64
 	// Logger gets the outbox's warnings (slog.Default when nil).
@@ -194,7 +196,9 @@ func (o *Outbox) scanUsage() (usage, error) {
 }
 
 // reserve makes room for one batch of size n, or reports ErrFull. Callers hold the enqueue lock across this check and the rename.
-func (o *Outbox) reserve(n int64) error {
+// A quiet refusal (a requeue from the archive, which stays in the deferred
+// ledger) is neither logged nor counted.
+func (o *Outbox) reserve(n int64, quiet bool) error {
 	u, err := o.scanUsage()
 	if err != nil {
 		return err
@@ -204,9 +208,12 @@ func (o *Outbox) reserve(n int64) error {
 		o.pruneFailed(&u, maxN, maxB, n)
 	}
 	if u.batches+1 > maxN || u.bytes+n > maxB {
+		if quiet {
+			return ErrFull
+		}
 		total := o.refused.Add(1)
 		o.refusedAt.Store(time.Now().UnixNano())
-		o.logger().Error("kit outbox full: a new batch was not queued for the kit API; its rows are kept in the local archive only",
+		o.logger().Error("kit outbox full: a new batch was not queued for the kit API; its rows are in the local archive and its sessions are recorded to be queued again once the outbox drains",
 			"batches", u.batches, "bytes", u.bytes, "max_batches", maxN, "max_bytes", maxB, "refused_total", total)
 		return fmt.Errorf("%w (%d batches, %d bytes; limit %d batches, %d bytes)", ErrFull, u.batches, u.bytes, maxN, maxB)
 	}
@@ -248,7 +255,9 @@ func (o *Outbox) pruneFailed(u *usage, maxN int, maxB, n int64) {
 // file, fsync, rename, fsync the directory), so a drainer never reads half
 // a batch and a queued batch survives a crash. At the outbox's bound it
 // returns ErrFull (and logs it) instead.
-func (o *Outbox) Enqueue(kind string, body []byte) error {
+func (o *Outbox) Enqueue(kind string, body []byte) error { return o.enqueue(kind, body, false) }
+
+func (o *Outbox) enqueue(kind string, body []byte, quiet bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	unlock, err := lockFile(ctx, filepath.Join(o.dir, ".enqueue.lock"))
@@ -256,7 +265,7 @@ func (o *Outbox) Enqueue(kind string, body []byte) error {
 		return err
 	}
 	defer unlock()
-	if err := o.reserve(int64(len(body))); err != nil {
+	if err := o.reserve(int64(len(body)), quiet); err != nil {
 		return err
 	}
 	name := fmt.Sprintf("%020d-%06d-%d-%s.json", time.Now().UnixNano(), o.seq.Add(1)%1_000_000, os.Getpid(), kind)
@@ -308,6 +317,10 @@ func syncDir(dir string) error {
 // EnqueueRows splits rows into contract-sized batches and enqueues each.
 // Chunk batches also stay within the embedding cap (uploadRows).
 func EnqueueRows[T any](o *Outbox, kind string, rows []T) error {
+	return enqueueRows(o, kind, rows, false)
+}
+
+func enqueueRows[T any](o *Outbox, kind string, rows []T, quiet bool) error {
 	limit := uploadRows(kind)
 	for start := 0; start < len(rows); start += limit {
 		bodies, err := kitapi.Batches(rows[start:min(start+limit, len(rows))])
@@ -315,7 +328,7 @@ func EnqueueRows[T any](o *Outbox, kind string, rows []T) error {
 			return err
 		}
 		for _, b := range bodies {
-			if err := o.Enqueue(kind, b); err != nil {
+			if err := o.enqueue(kind, b, quiet); err != nil {
 				return err
 			}
 		}
@@ -325,8 +338,12 @@ func EnqueueRows[T any](o *Outbox, kind string, rows []T) error {
 
 // EnqueueDelete records that a session was deleted here.
 func (o *Outbox) EnqueueDelete(sessionID string) error {
+	return o.Enqueue(KindDelete, deleteBody(sessionID))
+}
+
+func deleteBody(sessionID string) []byte {
 	b, _ := json.Marshal(map[string]string{"session_id": sessionID})
-	return o.Enqueue(KindDelete, b)
+	return b
 }
 
 // Pending lists the batches waiting, oldest first.
@@ -358,4 +375,57 @@ type DrainResult struct {
 	Rows    int // rows it accepted
 	Failed  int // batches it refused for good, moved to failed/
 	Pending int // batches still waiting
+}
+
+// Stats is what `hev d status` shows about the outbox.
+type Stats struct {
+	Batches    int   // queued and failed/ together, as the bound counts them
+	Bytes      int64 // likewise
+	MaxBatches int
+	MaxBytes   int64
+	Queued     int       // batches waiting to be sent
+	Oldest     time.Time // enqueue time of the oldest waiting batch
+	Deferred   DeferredState
+}
+
+// NearFull reports whether the outbox holds 90% or more of either bound.
+func (s Stats) NearFull() bool {
+	return s.MaxBatches > 0 && s.Batches*10 >= s.MaxBatches*9 || s.MaxBytes > 0 && s.Bytes*10 >= s.MaxBytes*9
+}
+
+// Stats measures the outbox and its deferred ledger.
+func (o *Outbox) Stats() (Stats, error) {
+	var s Stats
+	u, err := o.scanUsage()
+	if err != nil {
+		return s, err
+	}
+	s.Batches, s.Bytes = u.batches, u.bytes
+	s.MaxBatches, s.MaxBytes = o.limits()
+	names, err := o.Pending()
+	if err != nil {
+		return s, err
+	}
+	s.Queued = len(names)
+	if len(names) > 0 {
+		s.Oldest = enqueuedAt(names[0])
+	}
+	s.Deferred, err = o.Deferred()
+	return s, err
+}
+
+// enqueuedAt reads the enqueue time from a batch name (unix nanos first).
+func enqueuedAt(name string) time.Time {
+	i := strings.IndexByte(name, '-')
+	if i <= 0 {
+		return time.Time{}
+	}
+	var n int64
+	for _, c := range name[:i] {
+		if c < '0' || c > '9' {
+			return time.Time{}
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return time.Unix(0, n)
 }

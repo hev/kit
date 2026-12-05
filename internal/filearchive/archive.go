@@ -919,6 +919,71 @@ func (s *Store) chunkRows(key string) ([]layer.Row, error) {
 	return rows, nil
 }
 
+// ChunkRowsOf returns exactly one session's chunk rows, in transcript
+// order. Unlike SessionRows it takes the empty id too, for chunks that name
+// no session (kept under the instructions key), and it reads only that
+// session's file.
+func (s *Store) ChunkRowsOf(sessionID string) (rows []layer.Row, err error) {
+	err = s.lockedRead(func() error {
+		all, err := s.chunkRows(keyOf(sessionID))
+		for _, r := range all {
+			if r.SessionID == sessionID {
+				rows = append(rows, r)
+			}
+		}
+		return err
+	})
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].Seq != rows[j].Seq {
+			return rows[i].Seq < rows[j].Seq
+		}
+		return rows[i].Part < rows[j].Part
+	})
+	return rows, err
+}
+
+// RowSessionIDs lists, sorted and distinct, the session ids of every chunk
+// and block file, "" included when chunks name no session. It finds what
+// ListSessionRows cannot: rows with no session row, such as instruction
+// chunks (session id instruction-<version>) and sessionless chunks. A
+// plain file key is its session id; a hashed one is read.
+func (s *Store) RowSessionIDs() (ids []string, err error) {
+	err = s.lockedRead(func() error {
+		seen := map[string]bool{}
+		for _, kind := range []string{"chunks", "blocks"} {
+			keys, err := s.keys(kind)
+			if err != nil {
+				return err
+			}
+			for _, k := range keys {
+				if !strings.HasPrefix(k, "~") {
+					seen[k] = true
+					continue
+				}
+				lines, err := readLines(s.path(kind, k))
+				if err != nil {
+					return err
+				}
+				for _, line := range lines {
+					var row struct {
+						SessionID string `json:"session_id"`
+					}
+					if err := json.Unmarshal(line, &row); err != nil {
+						return fmt.Errorf("archive %s: %w", kind, err)
+					}
+					seen[row.SessionID] = true
+				}
+			}
+		}
+		for id := range seen {
+			ids = append(ids, id)
+		}
+		return nil
+	})
+	sort.Strings(ids)
+	return ids, err
+}
+
 // SessionRows returns the chunks of every session whose id starts with
 // prefix, in transcript order: what `hev traces show` reassembles.
 func (s *Store) SessionRows(prefix string) (rows []layer.Row, err error) {
