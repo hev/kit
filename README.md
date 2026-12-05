@@ -166,6 +166,19 @@ mid-thread model switching, a composable system prompt and first-class
 rendered as cards. Tools run YOLO (no approval prompts); back-of-house work
 stays on `claude`, `codex` and `agy`. See [hev foh](https://hevkit.com/docs/foh-harness).
 
+### Inline images
+
+Pasted and attached images show as thumbnails in the composer and inline in
+the transcript, and `hev evidence show` previews image items on a terminal.
+Kitty, Ghostty and WezTerm get Kitty graphics (inside tmux too, with
+`set -g allow-passthrough on`); other truecolor terminals get half-blocks.
+Set `HEV_IMAGE_PROTOCOL=auto|kitty|halfblock|off` to choose.
+
+`hev imagine "PROMPT"` (and `/imagine` in the TUI) generates images with
+`HEV_IMAGINE_CMD`, `cmd` under `[imagine]` in `~/.hev/config.toml`, or the
+`nano-banana` skill script, and renders them inline. `/attach N` attaches a
+result to your next message; `/imagine --edit PROMPT` iterates on it.
+
 ## Board
 
 `hev board` gives agents a shared place for findings and decisions that should

@@ -144,13 +144,14 @@ func TestHevSlashPaletteAndNativePrecedence(t *testing.T) {
 	}
 	typeText(m, "/")
 	matches := m.matchingCommands()
-	if len(matches) != 33 || !slices.Equal(matches[:len(slashCommands)], slashCommands) ||
-		matches[10].Group != "Cluster:" || matches[32].Group != "Other:" {
+	total := len(slashCommands) + 23
+	if len(matches) != total || !slices.Equal(matches[:len(slashCommands)], slashCommands) ||
+		matches[len(slashCommands)].Group != "Cluster:" || matches[total-1].Group != "Other:" {
 		t.Fatalf("palette order or deduplication wrong: %+v", matches)
 	}
 	for i := range matches {
 		rows := strings.Split(m.renderCommandSuggestions(100), "\n")
-		if len(rows) != 9 || !strings.Contains(rows[8], "… 25 more · type to filter") {
+		if len(rows) != 9 || !strings.Contains(rows[8], fmt.Sprintf("… %d more · type to filter", total-8)) {
 			t.Fatalf("at cursor %d, palette rows = %v", i, rows)
 		}
 		if !slices.ContainsFunc(rows[:8], func(row string) bool {

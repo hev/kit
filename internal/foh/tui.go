@@ -16,6 +16,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/hev/kit/internal/imagine"
+	"github.com/hev/kit/internal/termimg"
 )
 
 // CatalogLoader returns the model catalog for the picker.
@@ -33,6 +35,14 @@ type TUIOptions struct {
 	Workspace    string
 	SummaryModel string
 	Color        bool
+	// Images renders inline images; nil keeps the text badges only.
+	Images *termimg.Renderer
+	// Imagine resolves the /imagine generator; nil uses imagine.Resolve.
+	Imagine func() (imagine.Generator, error)
+	// ImagineDir is where /imagine writes; a temp folder when empty.
+	ImagineDir string
+	// ImagineTimeout bounds one /imagine run; imagine.DefaultTimeout when zero.
+	ImagineTimeout time.Duration
 }
 
 type entryKind int
@@ -44,6 +54,7 @@ const (
 	entryCard
 	entrySystem
 	entryError
+	entryImage
 )
 
 type entry struct {
@@ -53,6 +64,8 @@ type entry struct {
 	card    *Card
 	callID  string
 	running bool
+	images  []ImageAttachment
+	inline  bool
 
 	cacheText   string
 	cacheWidth  int
@@ -115,6 +128,12 @@ type TUI struct {
 	steerer       *steerOverlay
 	quitting      bool
 	nativePeer    *nativePeers
+
+	imagineRunning int
+	imagineSeq     int
+	imagineCancels map[string]context.CancelFunc
+	lastImagined   []ImageAttachment
+	retransmitGen  int
 }
 
 type resumePicker struct {
@@ -298,9 +317,24 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case nativePeerTick:
 		return m, m.receivePeers(msg)
 	case tea.WindowSizeMsg:
+		resized := m.width != msg.Width || m.height != msg.Height
 		m.width, m.height = msg.Width, msg.Height
 		m.input.SetWidth(max(10, msg.Width-2))
 		m.syncInputHeight()
+		if resized {
+			return m, m.scheduleRetransmit()
+		}
+		return m, nil
+	case tea.FocusMsg:
+		m.opts.Images.Invalidate()
+		return m, nil
+	case imageRetransmitMsg:
+		if msg.gen == m.retransmitGen {
+			m.opts.Images.Invalidate()
+		}
+		return m, nil
+	case imagineDoneMsg:
+		m.finishImagine(msg)
 		return m, nil
 	case chromeMsg:
 		m.chrome = msg.snap
@@ -447,7 +481,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.finishHevSlash(msg)
 		return m, nil
 	case hevSlashTickMsg:
-		if m.hevRunning == 0 {
+		if m.hevRunning == 0 && m.imagineRunning == 0 {
 			return m, nil
 		}
 		m.frame++
@@ -694,6 +728,7 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.quitting = true
+		m.cancelImagines()
 		return m, tea.Quit
 	case msg.Type == tea.KeyEsc:
 		if m.busy && m.cancel != nil {
@@ -704,6 +739,10 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if len(m.pendingImages) > 0 {
 			m.pendingImages = nil
+			return m, nil
+		}
+		if m.imagineRunning > 0 {
+			m.cancelImagines()
 		}
 		return m, nil
 	case msg.Type == tea.KeyCtrlV:
@@ -761,6 +800,16 @@ func (m *TUI) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		fullText := expandPastedTokens(rawDisplay, m.pastedTexts)
+		if len(m.pendingImages) > 0 && isImageCommand(fullText) {
+			// /imagine --edit and /attach act on the pending images
+			// instead of sending them.
+			m.input.Reset()
+			m.pastedTexts = nil
+			m.cmdCursor, m.cmdStart = 0, 0
+			m.scroll = 0
+			m.syncInputHeight()
+			return m, m.command(fullText)
+		}
 		imgs := m.pendingImages
 		m.input.Reset()
 		m.pastedTexts = nil
@@ -900,6 +949,8 @@ var slashCommands = []slashCmd{
 	{Name: "/peers", Summary: "list live peers, view exchanges, or /peers TARGET MSG", TakesArg: true},
 	{Name: "/resume", Summary: "resume a local session (hev, claude, codex, agy, pi)", TakesArg: true},
 	{Name: "/model", Summary: "pick or switch model", TakesArg: true},
+	{Name: "/imagine", Summary: "generate an image and show it inline (--n, --aspect, --model, --edit)", TakesArg: true},
+	{Name: "/attach", Summary: "attach an image file, or result N of the last /imagine", TakesArg: true},
 	{Name: "/prompt", Summary: "show the composed system prompt"},
 	{Name: "/reload", Summary: "recompose the system prompt"},
 	{Name: "/clear", Summary: "start a new thread"},
@@ -1015,6 +1066,8 @@ const helpText = `Enter send (steers while a turn runs) · Shift+Enter newline �
 /peers [target message]   list live peers & exchanges, or message a peer directly
 /resume [query]           resume a local session from hev, claude, codex, agy or pi
 /model [slug]             pick or switch model       /prompt  show composed system prompt
+/imagine PROMPT [--n N --aspect R --model M --edit]   generate images inline
+/attach [N|PATH]          attach an /imagine result or an image file (Ctrl+V pastes one)
 /reload                   recompose the prompt       /clear   new thread       /help  this help
 /quit                     exit                       Ctrl+O   expand hev cards  Ctrl+C cancel / quit
 Type / to browse hev CLI commands. Use ↑/↓ to select and Tab to complete.`
@@ -1084,6 +1137,11 @@ func (m *TUI) command(text string) tea.Cmd {
 			"If this is a simple smoke/test order, compose a concrete order (with ## Acceptance) and dispatch it now via hev_dispatch send. " +
 			"If this is an involved task, draft the full order plan (host, repo, base, harness, ## Acceptance) and confirm with me before sending."
 		return m.startTurn(prompt)
+	case "/imagine":
+		return m.runImagine(arg)
+	case "/attach":
+		m.attachCommand(arg)
+		return nil
 	case "/model":
 		if arg != "" {
 			m.switchModel(arg)
@@ -1123,6 +1181,7 @@ func (m *TUI) command(text string) tea.Cmd {
 		if m.cancel != nil {
 			m.cancel()
 		}
+		m.cancelImagines()
 		return tea.Quit
 	default:
 		for _, command := range m.opts.HevCommands {
@@ -1151,7 +1210,7 @@ func (m *TUI) startTurnWithImages(display, prompt string, images []ImageAttachme
 		}
 		entryText += strings.Join(badges, " ")
 	}
-	m.entries = append(m.entries, entry{kind: entryUser, text: entryText})
+	m.entries = append(m.entries, entry{kind: entryUser, text: entryText, images: append([]ImageAttachment(nil), images...)})
 	return m.runAgentTurn(prompt, images)
 }
 
@@ -1832,7 +1891,17 @@ func (m *TUI) renderEntry(e *entry, width int, streaming bool) string {
 		if m.opts.Color {
 			prefix = userStyle.Render(prefix)
 		}
-		return wrapPrefixed(prefix, "      ", e.text, width)
+		text := wrapPrefixed(prefix, "      ", e.text, width)
+		if e.inline {
+			cols, rows := min(transcriptImgCols, width-6), transcriptImgRows
+			if len(e.images) > 1 {
+				cols, rows = min(40, max(8, (width-8)/2)), transcriptGridRows
+			}
+			for _, l := range m.imageLines(e.images, cols, rows, width-6) {
+				text += "\n      " + l
+			}
+		}
+		return text
 	case entryAssistant:
 		if e.cacheRender != "" && e.cacheWidth == width && e.cacheColor == m.opts.Color {
 			if e.cacheText == e.text {
@@ -1879,6 +1948,8 @@ func (m *TUI) renderEntry(e *entry, width int, streaming bool) string {
 		return strings.TrimRight(out, "\n")
 	case entryCard:
 		return m.renderCard(e.card, width, e.running)
+	case entryImage:
+		return m.renderImageEntry(e, width)
 	case entrySystem:
 		s := wrapPrefixed("", "", e.text, width)
 		if m.opts.Color {
@@ -1954,10 +2025,14 @@ func (m *TUI) renderPendingAttachments(width int) string {
 	}
 	line := fmt.Sprintf("🖼 %d image(s) attached: %s · Esc clears", len(m.pendingImages), strings.Join(names, ", "))
 	line = ansi.Truncate(line, max(16, width), "…")
-	if m.opts.Color {
-		return " " + hevBadgeStyle.Render(line)
+	if !m.opts.Color {
+		return " " + line
 	}
-	return " " + line
+	out := " " + hevBadgeStyle.Render(line)
+	for _, l := range m.imageLines(m.pendingImages, pendingThumbCols, pendingThumbRows, width-1) {
+		out += "\n  " + l
+	}
+	return out
 }
 
 func (m *TUI) horizontalRule(width int) string {
@@ -1985,7 +2060,7 @@ func applyBackgroundGrid(lines []string, width int) []string {
 	dot := ruleStyle.Render("·")
 	out := make([]string, len(lines))
 	for y, line := range lines {
-		if y%rowStep != rowOff {
+		if y%rowStep != rowOff || termimg.IsImageLine(line) {
 			out[y] = line
 			continue
 		}
@@ -2073,12 +2148,23 @@ func (m *TUI) statusChromeBar(width int) string {
 	return " " + left + strings.Repeat(" ", gap) + right
 }
 
-// View renders the transcript (with splash art in the scroll pane) or picker,
-// framed input area with horizontal rules, and bottom cluster chrome bar.
+// View renders the frame and prepends any out-of-band image escapes
+// (Kitty uploads and deletes). They are zero-width, so the renderer's line
+// diffing and truncation leave them intact.
 func (m *TUI) View() string {
 	if m.quitting {
 		return ""
 	}
+	v := m.view()
+	if oob := m.imageFrame(); oob != "" {
+		v = oob + v
+	}
+	return v
+}
+
+// view renders the transcript (with splash art in the scroll pane) or picker,
+// framed input area with horizontal rules, and bottom cluster chrome bar.
+func (m *TUI) view() string {
 	width := max(20, m.width)
 	innerWidth := max(16, width-2)
 	rule := m.horizontalRule(width)
@@ -2133,6 +2219,7 @@ func (m *TUI) View() string {
 	}
 	var transcript strings.Builder
 	transcript.WriteString(m.splash())
+	m.markInlineImages()
 	hasRunningTool := false
 	prevCompact := false
 	for i := range m.entries {

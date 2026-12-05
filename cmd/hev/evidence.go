@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/hev/kit/internal/evidence"
 	"github.com/hev/kit/internal/hostlabel"
+	"github.com/hev/kit/internal/termimg"
 	"github.com/spf13/cobra"
 )
 
@@ -540,7 +542,7 @@ func evidenceBytes(n int64) string {
 }
 
 func evidenceShowCmd() *cobra.Command {
-	var asJSON bool
+	var asJSON, noImages bool
 	cmd := &cobra.Command{
 		Use:   "show ID",
 		Short: "Show one package",
@@ -557,15 +559,54 @@ func evidenceShowCmd() *cobra.Command {
 			if asJSON {
 				return writeEvidenceJSON(cmd.OutOrStdout(), p)
 			}
-			printEvidence(cmd.OutOrStdout(), p, s.Path(p.ID))
+			out := cmd.OutOrStdout()
+			printEvidence(out, p, s.Path(p.ID), evidenceImagePreview(out, s.Path(p.ID), noImages))
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Print the package (EvidencePackage)")
+	cmd.Flags().BoolVar(&noImages, "no-images", false, "Never render image items inline")
 	return cmd
 }
 
-func printEvidence(w io.Writer, p *evidence.Package, dir string) {
+// evidenceImageMIME are the items show previews inline.
+var evidenceImageMIME = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
+
+// evidenceImagePreview returns a function that writes an inline preview of
+// an image item, or nil when previews are off (non-TTY, --no-images,
+// HEV_IMAGE_PROTOCOL=off).
+func evidenceImagePreview(w io.Writer, dir string, disabled bool) func(evidence.Item) {
+	r := inlineImageRenderer(w, disabled)
+	if r == nil {
+		return nil
+	}
+	width := imageWidth(w)
+	return func(it evidence.Item) {
+		if !evidenceImageMIME[it.MIME] || it.Name == "" || it.Name != filepath.Base(it.Name) {
+			return
+		}
+		path := filepath.Join(dir, it.Name)
+		b, err := r.Render("sha256:"+it.SHA256+":"+it.Name, func() ([]byte, error) { return readImageFile(path) }, min(width-8, 72), 16)
+		if err != nil {
+			fmt.Fprintf(w, "       (no preview: %s)\n", evidenceImageErr(err))
+			return
+		}
+		writeImageBlocks(w, r, []termimg.Block{b}, "       ", width)
+	}
+}
+
+func evidenceImageErr(err error) string {
+	switch {
+	case errors.Is(err, termimg.ErrTooLarge):
+		return "image too large"
+	case errors.Is(err, termimg.ErrInvalid):
+		return "not a decodable image"
+	default:
+		return "file unreadable"
+	}
+}
+
+func printEvidence(w io.Writer, p *evidence.Package, dir string, preview func(evidence.Item)) {
 	fmt.Fprintf(w, "%s  %s\n", p.ID, p.Title)
 	fmt.Fprintf(w, "state    %s", p.State)
 	if p.SealedAt != nil {
@@ -608,6 +649,9 @@ func printEvidence(w io.Writer, p *evidence.Package, dir string) {
 			fmt.Fprintf(w, "  %s  %-6s %s  %s%s\n", it.Name, it.Modality, it.MIME, evidenceBytes(it.Size), extra)
 			if it.Caption != "" {
 				fmt.Fprintf(w, "       %s\n", it.Caption)
+			}
+			if preview != nil {
+				preview(it)
 			}
 		}
 	}
