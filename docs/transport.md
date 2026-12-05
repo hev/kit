@@ -188,6 +188,37 @@ SSH bound in sequence.
   own exposure review.
 - Enrollment, `hev nodes hevd-token` and git: explicitly SSH, bounded.
 
+## Rollout to mini, oven and win-oven
+
+State on 2026-12-05: no host has a `[peers]` listener, so every host is on
+SSH, and win-oven's SSH timed out during the check. Each step below edits a
+host's live config or restarts its hevd, so it needs the operator's go-ahead;
+none is automated.
+
+1. Update each host to an edge build containing this change
+   (`hev update --channel edge`). Grant requests need the new hevd on the
+   target; reads and inventory need #420 or later.
+2. On each target, add a listener on its tailnet address and restart hevd:
+   `[peers] listen = "TAILNET_IP:8789"` and a fresh 32+ character `token`
+   (generate it on the host; keep it in the 0600 config only).
+3. On each caller (laptop, mini, oven), for each target:
+   `hev peers hosts set TARGET --url http://TAILNET_IP:8789 --token-file -`,
+   then `hev peers hosts check`. In `dispatch.toml`, give win-oven
+   `endpoint = "win-oven"` (its `ssh` is an address).
+4. For mutations, on each target issue a grant for each caller that does not
+   have one (`hev nodes invite`/`accept`; an SSH admin step), then
+   `hev nodes hevd-token CALLER --out FILE`, move FILE to the caller privately
+   and `hev peers hosts set TARGET --grant-file FILE`.
+5. Once `check` passes everywhere, set `transport = "hevd"` on hosts that
+   should never use SSH for these operations.
+
+Verified locally with the real binaries (2026-12-05): a target running
+`hev daemon --peers-only` with a loopback listener and a minted grant, and a
+caller configured only through `hev peers hosts set`. `hev dispatch hosts`,
+`ls --live`, `say` and `stop` on the grant's run went through hevd with no
+ssh call; `say` to a `local:hev` run was refused ("not owned by laptop");
+`rework` went to SSH by operation class; the daemon log held no token.
+
 ## tmux
 
 Back-of-house runs, orchestrators and supervisors do not use tmux on Unix
