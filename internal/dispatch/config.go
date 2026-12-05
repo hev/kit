@@ -26,6 +26,9 @@ type Host struct {
 	// Transport is "" (hevd where served, else SSH), "hevd" or "ssh" (the
 	// explicit legacy path). See transport.go.
 	Transport string `toml:"transport"`
+	// Endpoint names the [peers.hosts] entry for this host when it differs
+	// from the SSH alias (for example ssh = "user@10.0.0.5").
+	Endpoint string `toml:"endpoint"`
 }
 type ValidationConfig struct {
 	AllowSameHost bool   `toml:"allow_same_host"`

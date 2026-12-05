@@ -20,7 +20,8 @@ The code is `internal/hevdnet` (policy and bounded client),
 4. **One attempt.** Neither path retries. A failed mutation reports that its
    outcome is unknown. Inspect the run before you send it again.
 5. **SSH is explicit.** SSH is used only for a host with no endpoint, for an
-   operation hevd does not serve, or for a dispatch host that sets
+   operation hevd does not serve (decided by operation class before any
+   network call, see the matrix), or for a dispatch host that sets
    `transport = "ssh"`. A legacy SSH dispatch call with no caller deadline is
    capped at 60 s for reads and 10 min for mutations. `ssh` itself runs with
    `BatchMode`, `ConnectTimeout=5` and `ServerAliveInterval`.
@@ -29,26 +30,163 @@ The only definitive exception: an older hevd that answers an authenticated
 `404` for `/v1/dispatch/rpc` has run nothing. Auto transport then uses SSH for
 that read. A host with `transport = "hevd"` refuses instead.
 
-## Dispatch host transport
+## Configuring endpoints
+
+Endpoints are configured with `hev peers hosts`, which writes one file per
+host, `~/.hev/peers-hosts/NAME.toml` (mode 0600), beside `config.toml`. The
+older inline `[peers.hosts.NAME]` table still works; a host in both places is
+a configuration error, not a choice.
+
+On the target (once, by its operator):
 
 ```toml
-[hosts.buildbox]
-ssh = "buildbox"
-transport = "hevd"   # "" (auto, default), "hevd" (require endpoint) or "ssh" (legacy)
+# ~/.hev/config.toml on oven, then restart hevd
+[peers]
+listen = "100.x.y.z:7790"   # tailnet address; never a public interface
+token  = "..."              # 32+ random characters
 ```
+
+On each caller:
+
+```sh
+hev peers hosts set oven --url http://oven.tailnet:7790 --token-file - < token-file
+hev peers hosts check oven          # hevd only, never SSH; bounded
+hev peers hosts ls                  # never prints a secret
+```
+
+With only `url` and `token`, the endpoint serves reads, peer sends and
+inventory; dispatch mutations stay on SSH. To move mutations, issue a grant
+credential on the target and add it on the caller:
+
+```sh
+# on oven (an admin step; today over SSH):
+hev nodes accept ...                  # once: the caller's grant, e.g. "laptop"
+hev nodes hevd-token laptop --out -   # pipe, never a terminal
+# on the caller:
+... | hev peers hosts set oven --grant-file -
+```
+
+A dispatch host whose SSH alias is not its endpoint name sets `endpoint`:
+
+```toml
+[hosts.win-oven]
+ssh = "hev@100.107.229.73"
+endpoint = "win-oven"
+transport = "hevd"   # "" (auto, default), "hevd" (require hevd) or "ssh" (legacy)
+```
+
+An endpoint with a bad URL, a token shorter than 32 characters, a malformed
+grant, unknown keys or a file other users can read is refused with an error
+that names no secret; the host is not sent to SSH.
+
+## Dispatch mutations over hevd
+
+### Identity
+
+hevd adds no token authority of its own for dispatch. The listener token says
+"a configured peer"; it is enough for reads, peer enqueue and inventory and
+for nothing else. A mutation also presents a **grant credential**
+(`X-Hev-Grant`), which is a second key on an existing `hev nodes` grant: the
+target keeps only its SHA-256 in that grant's access record, `hev nodes
+hevd-token` rotates it, and removing the grant revokes it with the SSH key.
+
+hevd runs the request as `hev dispatch rpc --node GRANT_ID` with
+`SSH_ORIGINAL_COMMAND="hev dispatch rpc"`: the same forced command, the same
+`HandleGrant` and the same rules as the grant's SSH key. Sender and
+requested_by are the grant's name; the grant may act only on runs it started;
+repository admission needs the grant's `repos` capability. hevd strips
+`HEV_ORCHESTRATOR`, `HEV_REQUESTED_BY`, `PEERS_FROM`, `TMUX` and any
+inherited `SSH_ORIGINAL_COMMAND` from the child.
+
+The body is `dispatch.HEVDGrantBody`, decoded with unknown fields refused:
+action, name, workspace_name, order, note, superseded_by, url, level,
+halt_timeout, mirror_snapshot, caller, and trace provenance. Transfer, cap,
+workspace, namespace, harness wrapper, config path, orchestrator, parent,
+forward, scope owner, admission probes, validation records and resolve are
+not fields, so they are refused (400), not dropped. A `sender` or
+`requested_by` other than the grant's name is refused (403).
+
+Grant names cannot contain `:`, so no grant can act as `local:USER`. Runs
+started over the owner's unrestricted SSH (`sender = local:USER`) are
+therefore not reachable through a grant: stop, say or close them over SSH
+(`transport = "ssh"`), or start runs over hevd so the grant owns them.
+
+### Idempotency
+
+Every hevd mutation carries `Idempotency-Key: ik_<32 hex>`, fresh per call.
+The target (`internal/peers/idempotency.go`, `~/.hev/hevd/idempotency/`):
+
+- writes the key, the grant and a SHA-256 fingerprint of the grant ID and the
+  exact body, fsync'd, **before** the mutation starts;
+- returns the recorded result for an exact replay (`Idempotent-Replay: true`);
+- refuses the same key with a different body or grant (409);
+- answers `202` (outcome unknown) for a key still running or left pending by
+  a hevd that stopped mid-mutation, and never runs it again;
+- runs the mutation on its own context (10 min bound), detached from the HTTP
+  request, so a client timeout cannot cut a launch in half; the reply waits
+  at most 10 s;
+- keeps records 24 h and at most 1024; finished records past the cap are
+  pruned oldest first, and a store full of unfinished ones refuses new
+  mutations (503) before recording anything; at most 16 run at once (503).
+
+The client makes one attempt. A refusal (4xx, 503) or a connection that never
+opened is definitive: nothing ran. Anything else (timeout after connecting,
+5xx, 202, an unreadable reply) is `outcome unknown`: the error names the key
+and says to inspect with `hev dispatch show NAME`. Nothing resends it, over
+hevd or SSH.
 
 ## Matrix
 
-| Operation | Endpoint configured | No endpoint | Notes |
-|---|---|---|---|
-| `dispatch` list / show / orchestrator-notices (`hev dispatch ls`, `hosts`, `show`, notices) | hevd `POST /v1/dispatch/rpc` | SSH `hev dispatch rpc` | Read-only. The token holder gets no launch, stop or admission authority. |
-| `dispatch` mutations (start, stop, say, rework, close, admission, update, orchestrator apply/control), logs, review-fetch | SSH | SSH | Follow-up: carry sender identity and an idempotency key over hevd before moving mutations. |
-| `hev peers send HOST/NAME` | hevd `POST /v1/peers/enqueue` | SSH | The target must have a registered inbox. hevd never pastes into a terminal. |
-| Dispatch reply notifications (native engine) | hevd enqueue | SSH | |
-| `hev peers ls --everywhere`, `read`, remote inbox peek, chat relay | SSH (30 s per host) | SSH | Follow-up: read-only peers inventory endpoint. |
-| `hev nodes join`, `hev cluster` invitations, host enrollment | SSH (enrollment) | SSH | Enrollment runs before the hosts share hevd trust. |
-| Git fetch/push, admission clones | git over SSH or HTTPS | same | `GIT_SSH_COMMAND=ssh -o BatchMode=yes`. |
-| SWIM membership, cluster counters | hevd memberlist (encrypted gossip) | n/a | Never SSH. |
+| Operation | Endpoint with grant | Endpoint, no grant | No endpoint | Notes |
+|---|---|---|---|---|
+| `dispatch` list / show / orchestrator-notices / logs / review-fetch (no bundle) | hevd (token) | hevd (token) | SSH | Read-only; the token grants no mutation. |
+| `dispatch` start, say, stop, close, steer | hevd (grant, idempotent) | SSH | SSH | As the grant: own runs only; no redirect steer. |
+| `dispatch` admission add / remove / ls | hevd (grant, idempotent) | SSH | SSH | Needs the grant's `repos` capability. |
+| start with a repository transfer, orchestrator or forwarded/delegated start, say `--resolve`, rework `--from-validation` | SSH | SSH | SSH | Owner authority; a grant cannot carry it. `transport = "hevd"` refuses. |
+| rework, retry, amend, adopt, clean, validate | SSH | SSH | SSH | Relaunch and repair are owner actions in the grant model. |
+| update, update-hold, secrets-summary | SSH | SSH | SSH | Owner actions. |
+| orchestrator apply / pause / resume / retire / wake, notice ack | SSH | SSH | SSH | The orchestrator identity is delegation authority that a grant does not hold. |
+| review-fetch with a bundle | SSH | SSH | SSH | Bulk git transfer, like git itself. |
+| `hev peers send HOST/NAME`, dispatch reply notifications | hevd enqueue | hevd enqueue | SSH | Needs a registered inbox; hevd never pastes into a terminal. |
+| `hev peers ls --everywhere` | hevd `POST /v1/peers/inventory` | hevd inventory | SSH | Hosts in parallel; each row has `source` and `elapsed_ms`. |
+| `hev peers read HOST/NAME`, `wait`, remote inbox peek, chat relay | SSH | SSH | SSH | Follow-up below. |
+| `hev peers hosts check` | hevd only | hevd only | refused | Never SSH. |
+| `hev nodes join`, invitations, `hev nodes hevd-token` | SSH (enrollment/admin) | same | same | Runs before hevd trust exists. |
+| Git fetch/push, admission clones | git over SSH or HTTPS | same | same | `GIT_SSH_COMMAND=ssh -o BatchMode=yes`. |
+| SWIM membership, cluster counters | hevd memberlist | n/a | n/a | Never SSH. |
+
+`transport = "hevd"` on a dispatch host turns every "SSH" cell in the first
+two endpoint columns into a refusal that names the operation; nothing goes
+over SSH for that host.
+
+### Bounds
+
+| Call | Bound |
+|---|---|
+| hevd request (client) | 3 s dial, 12 s response header, 15 s total; one attempt |
+| hevd dispatch read (target child) | 10 s |
+| hevd mutation (target child) | 10 min, detached; reply waits 10 s |
+| hevd inventory (target child) | 8 s |
+| SSH dispatch RPC without a caller deadline | 60 s reads, 10 min mutations; `ConnectTimeout=5`, `ServerAliveInterval=5`, `ServerAliveCountMax=1` |
+| SSH peers call | 30 s (`PEERS_SSH_TIMEOUT`); `ConnectTimeout=5` |
+| Enrollment SSH | `EnrollTimeout` |
+
+Measured on mini (2026-12-05): a refused endpoint fails in 0.07 s, a
+blackholed one in 3.0 s (dial bound) and one that accepts and never answers
+in 12.0 s (header bound); `hev peers ls --everywhere` across all three took
+12.2 s in parallel. Before, a blackholed SSH host cost 5.1 s
+(`ConnectTimeout=5`) per call, and `ls --everywhere` paid each host's 30 s
+SSH bound in sequence.
+
+### Remaining SSH, and why
+
+- Owner-authority dispatch (rows above): needs the owner's unrestricted SSH
+  identity. Moving it needs an owner credential class on hevd, which is a new
+  authority, so it is left for a decision rather than invented here.
+- `peers read`/`wait` capture a pane's screen; inbox peek and chat relay run
+  the remote `peers` CLI. They need a read-only screen/inbox endpoint with its
+  own exposure review.
+- Enrollment, `hev nodes hevd-token` and git: explicitly SSH, bounded.
 
 ## tmux
 

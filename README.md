@@ -161,8 +161,12 @@ no external peers program is required. Use `hev peers read` to see what another
 agent is doing and `hev peers send` to coordinate before touching shared work.
 See [peers](https://hevkit.com/docs/peers).
 
-Hosts with a hevd endpoint (`[peers.hosts.NAME]`) are reached through hevd for
-peer sends and dispatch reads, with a 15 s bound and no SSH fallback; see
+Hosts with a hevd endpoint (`hev peers hosts set NAME --url URL --token-file -`)
+are reached through hevd for peer sends, `peers ls --everywhere` and dispatch
+reads, with a 15 s bound and no SSH fallback. Adding a grant credential
+(`hev nodes hevd-token` on the target, `--grant-file -` here) moves dispatch
+start, say, stop, close, steer and admission to hevd as well, with the grant's
+identity and an idempotency key per mutation. See
 [`docs/transport.md`](docs/transport.md) for the transport matrix.
 
 ## Native FOH harness (optional)

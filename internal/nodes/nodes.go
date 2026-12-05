@@ -4,6 +4,7 @@ package nodes
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -47,6 +48,9 @@ type Access struct {
 	LastUsed        time.Time `json:"last_used"`
 	// Allow lists extra capabilities; absent (older grants) allows none.
 	Allow []string `json:"allow,omitempty"`
+	// HEVDTokenSHA256 is the hash of the grant's hevd credential, if one was
+	// issued (MintHEVD). The token itself is never stored.
+	HEVDTokenSHA256 string `json:"hevd_token_sha256,omitempty"`
 }
 
 // Capabilities a grant may carry beyond the default restricted RPC surface.
@@ -615,4 +619,77 @@ func syncDir(dir string) error {
 	}
 	defer d.Close()
 	return platformops.SyncDir(d)
+}
+
+// hevdTokenPrefix marks a grant's hevd credential (see MintHEVD).
+const hevdTokenPrefix = "hevg_"
+
+// A grant's hevd credential is its second key, not a capability: hevd
+// dispatch requests that present the token whose SHA-256 the grant records
+// act with exactly the identity and capabilities its SSH key has. The token
+// is never stored; revoking the grant revokes both.
+func hevdTokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// ValidHEVDToken reports whether token has the shape MintHEVD makes.
+func ValidHEVDToken(token string) bool {
+	rest, ok := strings.CutPrefix(token, hevdTokenPrefix)
+	if !ok || len(rest) != 43 {
+		return false
+	}
+	_, e := base64.RawURLEncoding.DecodeString(rest)
+	return e == nil
+}
+
+// MintHEVD issues a new hevd credential for the grant named name, replacing
+// any earlier one, and returns the token once. Only its hash is kept.
+func (s Store) MintHEVD(name string) (string, Access, error) {
+	unlock, e := s.lock()
+	if e != nil {
+		return "", Access{}, e
+	}
+	defer unlock()
+	grants, e := s.Accesses()
+	if e != nil {
+		return "", Access{}, e
+	}
+	for _, a := range grants {
+		if a.Name != name {
+			continue
+		}
+		b := make([]byte, 32)
+		if _, e = rand.Read(b); e != nil {
+			return "", a, e
+		}
+		token := hevdTokenPrefix + base64.RawURLEncoding.EncodeToString(b)
+		a.HEVDTokenSHA256 = hevdTokenHash(token)
+		record := a
+		record.LastUsed = time.Time{}
+		if e = save(filepath.Join(s.Dir, "access-"+a.ID+".json"), record); e != nil {
+			return "", a, e
+		}
+		return token, a, nil
+	}
+	return "", Access{}, fmt.Errorf("unknown teammate %s", name)
+}
+
+// GrantHEVD authenticates a hevd credential and returns its grant. It reads
+// the same host-owned records as Grant, so `hev nodes revoke` ends both.
+func (s Store) GrantHEVD(token string) (Access, error) {
+	if !ValidHEVDToken(token) {
+		return Access{}, fmt.Errorf("access revoked or unknown")
+	}
+	want := hevdTokenHash(token)
+	grants, e := s.Accesses()
+	if e != nil {
+		return Access{}, fmt.Errorf("access revoked or unknown")
+	}
+	for _, a := range grants {
+		if a.HEVDTokenSHA256 != "" && subtle.ConstantTimeCompare([]byte(a.HEVDTokenSHA256), []byte(want)) == 1 && ValidName(a.ID) && a.Name != "" {
+			return a, nil
+		}
+	}
+	return Access{}, fmt.Errorf("access revoked or unknown")
 }

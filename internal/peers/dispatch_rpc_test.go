@@ -45,7 +45,7 @@ func TestDispatchRPCEndpointServesReadsOnly(t *testing.T) {
 			t.Fatal(token, w.Code)
 		}
 	}
-	refused := []string{"start", "stop", "say", "peer-send", "rework", "close", "clean", "update", "update-hold", "admission-add", "admission-remove", "orders-api", "peers", "peers-api", "orchestrator-apply", "orchestrator-notice-ack", "steer", "logs", "review-fetch", "secrets-summary", ""}
+	refused := []string{"start", "stop", "say", "peer-send", "rework", "close", "clean", "update", "update-hold", "admission-add", "admission-remove", "orders-api", "peers", "peers-api", "orchestrator-apply", "orchestrator-notice-ack", "steer", "secrets-summary", ""}
 	for _, action := range refused {
 		if w := postDispatch(h, "secret", `{"action":"`+action+`","name":"run-a"}`); w.Code != http.StatusForbidden {
 			t.Fatalf("%q answered %d", action, w.Code)

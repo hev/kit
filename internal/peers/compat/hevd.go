@@ -2,9 +2,12 @@ package compat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/hev/kit/internal/hevdnet"
 )
@@ -66,4 +69,65 @@ func (p *P) sendHEVD(host, target string, w who, message string, metadata *Obj, 
 	}
 	p.observeSend(w, to, q.ID, replyTo, message)
 	return true
+}
+
+// remoteInventory lists every peer host at once. A host with a [peers.hosts]
+// endpoint is asked through hevd's read-only inventory (no SSH); any other
+// host over SSH as before. Hosts are queried in parallel and each is bounded
+// (hevd: hevdnet.RequestTimeout; SSH: PEERS_SSH_TIMEOUT), so a slow or wedged
+// host costs at most its own bound and never hides the healthy ones. Each
+// row says which transport answered and how long it took.
+func (p *P) remoteInventory(hosts []string, showAll bool) []any {
+	cfg, cfgErr := hevdnet.LoadNetworkConfig("")
+	// Warm lazily cached labels before fanning out.
+	_ = p.selfLabel()
+	out := make([]any, len(hosts))
+	var wg sync.WaitGroup
+	for i, h := range hosts {
+		wg.Add(1)
+		go func(i int, h string) {
+			defer wg.Done()
+			start := time.Now()
+			elapsed := func() int64 { return time.Since(start).Milliseconds() }
+			if cfgErr != nil {
+				out[i] = NewObj("host", h, "source", "config", "error", cfgErr.Error()+"; not choosing a transport", "elapsed_ms", elapsed())
+				return
+			}
+			if ep, ok := cfg.Hosts[h]; ok {
+				if err := ep.Validate(); err != nil {
+					out[i] = NewObj("host", h, "source", "hevd", "error", "[peers.hosts."+h+"]: "+err.Error()+"; not falling back to ssh", "elapsed_ms", elapsed())
+					return
+				}
+				var raw json.RawMessage
+				err := hevdnet.PostJSON(context.Background(), nil, h, ep, "/v1/peers/inventory", map[string]any{"label": h, "all": showAll}, &raw, hevdnet.MaxWire)
+				var remote *Obj
+				if err == nil {
+					remote, err = LoadObj(raw)
+				}
+				if err == nil && remote.Has("at") && remote.Has("panes") {
+					out[i] = NewObj("host", h, "source", "hevd", "at", remote.Get("at"), "stale", false, "panes", remote.Get("panes"), "elapsed_ms", elapsed())
+				} else {
+					msg := "invalid inventory"
+					if err != nil {
+						msg = err.Error()
+					}
+					out[i] = NewObj("host", h, "source", "hevd", "error", msg, "elapsed_ms", elapsed())
+				}
+				return
+			}
+			args := []string{"ls", "--json"}
+			if showAll {
+				args = append(args, "-a")
+			}
+			r := p.remote(h, args, "", empty())
+			remote, err := LoadObj([]byte(r.stdout))
+			if err == nil && remote.Has("at") && remote.Has("panes") {
+				out[i] = NewObj("host", h, "source", "ssh", "at", remote.Get("at"), "stale", false, "panes", remote.Get("panes"), "elapsed_ms", elapsed())
+			} else {
+				out[i] = NewObj("host", h, "source", "ssh", "error", lastLine(r.stderr, "ssh failed"), "elapsed_ms", elapsed())
+			}
+		}(i, h)
+	}
+	wg.Wait()
+	return out
 }
