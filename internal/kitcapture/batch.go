@@ -36,6 +36,43 @@ func uploadRows(kind string) int {
 	return kitapi.MaxBatchRows
 }
 
+// combineLimit is the most rows and bytes one upload request of kind may
+// carry, whether it combines several queued files or is one part of a file
+// too large to send whole. The ingest server spends its time per row: blocks
+// measured about 0.19 s per row on top of about 2 s per request (1 row
+// 2.3 s, 34 rows / 283 KB 9.2-10 s, 120 rows / 1 MiB 24.5 s), against a
+// 25 s server budget and hevd's 30 s request budget. 32 rows or 256 KiB keeps
+// a blocks request near 9 s by either measure, so it finishes well under
+// 15 s and an in-client retry still fits the 30 s budget. Sessions and chunks
+// have no per-row measurement yet (one row: 3.9 s and 2.4 s) and are written
+// row by row the same way, so they take the same limit until they do; chunks
+// stay under the embedding cap either way. Whatever a limit misjudges, post
+// halves a request that timed out instead of resending it whole.
+func combineLimit(kind string) (rows, bytes int) {
+	return min(32, uploadRows(kind)), 256 << 10
+}
+
+// oversized reports whether b alone exceeds its kind's request limit, so
+// post must send it as several parts. One row over the byte limit goes as is.
+func (b *queuedBatch) oversized() bool {
+	maxRows, maxBytes := combineLimit(b.kind)
+	return b.rows > maxRows || b.rows > 1 && b.bytes > maxBytes
+}
+
+// shrinkable reports whether a failed request may succeed smaller: it ran
+// out of time (hevd's request budget, or the server's, as 503/504) while
+// the drain itself is still live. Refusals, auth and billing are not size.
+func shrinkable(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var e *kitapi.Error
+	return errors.As(err, &e) && (e.Status == http.StatusServiceUnavailable || e.Status == http.StatusGatewayTimeout)
+}
+
 type queuedBatch struct {
 	name, kind       string
 	bytes, rows      int
@@ -166,11 +203,14 @@ type upload struct {
 	bytes, rows int
 }
 
+// fits reports whether b can join u's request without passing its kind's
+// combineLimit. A file over the limit alone never combines; post splits it.
 func (u *upload) fits(b *queuedBatch) bool {
 	first := u.files[0]
+	maxRows, maxBytes := combineLimit(first.kind)
 	return !first.invalid && !b.invalid && first.kind != KindDelete &&
-		first.kind == b.kind && first.rows > 0 && b.rows > 0 && u.bytes+b.bytes <= kitapi.MaxBatchBytes &&
-		u.rows+b.rows <= uploadRows(first.kind)
+		first.kind == b.kind && first.rows > 0 && b.rows > 0 && u.bytes+b.bytes <= maxBytes &&
+		u.rows+b.rows <= maxRows
 }
 
 func (u *upload) add(b *queuedBatch) {
@@ -222,7 +262,7 @@ func (o *Outbox) post(ctx context.Context, c *kitapi.Client, files []*queuedBatc
 	if b.invalid {
 		return o.refuse(b, "invalid or oversized trace batch")
 	}
-	if len(files) == 1 && b.rows > uploadRows(b.kind) {
+	if len(files) == 1 && b.oversized() {
 		return o.postSplit(ctx, c, b, p)
 	}
 	body, err := o.combine(files)
@@ -248,6 +288,13 @@ func (o *Outbox) post(ctx context.Context, c *kitapi.Client, files []*queuedBatc
 		p.Scanning = o.isScanning()
 		result.rows, rejected, err = c.PostSyncBatch(ctx, b.kind, body, p)
 	}
+	if err != nil && len(files) > 1 && shrinkable(ctx, err) {
+		// The combined request ran out of time. Resending the same body
+		// would time out again, so send each half (down to one file) in
+		// queue order. Each half is a new body with its own stable key; no
+		// file is removed until the request carrying it answered 2xx.
+		return o.postHalves(ctx, c, files, p)
+	}
 	if err != nil {
 		var e *kitapi.Error
 		if !errors.As(err, &e) || e.Status/100 != 4 || kitapi.Retryable(err) || kitapi.ReadOnly(err) {
@@ -258,14 +305,7 @@ func (o *Outbox) post(ctx context.Context, c *kitapi.Client, files []*queuedBatc
 		}
 		// A refusal of the combined request does not establish that any
 		// individual file is bad. Bisect until the refusal is isolated.
-		body = nil
-		mid := len(files) / 2
-		left, err := o.post(ctx, c, files[:mid], p)
-		if err != nil {
-			return left, err
-		}
-		right, err := o.post(ctx, c, files[mid:], p)
-		return uploadResult{left.sent + right.sent, left.failed + right.failed, left.rows + right.rows}, err
+		return o.postHalves(ctx, c, files, p)
 	}
 	badRows := make(map[int]bool, len(rejected))
 	total := 0
@@ -300,10 +340,57 @@ func (o *Outbox) post(ctx context.Context, c *kitapi.Client, files []*queuedBatc
 	return result, nil
 }
 
-// postSplit sends one queued file whose rows exceed its kind's request cap
-// (a chunk file queued before the embedding cap) as several requests, and
-// removes the file only after every request succeeded. Rows are upserts by
-// ID, so a retry after a transient failure may safely resend earlier parts.
+// postHalves sends files as two requests, the earlier half first, and stops
+// at the first error so later files stay queued behind it.
+func (o *Outbox) postHalves(ctx context.Context, c *kitapi.Client, files []*queuedBatch, p kitapi.SyncProgress) (uploadResult, error) {
+	mid := len(files) / 2
+	left, err := o.post(ctx, c, files[:mid], p)
+	if err != nil {
+		return left, err
+	}
+	right, err := o.post(ctx, c, files[mid:], p)
+	return uploadResult{left.sent + right.sent, left.failed + right.failed, left.rows + right.rows}, err
+}
+
+// splitRows cuts rows into consecutive parts of at most maxRows rows and
+// maxBytes bytes of request body each. A row too large for maxBytes alone
+// is a part of its own. The cut depends only on the rows, so a retry after
+// a restart sends the same bodies under the same idempotency keys.
+func splitRows(rows []json.RawMessage, maxRows, maxBytes int) [][]json.RawMessage {
+	var parts [][]json.RawMessage
+	start, size := 0, batchEnvelope
+	for i, row := range rows {
+		n := len(row) + 1
+		if i > start && (i-start >= maxRows || size+n > maxBytes) {
+			parts = append(parts, rows[start:i])
+			start, size = i, batchEnvelope
+		}
+		size += n
+	}
+	if start < len(rows) {
+		parts = append(parts, rows[start:])
+	}
+	return parts
+}
+
+func rowsBody(rows []json.RawMessage) []byte {
+	var body bytes.Buffer
+	body.WriteString(`{"rows":[`)
+	for i, row := range rows {
+		if i > 0 {
+			body.WriteByte(',')
+		}
+		body.Write(row)
+	}
+	body.WriteString(`]}`)
+	return body.Bytes()
+}
+
+// postSplit sends one queued file over its kind's combineLimit (a chunk file
+// queued before the embedding cap, or a large blocks file) as several
+// requests in row order, and removes the file only after every request
+// answered 2xx. Rows are upserts by ID, so a retry after a transient failure
+// may safely resend earlier parts.
 func (o *Outbox) postSplit(ctx context.Context, c *kitapi.Client, b *queuedBatch, p kitapi.SyncProgress) (uploadResult, error) {
 	var result uploadResult
 	raw, err := o.readBatch(b.name)
@@ -317,21 +404,12 @@ func (o *Outbox) postSplit(ctx context.Context, c *kitapi.Client, b *queuedBatch
 	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) != b.rows {
 		return o.refuse(b, "invalid or oversized trace batch")
 	}
-	limit := uploadRows(b.kind)
+	maxRows, maxBytes := combineLimit(b.kind)
 	bad := false
-	for start := 0; start < len(rows); start += limit {
-		part := rows[start:min(start+limit, len(rows))]
-		var body bytes.Buffer
-		body.WriteString(`{"rows":[`)
-		for i, row := range part {
-			if i > 0 {
-				body.WriteByte(',')
-			}
-			body.Write(row)
-		}
-		body.WriteString(`]}`)
-		p.Scanning = o.isScanning()
-		n, rejected, err := c.PostSyncBatch(ctx, b.kind, body.Bytes(), p)
+	for _, part := range splitRows(rows, maxRows, maxBytes) {
+		n, partBad, err := o.postPart(ctx, c, b.kind, part, p)
+		result.rows += n
+		bad = bad || partBad
 		if err != nil {
 			var e *kitapi.Error
 			if !errors.As(err, &e) || e.Status/100 != 4 || kitapi.Retryable(err) || kitapi.ReadOnly(err) {
@@ -339,13 +417,6 @@ func (o *Outbox) postSplit(ctx context.Context, c *kitapi.Client, b *queuedBatch
 			}
 			return o.refuse(b, "Club Kit API refused trace batch (HTTP "+strconv.Itoa(e.Status)+")")
 		}
-		for _, i := range rejected {
-			if i < 0 || i >= len(part) {
-				return uploadResult{}, &kitapi.Error{Status: http.StatusBadGateway, Message: "invalid rejected row index"}
-			}
-			bad = true
-		}
-		result.rows += n
 	}
 	if bad {
 		if err := o.fail(b, "Club Kit API refused one or more rows"); err != nil {
@@ -359,6 +430,31 @@ func (o *Outbox) postSplit(ctx context.Context, c *kitapi.Client, b *queuedBatch
 	}
 	result.sent++
 	return result, nil
+}
+
+// postPart sends one part of a split file. A part that runs out of time is
+// sent again as two halves in row order, down to one row.
+func (o *Outbox) postPart(ctx context.Context, c *kitapi.Client, kind string, part []json.RawMessage, p kitapi.SyncProgress) (int, bool, error) {
+	p.Scanning = o.isScanning()
+	n, rejected, err := c.PostSyncBatch(ctx, kind, rowsBody(part), p)
+	if err != nil && len(part) > 1 && shrinkable(ctx, err) {
+		mid := len(part) / 2
+		left, leftBad, err := o.postPart(ctx, c, kind, part[:mid], p)
+		if err != nil {
+			return left, leftBad, err
+		}
+		right, rightBad, err := o.postPart(ctx, c, kind, part[mid:], p)
+		return left + right, leftBad || rightBad, err
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	for _, i := range rejected {
+		if i < 0 || i >= len(part) {
+			return 0, false, &kitapi.Error{Status: http.StatusBadGateway, Message: "invalid rejected row index"}
+		}
+	}
+	return n, len(rejected) > 0, nil
 }
 
 func (o *Outbox) refuse(b *queuedBatch, reason string) (uploadResult, error) {
