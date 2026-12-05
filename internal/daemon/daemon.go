@@ -17,7 +17,6 @@ import (
 	"github.com/hev/kit/internal/cluster"
 	"github.com/hev/kit/internal/cron"
 	"github.com/hev/kit/internal/dispatch"
-	"github.com/hev/kit/internal/feed"
 	"github.com/hev/kit/internal/harness"
 	"github.com/hev/kit/internal/hygiene"
 	"github.com/hev/kit/internal/index"
@@ -226,7 +225,6 @@ func scanLoop(ctx context.Context, gate func(context.Context) error, run func(),
 	}
 	run()
 	attention.Flush(ctx)
-	feed.Wake()
 	if AfterCycle != nil && AfterCycle(ctx, logger) {
 		return ErrRestart
 	}
@@ -243,7 +241,6 @@ func scanLoop(ctx context.Context, gate func(context.Context) error, run func(),
 			run()
 			// Retry Slack notices nothing else woke for (https://hevkit.com/docs/notify).
 			attention.Flush(ctx)
-			feed.Wake()
 			if AfterCycle != nil && AfterCycle(ctx, logger) {
 				return ErrRestart
 			}

@@ -29,7 +29,6 @@ func TestCronCLIAndDaemonShareStateAndSecretsCache(t *testing.T) {
 	t.Setenv("HEVD_GH_USER", "jobs-fixture")
 	t.Setenv("HEV_ORDERS_DIR", filepath.Join(h.root, "dispatch"))
 	t.Setenv("HEV_CONFIG", filepath.Join(h.root, "config.toml"))
-	t.Setenv("HEV_FEED_DIR", filepath.Join(h.root, "feed"))
 	if err := os.WriteFile(os.Getenv("HEV_CONFIG"), []byte(`
 [capture]
 scan_roots = ["fixture-root"]
