@@ -404,3 +404,33 @@ func idOf(t *testing.T, line string) string {
 func deletes(s string) []string {
 	return regexp.MustCompile(`a=d[^\x1b]*`).FindAllString(s, -1)
 }
+
+// TestProbeRule: Probe reads dimensions from the header and refuses what
+// Decode refuses (empty, over MaxBytes, over MaxDimension, not an image)
+// without decoding pixels.
+func TestProbeRule(t *testing.T) {
+	var ok bytes.Buffer
+	if err := png.Encode(&ok, image.NewGray(image.Rect(0, 0, 7, 3))); err != nil {
+		t.Fatal(err)
+	}
+	if w, h, f, err := Probe(ok.Bytes()); err != nil || w != 7 || h != 3 || f != "png" {
+		t.Fatalf("kept: got %d×%d %q %v", w, h, f, err)
+	}
+	var wide bytes.Buffer
+	if err := png.Encode(&wide, image.NewGray(image.Rect(0, 0, MaxDimension+1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		data []byte
+		want error
+	}{
+		"empty":    {nil, ErrInvalid},
+		"garbage":  {[]byte("not an image at all"), ErrInvalid},
+		"too big":  {make([]byte, MaxBytes+1), ErrTooLarge},
+		"too wide": {wide.Bytes(), ErrTooLarge},
+	} {
+		if _, _, _, err := Probe(tc.data); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: want %v, got %v", name, tc.want, err)
+		}
+	}
+}
