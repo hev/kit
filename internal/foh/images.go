@@ -27,6 +27,9 @@ const (
 	transcriptImgRows  = 12
 	transcriptImgCols  = 64
 	transcriptGridRows = 10
+	// show_image draws one file a little larger than other transcript images.
+	shownImgRows = 16
+	shownImgCols = 96
 	// inlineImageBudget caps how many transcript images render inline (the
 	// newest win); older ones keep their text badge. It stays under the
 	// renderer's cache so a long transcript never thrashes uploads.
@@ -534,4 +537,38 @@ func indentLines(s, indent string) string {
 		lines[i] = indent + l
 	}
 	return strings.Join(lines, "\n")
+}
+
+// renderShownImage draws a show_image result: a compact header with the
+// caption, the image (when inline images are on and it is within the
+// budget), and its name, size and dimensions. Without color or a graphics
+// protocol it stays text only.
+func (m *TUI) renderShownImage(e *entry, width int) string {
+	c := e.card
+	if c == nil {
+		c = &Card{Tool: showImageName, OK: true}
+	}
+	title := "show image"
+	if m.opts.Color {
+		title = m.toolName(showImageName, "🖼 show image")
+	}
+	header := m.statusDot(false) + " " + title
+	if c.Body != "" {
+		if m.opts.Color {
+			header += dimStyle.Render(" · ") + c.Body
+		} else {
+			header += " · " + c.Body
+		}
+	}
+	out := []string{ansi.Truncate(header, width, "…")}
+	if e.inline {
+		for _, l := range m.imageLines(e.images, min(shownImgCols, width-2), shownImgRows, width-2) {
+			out = append(out, "  "+l)
+		}
+	}
+	meta := ansi.Truncate("  "+c.Summary, width, "…")
+	if m.opts.Color {
+		meta = dimStyle.Render(meta)
+	}
+	return strings.Join(append(out, meta), "\n")
 }
