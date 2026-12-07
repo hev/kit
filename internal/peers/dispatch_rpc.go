@@ -15,6 +15,7 @@ import (
 	"github.com/hev/kit/internal/dispatch"
 	"github.com/hev/kit/internal/hevdnet"
 	"github.com/hev/kit/internal/nodes"
+	"github.com/hev/kit/internal/workspace"
 )
 
 // DispatchRPCPath serves the read-only dispatch actions in
@@ -31,7 +32,15 @@ var dispatchRPCTimeout = 10 * time.Second
 var dispatchRPCRunner = runDispatchRPC
 
 func serveDispatchRPC(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get(dispatch.HEVDGrantHeader) != "" {
+	owner, grant := r.Header.Get(dispatch.HEVDOwnerHeader) != "", r.Header.Get(dispatch.HEVDGrantHeader) != ""
+	switch {
+	case owner && grant:
+		httpJSONError(w, http.StatusBadRequest, "present one credential, not both an owner key and a grant")
+		return
+	case owner:
+		serveDispatchOwner(w, r)
+		return
+	case grant:
 		serveDispatchGrant(w, r)
 		return
 	}
@@ -105,11 +114,70 @@ func serveDispatchGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	rec := idemRecord{Fingerprint: fingerprint(grant.ID, b), Grant: grant.Name, Action: q.Action, Name: q.Name}
 	run, limit := dispatchGrantRunner, dispatchMutationTimeout
-	out, err := idempotency().do(key, rec, dispatchMutationWait, func() dispatch.Response {
+	writeMutation(w, key, rec, func() dispatch.Response {
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		return run(ctx, grant.ID, q)
 	})
+}
+
+// ownerAuthenticator resolves an owner key against the target's hashed
+// owner keys, read fresh on every request. Tests replace it.
+var ownerAuthenticator = func(token string) (hevdnet.OwnerKey, error) { return hevdnet.AuthenticateOwner("", token) }
+
+// dispatchOwnerRunner runs one owner request through the unrestricted
+// `hev [--workspace=NAME] dispatch rpc`, the command the owner's SSH key
+// runs. Tests replace it.
+var dispatchOwnerRunner = runDispatchRPC
+
+// serveDispatchOwner serves dispatch.HEVDOwnerAction requests to a caller
+// presenting an owner key. The body is the full dispatch.Request the owner
+// would send over SSH, decoded with unknown fields refused; the listener
+// token or a grant credential alone never reaches here.
+func serveDispatchOwner(w http.ResponseWriter, r *http.Request) {
+	key, err := ownerAuthenticator(r.Header.Get(dispatch.HEVDOwnerHeader))
+	if err != nil {
+		httpJSONError(w, http.StatusUnauthorized, "owner key unknown or revoked")
+		return
+	}
+	var q dispatch.Request
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, hevdnet.MaxWire))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&q); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+		httpJSONError(w, http.StatusBadRequest, "invalid dispatch request (unknown or malformed field)")
+		return
+	}
+	if err := dispatch.CheckHEVDOwnerRequest(q); err != nil {
+		httpJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	run := dispatchOwnerRunner
+	if !dispatch.HEVDOwnerMutation(q.Action) {
+		ctx, cancel := context.WithTimeout(r.Context(), dispatchRPCTimeout)
+		defer cancel()
+		_ = json.NewEncoder(w).Encode(run(ctx, q))
+		return
+	}
+	ik := r.Header.Get(dispatch.HEVDIdempotencyHeader)
+	if !hevdnet.ValidIdempotencyKey(ik) {
+		httpJSONError(w, http.StatusBadRequest, "a dispatch mutation needs a valid Idempotency-Key")
+		return
+	}
+	rec := idemRecord{Fingerprint: fingerprint("owner:"+key.SHA256, q), Grant: "owner:" + key.Label, Action: q.Action, Name: q.Name}
+	limit := dispatchMutationTimeout
+	writeMutation(w, ik, rec, func() dispatch.Response {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		return run(ctx, q)
+	})
+}
+
+// writeMutation runs mutate at most once for key and writes the reply:
+// the result, a recorded replay, 409 for a reused key, 503 when full or
+// busy, or 202 when the outcome is not known yet.
+func writeMutation(w http.ResponseWriter, key string, rec idemRecord, mutate func() dispatch.Response) {
+	out, err := idempotency().do(key, rec, dispatchMutationWait, mutate)
 	switch {
 	case errors.Is(err, errIdemConflict):
 		httpJSONError(w, http.StatusConflict, err.Error())
@@ -152,8 +220,17 @@ func runDispatchGrant(ctx context.Context, id string, q dispatch.Request) dispat
 
 func runDispatchRPC(ctx context.Context, q dispatch.Request) dispatch.Response {
 	args := []string{"dispatch", "rpc"}
-	if q.WorkspaceName != "" {
-		args = append([]string{"--workspace=" + q.WorkspaceName}, args...)
+	// The workspace the request names, as the SSH path selects it
+	// (dispatch.rpcTransport), always passed explicitly.
+	name := q.WorkspaceName
+	if name == "" {
+		name = q.Meta.WorkspaceName
+	}
+	if name != "" {
+		if !workspace.ValidName(name) {
+			return dispatch.Response{Error: "invalid workspace name"}
+		}
+		args = append([]string{"--workspace=" + name}, args...)
 	}
 	return runDispatchChild(ctx, args, nil, q)
 }

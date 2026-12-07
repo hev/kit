@@ -108,59 +108,147 @@ func HEVDRequest(q Request) (Request, error) {
 
 var shaPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
+// hevdOwnerActions are served by hevd to a caller presenting an owner key
+// ([peers.hosts.NAME] owner, `hev peers owner-key` on the target). The target
+// runs them through the same unrestricted `hev dispatch rpc` the owner's SSH
+// key reaches, so they carry owner authority: orchestrator identity, resolve,
+// validation records, admission probes, forwarded starts and relaunches.
+// Anything else (update, secrets, workspace maintenance, the hosted API
+// bridges) stays on SSH.
+var hevdOwnerActions = map[string]bool{
+	"start": true, "say": true, "peer-send": true, "stop": true, "close": true, "steer": true,
+	"rework": true, "retry": true, "amend": true, "amend-check": true, "adopt": true,
+	"clean": true, "compact": true,
+	"wake": true, "pause": true, "resume": true, "retire": true,
+	"orchestrator-apply": true, "orchestrator-scope-remove": true, "orchestrator-notice-ack": true,
+	"validation-reserve": true, "validation-result": true,
+	"admission-add": true, "admission-remove": true, "admission-ls": true,
+}
+
+// hevdOwnerReads are owner actions that change nothing, so they carry no
+// idempotency key. Every other owner action is a mutation.
+var hevdOwnerReads = map[string]bool{"amend-check": true, "admission-ls": true}
+
+// HEVDOwnerAction reports whether hevd serves action to an owner key holder.
+func HEVDOwnerAction(action string) bool { return hevdOwnerActions[action] }
+
+// HEVDOwnerMutation reports whether an owner action changes state.
+func HEVDOwnerMutation(action string) bool {
+	return hevdOwnerActions[action] && !hevdOwnerReads[action]
+}
+
+// HEVDOwnerHeader carries an owner key.
+const HEVDOwnerHeader = "X-Hev-Owner"
+
+// hevdOwnerBulk names what keeps an owner request on SSH by operation
+// class: bulk git data, which hevd's 1 MiB wire limit is not for.
+func hevdOwnerBulk(q Request) string {
+	switch {
+	case len(q.Transfer) > 0:
+		return "a repository transfer"
+	case q.Bundle:
+		return "a review bundle"
+	}
+	return ""
+}
+
+// CheckHEVDOwnerRequest is the target's check of an owner request: an owner
+// action, no bulk transfer, and well-formed names. Everything else in q is
+// the owner's to say, as over SSH.
+func CheckHEVDOwnerRequest(q Request) error {
+	if !hevdOwnerActions[q.Action] {
+		return fmt.Errorf("dispatch %s is not served to an owner key by hevd", q.Action)
+	}
+	if reason := hevdOwnerBulk(q); reason != "" {
+		return fmt.Errorf("%s is not served by hevd", reason)
+	}
+	if q.WorkspaceName != "" && !workspace.ValidName(q.WorkspaceName) {
+		return fmt.Errorf("invalid workspace name")
+	}
+	if q.Meta.WorkspaceName != "" && !workspace.ValidName(q.Meta.WorkspaceName) {
+		return fmt.Errorf("invalid workspace name")
+	}
+	if q.Name != "" && !ValidAddress(q.Name) {
+		return fmt.Errorf("invalid run name")
+	}
+	return nil
+}
+
+// Credential classes a hevd route presents.
+const (
+	hevdAuthToken = "token"
+	hevdAuthGrant = "grant"
+	hevdAuthOwner = "owner"
+)
+
+// hevdRoute is the endpoint and credential class one request uses.
+type hevdRoute struct {
+	ep   hevdnet.Endpoint
+	auth string
+}
+
 // hostTransport decides how h is reached for q. It reads the endpoint table
 // only for actions hevd serves; a table that cannot be read, or an endpoint
 // that is malformed, is an error, not a reason to use SSH.
 //
-// A request hevd does not serve is SSH by operation class, decided before
-// any network call: owner-authority requests (transfer bundles, orchestrator
-// and forwarded launches, rework, update), mutations to an endpoint with no
-// grant credential, and actions not in either table. transport = "hevd"
-// refuses those instead.
-func hostTransport(h Host, q Request) (string, hevdnet.Endpoint, error) {
+// Reads go to hevd with the listener token. A mutation goes to hevd with the
+// endpoint's owner key when it has one and the action is an owner action,
+// else with its grant credential when the action is a grant action that
+// needs no owner authority. Everything else is SSH by operation class,
+// decided before any network call: bulk transfers, actions hevd does not
+// serve, and owner-authority requests to an endpoint with no owner key.
+// transport = "hevd" refuses those instead. Once a route is chosen nothing
+// falls back to SSH.
+func hostTransport(h Host, q Request) (string, hevdRoute, error) {
 	switch h.Transport {
 	case TransportSSH:
-		return TransportSSH, hevdnet.Endpoint{}, nil
+		return TransportSSH, hevdRoute{}, nil
 	case TransportAuto, TransportHEVD:
 	default:
-		return "", hevdnet.Endpoint{}, fmt.Errorf("unknown dispatch transport %q (want hevd or ssh)", h.Transport)
+		return "", hevdRoute{}, fmt.Errorf("unknown dispatch transport %q (want hevd or ssh)", h.Transport)
 	}
 	name := endpointName(h)
-	served := hevdActions[q.Action] && !(q.Action == "review-fetch" && q.Bundle)
-	grant := false
-	if !served && hevdGrantActions[q.Action] {
-		if reason := ownerAuthority(q); reason != "" {
-			if h.Transport == TransportHEVD {
-				return "", hevdnet.Endpoint{}, fmt.Errorf("host %s selects transport hevd but this %s needs owner authority (%s), which hevd does not carry; use transport = \"ssh\" for it", name, q.Action, reason)
-			}
-			return TransportSSH, hevdnet.Endpoint{}, nil
-		}
-		served, grant = true, true
-	}
-	if !served {
+	ssh := func(why string) (string, hevdRoute, error) {
 		if h.Transport == TransportHEVD {
-			return "", hevdnet.Endpoint{}, fmt.Errorf("host %s selects transport hevd but hevd does not serve dispatch %s; use transport = \"ssh\" for it", name, q.Action)
+			return "", hevdRoute{}, fmt.Errorf("host %s selects transport hevd but %s; use transport = \"ssh\" for it", name, why)
 		}
-		return TransportSSH, hevdnet.Endpoint{}, nil
+		return TransportSSH, hevdRoute{}, nil
+	}
+	read := hevdActions[q.Action] && !(q.Action == "review-fetch" && q.Bundle)
+	bulk := hevdOwnerBulk(q)
+	owner := !read && hevdOwnerActions[q.Action] && bulk == ""
+	authority := ownerAuthority(q)
+	grant := !read && hevdGrantActions[q.Action] && authority == ""
+	if !read && !owner && !grant {
+		switch {
+		case bulk != "":
+			return ssh(fmt.Sprintf("this %s carries %s, which hevd does not serve", q.Action, bulk))
+		case hevdOwnerActions[q.Action] || hevdGrantActions[q.Action]:
+			return ssh(fmt.Sprintf("hevd does not serve this %s", q.Action))
+		}
+		return ssh(fmt.Sprintf("hevd does not serve dispatch %s", q.Action))
 	}
 	ep, ok, err := hevdnet.Lookup(name)
 	if err != nil {
-		return "", hevdnet.Endpoint{}, fmt.Errorf("%w; not choosing a transport for %s", err, name)
+		return "", hevdRoute{}, fmt.Errorf("%w; not choosing a transport for %s", err, name)
 	}
 	if !ok {
-		if h.Transport == TransportHEVD {
-			return "", hevdnet.Endpoint{}, fmt.Errorf("host %s selects transport hevd but [peers.hosts.%s] has no endpoint", name, name)
-		}
-		return TransportSSH, hevdnet.Endpoint{}, nil
+		return ssh(fmt.Sprintf("[peers.hosts.%s] has no endpoint", name))
 	}
-	if grant && ep.Grant == "" {
-		if h.Transport == TransportHEVD {
-			return "", hevdnet.Endpoint{}, fmt.Errorf("host %s selects transport hevd but its endpoint has no grant credential for %s; run `hev nodes hevd-token` on %s and `hev peers hosts set %s --grant-file -` here", name, q.Action, name, name)
-		}
+	switch {
+	case read:
+		return TransportHEVD, hevdRoute{ep, hevdAuthToken}, nil
+	case owner && ep.Owner != "":
+		return TransportHEVD, hevdRoute{ep, hevdAuthOwner}, nil
+	case grant && ep.Grant != "":
+		return TransportHEVD, hevdRoute{ep, hevdAuthGrant}, nil
+	case grant:
 		// A read-only endpoint: mutations stay on SSH by configuration.
-		return TransportSSH, hevdnet.Endpoint{}, nil
+		return ssh(fmt.Sprintf("its endpoint has no owner key or grant credential for %s; run `hev peers owner-key issue` (or `hev nodes hevd-token`) on %s and `hev peers hosts set %s --owner-file -` (or --grant-file) here", q.Action, name, name))
+	case authority != "":
+		return ssh(fmt.Sprintf("this %s needs owner authority (%s) and its endpoint has no owner key; run `hev peers owner-key issue` on %s and `hev peers hosts set %s --owner-file -` here", q.Action, authority, name, name))
 	}
-	return TransportHEVD, ep, nil
+	return ssh(fmt.Sprintf("its endpoint has no owner key for %s; run `hev peers owner-key issue` on %s and `hev peers hosts set %s --owner-file -` here", q.Action, name, name))
 }
 
 // endpointName is the [peers.hosts] key for h: its endpoint setting, else
@@ -202,10 +290,14 @@ var errHEVDNotServed = errors.New("hevd on this host does not serve dispatch rea
 // over SSH, so callers treat the host as unreachable; none falls back. A
 // grant action whose outcome is not known is an OutcomeUnknownError instead:
 // the target may have acted, so the caller must inspect, never resend.
-func hevdRPC(ctx context.Context, h Host, ep hevdnet.Endpoint, q Request) (Response, error) {
+func hevdRPC(ctx context.Context, h Host, route hevdRoute, q Request) (Response, error) {
 	var r Response
 	name := endpointName(h)
-	if !hevdActions[q.Action] || (q.Action == "review-fetch" && q.Bundle) {
+	ep := route.ep
+	switch route.auth {
+	case hevdAuthOwner:
+		return hevdMutationRPC(ctx, name, ep, q, HEVDOwnerHeader, ep.Owner, HEVDOwnerMutation(q.Action), q)
+	case hevdAuthGrant:
 		return hevdGrantRPC(ctx, name, ep, q)
 	}
 	safe, err := HEVDRequest(q)
@@ -253,27 +345,34 @@ func IsOutcomeUnknown(err error) bool {
 // hevdGrantRPC sends one grant action with the grant credential and, for a
 // mutation, a fresh idempotency key. One attempt.
 func hevdGrantRPC(ctx context.Context, host string, ep hevdnet.Endpoint, q Request) (Response, error) {
-	var r Response
 	body, err := NewHEVDGrantBody(q)
 	if err != nil {
-		return r, err
+		return Response{}, err
 	}
-	headers := map[string]string{HEVDGrantHeader: ep.Grant}
+	return hevdMutationRPC(ctx, host, ep, q, HEVDGrantHeader, ep.Grant, hevdMutations[q.Action], body)
+}
+
+// hevdMutationRPC sends body with one credential header and, for a
+// mutation, a fresh idempotency key. One attempt; a refusal is definitive
+// and anything after the connection opened is outcome unknown.
+func hevdMutationRPC(ctx context.Context, host string, ep hevdnet.Endpoint, q Request, header, credential string, mutation bool, body any) (Response, error) {
+	var r Response
+	headers := map[string]string{header: credential}
 	key := ""
-	if hevdMutations[q.Action] {
+	if mutation {
 		key = hevdnet.NewIdempotencyKey()
 		headers[HEVDIdempotencyHeader] = key
 	}
-	err = hevdnet.PostJSONWith(ctx, nil, host, ep, HEVDRPCPath, headers, body, &r, hevdnet.MaxResponse)
+	err := hevdnet.PostJSONWith(ctx, nil, host, ep, HEVDRPCPath, headers, body, &r, hevdnet.MaxResponse)
 	if err != nil {
 		var he *hevdnet.Error
 		switch {
 		case errors.As(err, &he) && he.Unreachable:
 			// No connection was made: nothing ran.
 			return Response{}, transportError{err}
-		case errors.As(err, &he) && he.Status == http.StatusNotFound:
-			return Response{}, errHEVDNotServed
 		case errors.As(err, &he) && he.Status >= 400 && he.Status < 500:
+			// Including 404 from a hevd too old for this credential: a
+			// mutation never falls back to SSH once a credential routed it.
 			// A definitive refusal: the target ran nothing.
 			return Response{}, transportError{err}
 		case errors.As(err, &he) && he.Status == http.StatusServiceUnavailable:

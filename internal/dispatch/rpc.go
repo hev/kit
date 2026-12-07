@@ -268,12 +268,12 @@ func rpcTransport(ctx context.Context, h Host, q Request) (Response, error) {
 		return Handle(q)
 	}
 	var r Response
-	via, ep, e := hostTransport(h, q)
+	via, route, e := hostTransport(h, q)
 	if e != nil {
 		return r, e
 	}
 	if via == TransportHEVD {
-		r, e = hevdRPC(ctx, h, ep, q)
+		r, e = hevdRPC(ctx, h, route, q)
 		if !errors.Is(e, errHEVDNotServed) || h.Transport == TransportHEVD {
 			return r, e
 		}

@@ -49,6 +49,9 @@ func (ep Endpoint) Validate() error {
 	if ep.Grant != "" && !ValidGrantToken(ep.Grant) {
 		return errors.New("invalid hevd grant credential")
 	}
+	if ep.Owner != "" && !ValidOwnerToken(ep.Owner) {
+		return errors.New("invalid hevd owner key")
+	}
 	return nil
 }
 
@@ -120,6 +123,7 @@ type HostInfo struct {
 	URL    string `json:"url"`
 	Source string `json:"source"`
 	Grant  bool   `json:"grant"`
+	Owner  bool   `json:"owner"`
 	Error  string `json:"error,omitempty"`
 }
 
@@ -140,7 +144,7 @@ func ListHosts(configPath string) ([]HostInfo, error) {
 	}
 	out := []HostInfo{}
 	for name, ep := range cfg.Hosts {
-		h := HostInfo{Name: name, URL: ep.URL, Source: "file", Grant: ep.Grant != ""}
+		h := HostInfo{Name: name, URL: ep.URL, Source: "file", Grant: ep.Grant != "", Owner: ep.Owner != ""}
 		if _, ok := inline.Peers.Hosts[name]; ok {
 			h.Source = "config"
 		}
@@ -157,8 +161,15 @@ func ListHosts(configPath string) ([]HostInfo, error) {
 }
 
 // SetHost writes or updates the endpoint file for name. Empty fields of ep
-// keep their current value, so the token and grant can be set separately.
+// keep their current value, so the token, grant and owner key can be set
+// separately.
 func SetHost(configPath, name string, ep Endpoint) (Endpoint, error) {
+	return UpdateHost(configPath, name, ep, false)
+}
+
+// UpdateHost is SetHost that can also drop the owner key (clearOwner), so
+// owner-authority operations to name go back to SSH.
+func UpdateHost(configPath, name string, ep Endpoint, clearOwner bool) (Endpoint, error) {
 	if !ValidHostName(name) {
 		return Endpoint{}, fmt.Errorf("invalid host name %q", name)
 	}
@@ -193,6 +204,15 @@ func SetHost(configPath, name string, ep Endpoint) (Endpoint, error) {
 	}
 	if ep.Grant != "" {
 		cur.Grant = ep.Grant
+	}
+	if ep.Owner != "" {
+		cur.Owner = ep.Owner
+	}
+	if clearOwner {
+		if ep.Owner != "" {
+			return Endpoint{}, errors.New("cannot both set and clear the owner key")
+		}
+		cur.Owner = ""
 	}
 	if err := cur.Validate(); err != nil {
 		return Endpoint{}, err

@@ -45,11 +45,14 @@ var (
 // [peers] token and authorizes reads and peer enqueue. Grant, when present,
 // is the hevd credential of a dispatch grant on the target (`hev nodes
 // hevd-token`); dispatch mutations over hevd act as that grant and nothing
-// else. An endpoint without Grant serves reads only.
+// else. Owner, when present, is an owner key issued on the target (`hev peers
+// owner-key issue`); owner-authority dispatch and orchestrator mutations go
+// over hevd with it. An endpoint with neither serves reads only.
 type Endpoint struct {
 	URL   string `toml:"url"`
 	Token string `toml:"token"`
-	Grant string `toml:"grant"`
+	Grant string `toml:"grant,omitempty"`
+	Owner string `toml:"owner,omitempty"`
 }
 
 type NetworkConfig struct {

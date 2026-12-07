@@ -51,13 +51,21 @@ func newPeersCommand(pinned bool) *cobra.Command {
 	c.RunE = func(c *cobra.Command, args []string) error {
 		// Help never executes a backend; `peers chat --help` is the chat usage.
 		for _, arg := range args {
-			if (arg == "-h" || arg == "--help") && !(len(args) == 2 && args[0] == "chat") && !(len(args) > 0 && args[0] == "hosts") {
+			if (arg == "-h" || arg == "--help") && !(len(args) == 2 && args[0] == "chat") && !(len(args) > 0 && (args[0] == "hosts" || args[0] == "owner-key")) {
 				return c.Help()
 			}
 		}
 		args, err := workspaceRawArgs(args)
 		if err != nil {
 			return err
+		}
+		if len(args) > 0 && args[0] == "owner-key" {
+			keys := newPeersOwnerKeyCommand()
+			keys.SetArgs(args[1:])
+			keys.SetIn(c.InOrStdin())
+			keys.SetOut(c.OutOrStdout())
+			keys.SetErr(c.ErrOrStderr())
+			return keys.ExecuteContext(c.Context())
 		}
 		if len(args) > 0 && args[0] == "hosts" {
 			hosts := newPeersHostsCommand()
