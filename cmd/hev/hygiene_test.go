@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hev/kit/internal/hygiene"
 )
@@ -84,5 +88,139 @@ func TestHygieneCLIRunAndStatus(t *testing.T) {
 	textStatus := exec("status")
 	if !strings.Contains(textStatus, "Enabled: false") || !strings.Contains(textStatus, "Last run:") {
 		t.Fatalf("unexpected text status:\n%s", textStatus)
+	}
+}
+
+func setupHygieneCLIHome(t *testing.T, cfgText string) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	cfgPath := filepath.Join(home, ".hev", "config.toml")
+	t.Setenv("HEV_CONFIG", cfgPath)
+	t.Setenv("HEV_ORDERS_DIR", filepath.Join(home, "orders"))
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+	t.Setenv("TMP", tmpDir)
+	t.Setenv("TEMP", tmpDir)
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(cfgText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func runHygieneCLI(args ...string) (string, error) {
+	cmd := newHygieneCommand()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+func stubHygieneExec(t *testing.T, fn func(ctx context.Context, name string, args ...string) ([]byte, error)) {
+	t.Helper()
+	saved := hygieneRunner
+	hygieneRunner.SystemExec = fn
+	hygieneRunner.HelperRunTimeout = 5 * time.Second
+	hygieneRunner.HelperStatusTimeout = 5 * time.Second
+	t.Cleanup(func() { hygieneRunner = saved })
+}
+
+// Rule: `run --system --dry-run` only queries docker; no prune runs.
+func TestHygieneCLISystemDryRun(t *testing.T) {
+	setupHygieneCLIHome(t, "[hygiene]\nmin_free_gb = 0\n")
+	var calls []string
+	stubHygieneExec(t, func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		switch {
+		case name == "docker" && args[0] == "version":
+			return []byte("1.47\n"), nil
+		case name == "docker" && args[0] == "system":
+			return []byte(`{"Type":"Local Volumes","TotalCount":"9","Active":"1","Size":"2TB","Reclaimable":"1.5TB (75%)"}` + "\n"), nil
+		}
+		return nil, errors.New("unexpected")
+	})
+	out, err := runHygieneCLI("run", "--system", "--dry-run", "--json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var rep hygiene.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if !rep.System || !rep.DryRun || rep.Docker == nil || rep.Docker.Usage[0].ReclaimableBytes != 1_500_000_000_000 {
+		t.Fatalf("unexpected report: %s", out)
+	}
+	for _, c := range calls {
+		if strings.Contains(c, "prune") {
+			t.Fatalf("dry-run executed %q", c)
+		}
+	}
+	text, err := runHygieneCLI("run", "--system", "--dry-run")
+	if err != nil || !strings.Contains(text, "planned: docker volume prune -f") || strings.Contains(text, "dispatch runs") {
+		t.Fatalf("text output (%v):\n%s", err, text)
+	}
+	status, err := runHygieneCLI("status", "--system")
+	if err != nil || !strings.Contains(status, "Local Volumes") {
+		t.Fatalf("status --system (%v):\n%s", err, status)
+	}
+}
+
+// Rule: a refused `sudo -n` leaves unprivileged run/status successful with a
+// redacted warning.
+func TestHygieneCLIDelegationDegrades(t *testing.T) {
+	home := setupHygieneCLIHome(t, "[hygiene]\nmin_free_gb = 0\nthin_apfs_snapshots = false\nsystem_helper = \"/usr/local/sbin/hev-hygiene-system\"\n")
+	var calls [][]string
+	stubHygieneExec(t, func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string{name}, args...))
+		return []byte("sudo: a password is required " + home), &exec.ExitError{}
+	})
+	for _, args := range [][]string{{"run", "--dry-run"}, {"status"}, {"status", "--json"}} {
+		out, err := runHygieneCLI(args...)
+		if err != nil {
+			t.Fatalf("%v failed: %v\n%s", args, err, out)
+		}
+		if !strings.Contains(out, "sudo -n was refused") || strings.Contains(out, home) || strings.Contains(out, "password is required") {
+			t.Fatalf("%v output not degraded/redacted:\n%s", args, out)
+		}
+	}
+	if len(calls) != 3 || calls[0][0] != "sudo" || calls[0][1] != "-n" || calls[0][2] != "/usr/local/sbin/hev-hygiene-system" {
+		t.Fatalf("unexpected calls: %v", calls)
+	}
+}
+
+// Rule: system-units prints the four templates for a valid --user and refuses
+// anything else without printing templates.
+func TestHygieneCLISystemUnits(t *testing.T) {
+	out, err := runHygieneCLI("system-units", "--user", "cluster-chief")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# ==> /usr/local/sbin/hev-hygiene-system (root:root 0755) <==",
+		"# ==> /etc/sudoers.d/hev-hygiene-system (root:root 0440) <==",
+		"# ==> /etc/systemd/system/hev-hygiene-system.service (root:root 0644) <==",
+		"# ==> /etc/systemd/system/hev-hygiene-system.timer (root:root 0644) <==",
+		"cluster-chief ALL=(root) NOPASSWD: /usr/local/sbin/hev-hygiene-system run --json",
+		"ExecStart=/usr/local/bin/hev hygiene run --system",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	def, err := runHygieneCLI("system-units")
+	if err != nil || !strings.Contains(def, "\nhev ALL=(root) NOPASSWD:") {
+		t.Fatalf("default user (%v):\n%s", err, def)
+	}
+	for _, bad := range []string{"", "bad user", "hev;id", "$(id)", "Root", "-x"} {
+		out, err := runHygieneCLI("system-units", "--user", bad)
+		if err == nil || strings.Contains(out, "NOPASSWD") {
+			t.Fatalf("--user %q accepted:\n%s", bad, out)
+		}
 	}
 }
