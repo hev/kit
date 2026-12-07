@@ -28,13 +28,23 @@ type Runner struct {
 	ExecCommand func(ctx context.Context, name string, args ...string) ([]byte, error)
 	TmpOwned    func(os.FileInfo) bool
 	APFSTimeout time.Duration
-	lockState   func(string) (func(), error)
-	Logger      *slog.Logger
+	// SystemExec runs docker and the sudo system helper with fixed argv and
+	// returns stdout only. Defaults to a capped exec.CommandContext.
+	SystemExec         func(ctx context.Context, name string, args ...string) ([]byte, error)
+	DockerTimeout      time.Duration
+	DockerPruneTimeout time.Duration
+	DockerRoot         string
+	// HelperRunTimeout and HelperStatusTimeout bound `sudo -n system_helper`.
+	HelperRunTimeout    time.Duration
+	HelperStatusTimeout time.Duration
+	lockState           func(string) (func(), error)
+	Logger              *slog.Logger
 }
 
 // Report describes the outcome of a single hygiene pass.
 type Report struct {
 	DryRun          bool                     `json:"dry_run"`
+	System          bool                     `json:"system,omitempty"`
 	Timestamp       time.Time                `json:"timestamp"`
 	DurationMS      int64                    `json:"duration_ms"`
 	UnderPressure   bool                     `json:"under_pressure"`
@@ -47,16 +57,20 @@ type Report struct {
 	KeptTmpDirs     []TmpAction              `json:"kept_tmp_dirs,omitempty"`
 	EvictedSlots    int                      `json:"evicted_slots"`
 	APFS            APFSResult               `json:"apfs"`
+	Docker          *DockerReport            `json:"docker,omitempty"`
 	Errors          []string                 `json:"errors,omitempty"`
 }
 
 // StatusReport describes persisted hygiene state and current disk status.
 type StatusReport struct {
-	Config           Config     `json:"config"`
-	State            State      `json:"state"`
-	CurrentFreeBytes uint64     `json:"current_free_bytes"`
-	UnderPressure    bool       `json:"under_pressure"`
-	NextRun          *time.Time `json:"next_run,omitempty"`
+	Config           Config        `json:"config"`
+	State            State         `json:"state"`
+	CurrentFreeBytes uint64        `json:"current_free_bytes"`
+	UnderPressure    bool          `json:"under_pressure"`
+	NextRun          *time.Time    `json:"next_run,omitempty"`
+	System           bool          `json:"system,omitempty"`
+	Docker           *DockerReport `json:"docker,omitempty"`
+	Errors           []string      `json:"errors,omitempty"`
 }
 
 func (r Runner) resolvedHome() (string, error) {
@@ -187,6 +201,10 @@ func (r Runner) Run(ctx context.Context, cfg Config, dryRun bool) (Report, error
 		rep.Errors = append(rep.Errors, rep.APFS.Error)
 	}
 
+	if cfg.SystemHelper != "" {
+		r.mergeHelperRun(ctx, cfg, dryRun, &rep)
+	}
+
 	// Workspace slots can live on a different filesystem from dispatch runs.
 	if minBytes > 0 {
 		slotRoot := filepath.Join(home, ".hev", "workspace-slots")
@@ -258,6 +276,10 @@ func (r Runner) Run(ctx context.Context, cfg Config, dryRun bool) (Report, error
 }
 
 func (r Runner) acquireStateLock(home string) (func(), error) {
+	return r.acquireLock(home, "run.lock")
+}
+
+func (r Runner) acquireLock(home, name string) (func(), error) {
 	if r.lockState != nil {
 		return r.lockState(home)
 	}
@@ -265,12 +287,20 @@ func (r Runner) acquireStateLock(home string) (func(), error) {
 	if err := platformops.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return platformops.LockPath(filepath.Join(dir, "run.lock"), true)
+	return platformops.LockPath(filepath.Join(dir, name), true)
 }
+
+func isLockBusy(err error) bool { return platformops.IsLockBusy(err) }
 
 // Status returns the last recorded hygiene state and current disk free space.
 // It never creates or modifies files.
 func (r Runner) Status(cfg Config) (StatusReport, error) {
+	return r.StatusContext(context.Background(), cfg)
+}
+
+// StatusContext is Status with a context. When cfg.SystemHelper is set it
+// also asks the root helper for Docker usage through `sudo -n`.
+func (r Runner) StatusContext(ctx context.Context, cfg Config) (StatusReport, error) {
 	if err := cfg.Validate(); err != nil {
 		return StatusReport{}, err
 	}
@@ -305,6 +335,9 @@ func (r Runner) Status(cfg Config) (StatusReport, error) {
 			next := base.Add(cfg.EveryDuration())
 			out.NextRun = &next
 		}
+	}
+	if cfg.SystemHelper != "" {
+		r.mergeHelperStatus(ctx, cfg, &out)
 	}
 	return out, nil
 }

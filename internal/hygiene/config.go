@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
+	"regexp"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -17,7 +20,10 @@ const (
 	DefaultMinFreeGB     = 40
 	DefaultCompactAfter  = 24 * time.Hour
 	DefaultPruneTmpAfter = 24 * time.Hour
-	BytesPerGiB          = uint64(1 << 30)
+	// DefaultPruneDockerAfter is the age below which Docker containers, build
+	// cache and images are kept by the system pass.
+	DefaultPruneDockerAfter = 24 * time.Hour
+	BytesPerGiB             = uint64(1 << 30)
 )
 
 // Config holds the [hygiene] section of ~/.hev/config.toml.
@@ -29,10 +35,40 @@ type Config struct {
 	PruneTmpAfter     string `toml:"prune_tmp_after" json:"prune_tmp_after"`
 	ThinAPFSSnapshots *bool  `toml:"thin_apfs_snapshots,omitempty" json:"thin_apfs_snapshots"`
 
-	every         time.Duration
-	compactAfter  time.Duration
-	pruneTmpAfter time.Duration
-	minFreeGB     int
+	// SystemHelper is the absolute path of a fixed, root-owned wrapper that an
+	// unprivileged pass runs through `sudo -n` to reach the system/Docker pass.
+	SystemHelper string `toml:"system_helper,omitempty" json:"system_helper,omitempty"`
+	// PruneDockerAfter keeps Docker containers, build cache and images younger
+	// than this Go duration.
+	PruneDockerAfter string `toml:"prune_docker_after,omitempty" json:"prune_docker_after"`
+	// PruneUnlabeledNamedVolumes opts in to pruning unused named volumes that
+	// are not labeled hev.persistent=true.
+	PruneUnlabeledNamedVolumes bool `toml:"prune_unlabeled_named_volumes,omitempty" json:"prune_unlabeled_named_volumes"`
+
+	every            time.Duration
+	compactAfter     time.Duration
+	pruneTmpAfter    time.Duration
+	pruneDockerAfter time.Duration
+	minFreeGB        int
+}
+
+// systemHelperPattern is the only character set a system_helper path may use:
+// no whitespace, quotes or shell metacharacters.
+var systemHelperPattern = regexp.MustCompile(`^/[A-Za-z0-9._+/-]+$`)
+
+// ValidateSystemHelper reports whether p is an acceptable system_helper path:
+// absolute, clean, free of ".." segments, whitespace and shell metacharacters.
+func ValidateSystemHelper(p string) error {
+	const msg = "hygiene.system_helper must be a clean absolute path without whitespace, \"..\" or shell metacharacters"
+	if !systemHelperPattern.MatchString(p) || path.Clean(p) != p || p == "/" {
+		return errors.New(msg)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." || seg == "." {
+			return errors.New(msg)
+		}
+	}
+	return nil
 }
 
 // DefaultConfig returns the default opt-in hygiene configuration.
@@ -46,9 +82,11 @@ func DefaultConfig() Config {
 		CompactAfter:      "24h",
 		PruneTmpAfter:     "24h",
 		ThinAPFSSnapshots: &thin,
+		PruneDockerAfter:  "24h",
 		every:             DefaultEvery,
 		compactAfter:      DefaultCompactAfter,
 		pruneTmpAfter:     DefaultPruneTmpAfter,
+		pruneDockerAfter:  DefaultPruneDockerAfter,
 		minFreeGB:         DefaultMinFreeGB,
 	}
 }
@@ -130,11 +168,38 @@ func (c *Config) Validate() error {
 		c.pruneTmpAfter = d
 	}
 
+	if c.PruneDockerAfter == "" {
+		c.PruneDockerAfter = "24h"
+		c.pruneDockerAfter = DefaultPruneDockerAfter
+	} else {
+		d, err := time.ParseDuration(c.PruneDockerAfter)
+		if err != nil || d <= 0 {
+			return errors.New("hygiene.prune_docker_after must be a positive Go duration")
+		}
+		c.pruneDockerAfter = d
+	}
+
+	if c.SystemHelper != "" {
+		if err := ValidateSystemHelper(c.SystemHelper); err != nil {
+			return err
+		}
+	}
+
 	if c.ThinAPFSSnapshots == nil {
 		thin := runtime.GOOS == "darwin"
 		c.ThinAPFSSnapshots = &thin
 	}
 	return nil
+}
+
+func (c Config) PruneDockerAfterDuration() time.Duration {
+	if c.pruneDockerAfter > 0 {
+		return c.pruneDockerAfter
+	}
+	if d, err := time.ParseDuration(c.PruneDockerAfter); err == nil && d > 0 {
+		return d
+	}
+	return DefaultPruneDockerAfter
 }
 
 func (c Config) EveryDuration() time.Duration {
