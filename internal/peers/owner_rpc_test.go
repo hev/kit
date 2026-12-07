@@ -76,6 +76,8 @@ var ownerOnly = []string{
 	`{"action":"stop","name":"o-fleet"}`,
 	`{"action":"retire","name":"o-fleet"}`,
 	`{"action":"start","name":"run-b","order":"x","orchestrator":"fleet"}`,
+	`{"action":"say","name":"o-fleet","note":"hi"}`,
+	`{"action":"close","name":"o-fleet"}`,
 }
 
 // Rule (owner isolation): owner-authority requests run only for a current

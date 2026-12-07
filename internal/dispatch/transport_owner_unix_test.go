@@ -89,6 +89,9 @@ var ownerRequests = []Request{
 	{Action: "adopt", Name: "o-fleet", To: "laptop/foh"},
 	{Action: "start", Name: "run-b", Order: "x", Orchestrator: "fleet"},
 	{Action: "orchestrator-notice-ack", IDs: []string{"n1"}},
+	{Action: "say", Name: "o-fleet", Note: "hi"},
+	{Action: "close", Name: "o-fleet"},
+	{Action: "steer", Name: "o-fleet", Note: "hi"},
 }
 
 // Rule (owner key routes owner authority to hevd): with an owner key on the
@@ -240,6 +243,61 @@ func TestOwnerRoutingByOperationClass(t *testing.T) {
 	}
 	if len(seen) != 0 {
 		t.Fatalf("hevd saw %d requests", len(seen))
+	}
+}
+
+// Rule (an orchestrator name is owner authority, both sides): on an endpoint
+// with a grant credential and no owner key, o-NAME stop/say/close/steer is
+// never sent with the grant: it uses SSH under auto transport and is refused
+// under transport = "hevd", and hevd sees nothing. Kept: the same requests
+// go over hevd with the owner key once the endpoint has one, and a run name
+// that merely contains "o-" keeps the grant route.
+func TestOrchestratorNamesNeedOwnerKey(t *testing.T) {
+	var seen []ownerSeen
+	url := fakeOwnerHEVD(t, http.StatusOK, &seen)
+	grantHosts(t, url, true) // grant, no owner key
+	orch := []Request{
+		{Action: "stop", Name: "o-fleet"},
+		{Action: "say", Name: "o-fleet", Note: "hi"},
+		{Action: "close", Name: "o-fleet"},
+		{Action: "steer", Name: "o-fleet", Note: "hi"},
+	}
+	for _, q := range orch {
+		if via, _, err := hostTransport(Host{SSH: "buildbox"}, q); err != nil || via != TransportSSH {
+			t.Fatalf("auto %s %s on grant-only endpoint chose %q: %v", q.Action, q.Name, via, err)
+		}
+		if _, _, err := hostTransport(Host{SSH: "buildbox", Transport: TransportHEVD}, q); err == nil || !strings.Contains(err.Error(), "owner-key issue") || strings.Contains(err.Error(), "invalid run name") {
+			t.Fatalf("transport hevd %s %s on grant-only endpoint: %v", q.Action, q.Name, err)
+		}
+		if _, err := NewHEVDGrantBody(q); err == nil {
+			t.Fatalf("grant body accepted %s %s", q.Action, q.Name)
+		}
+	}
+	for _, name := range []string{"run-a", "foo-o-bar"} {
+		if via, r, err := hostTransport(Host{SSH: "buildbox"}, Request{Action: "stop", Name: name}); err != nil || via != TransportHEVD || r.auth != hevdAuthGrant {
+			t.Fatal("grant stop of", name, via, r.auth, err)
+		}
+	}
+	if len(seen) != 0 {
+		t.Fatalf("hevd saw %d requests on the grant-only endpoint", len(seen))
+	}
+	ownerHosts(t, url, true)
+	t.Setenv("HEV_ORCHESTRATOR", "")
+	for _, q := range orch {
+		if via, r, err := hostTransport(Host{SSH: "buildbox", Transport: TransportHEVD}, q); err != nil || via != TransportHEVD || r.auth != hevdAuthOwner {
+			t.Fatalf("owner %s %s: %q %q %v", q.Action, q.Name, via, r.auth, err)
+		}
+		if _, err := rpcTransport(context.Background(), Host{SSH: "buildbox", Transport: TransportHEVD}, q); err != nil {
+			t.Fatal(q.Action, err)
+		}
+	}
+	if len(seen) != len(orch) {
+		t.Fatalf("hevd saw %d of %d", len(seen), len(orch))
+	}
+	for _, s := range seen {
+		if s.Owner != testOwner || s.Grant != "" {
+			t.Fatalf("owner %q grant %q", s.Owner, s.Grant)
+		}
 	}
 }
 

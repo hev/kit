@@ -160,6 +160,13 @@ started over the owner's unrestricted SSH (`sender = local:USER`) are
 therefore not reachable through a grant: stop, say or close them over SSH
 (`transport = "ssh"`), or start runs over hevd so the grant owns them.
 
+An orchestrator (`o-NAME`) is owner authority too. The client never sends
+stop, say, close or steer for `o-NAME` with a grant: on an endpoint with a
+grant and no owner key it uses SSH under auto transport and is refused under
+`transport = "hevd"`. `hev orchestrate say NAME MSG [--host HOST]` finds the
+orchestrator like `stop` and `wake` do and sends the note through the same
+route as the other orchestrator mutations.
+
 ### Idempotency
 
 Every hevd mutation carries `Idempotency-Key: ik_<32 hex>`, fresh per call.
@@ -197,7 +204,7 @@ hevd or SSH.
 | `dispatch` admission add / remove / ls | hevd (owner) | hevd (grant) | SSH | SSH | A grant needs its `repos` capability. |
 | `dispatch` validate, rework (incl. `--from-validation`), retry, amend, adopt, clean, compact, say `--resolve` | hevd (owner, idempotent) | SSH | SSH | SSH | Owner authority; a grant cannot carry it. |
 | orchestrator start, forwarded/delegated start, admission probes | hevd (owner, idempotent) | SSH | SSH | SSH | |
-| `orchestrate` apply, say, wake, stop, pause, resume, retire, adopt; `follow` launch and admission registration; notice ack | hevd (owner, idempotent) | SSH | SSH | SSH | Orchestrator identity is delegation authority. |
+| `orchestrate` apply, say, wake, stop, pause, resume, retire, adopt; `follow` launch and admission registration; notice ack | hevd (owner, idempotent) | SSH | SSH | SSH | Orchestrator identity is delegation authority; `o-NAME` stop/say/close/steer never go with a grant. |
 | start or amend with a repository transfer; review-fetch with a bundle | SSH | SSH | SSH | SSH | Bulk git data, like git itself. |
 | update, update-hold, secrets-summary, sweep, workspace-gc | SSH | SSH | SSH | SSH | Owner actions hevd does not serve. |
 | `hev peers send HOST/NAME`, dispatch reply notifications | hevd enqueue | hevd enqueue | hevd enqueue | SSH | Needs a registered inbox; hevd never pastes into a terminal. |

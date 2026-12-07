@@ -2,6 +2,8 @@ package dispatch
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -274,5 +276,33 @@ func TestOrchestratorValidateHonorsAllowSameModel(t *testing.T) {
 	_, err := Validate(context.Background(), cfg, "impl-run", "src", true)
 	if err != nil && strings.Contains(err.Error(), "use --allow-same-model") {
 		t.Fatalf("expected --allow-same-model to bypass same-model check inside orchestrator, got %v", err)
+	}
+}
+
+// Rule (validator start outcome): a start whose outcome is not known (a
+// post-connect hevd OutcomeUnknownError, wrapped or not, or SSH's "outcome is
+// unknown") or that met a full host does not fail validation; any other
+// start error does.
+func TestValidationLaunchFailed(t *testing.T) {
+	unknown := &OutcomeUnknownError{Host: "oven", Action: "start", Name: "v-run", Key: "ik_0", err: errors.New("status 502")}
+	for _, err := range []error{
+		nil,
+		unknown,
+		fmt.Errorf("validate run: %w", unknown),
+		errors.New("dispatch start on oven: outcome is unknown"),
+		errors.New("host full: 4/4"),
+	} {
+		if validationLaunchFailed(err) {
+			t.Fatalf("kept pending: %v", err)
+		}
+	}
+	for _, err := range []error{
+		errors.New("invalid run name"),
+		transportError{errors.New("connection refused")},
+		errors.New("hevd refused: 403"),
+	} {
+		if !validationLaunchFailed(err) {
+			t.Fatalf("definitive failure not marked: %v", err)
+		}
 	}
 }

@@ -76,14 +76,17 @@ func TestOwnerEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := dispatch.Host{SSH: "buildbox", Transport: dispatch.TransportHEVD}
-	for _, q := range []dispatch.Request{{Action: "say", Name: "owners-run", Note: "x"}, {Action: "close", Name: "owners-run", Note: "x"}, {Action: "stop", Name: "o-fleet"}} {
+	for _, q := range []dispatch.Request{{Action: "say", Name: "owners-run", Note: "x"}, {Action: "close", Name: "owners-run", Note: "x"}} {
 		if _, err := dispatch.RPC(context.Background(), h, q); err == nil || !(strings.Contains(err.Error(), "permission denied") || strings.Contains(err.Error(), "invalid run name")) {
 			t.Fatalf("grant %s %s: %v", q.Action, q.Name, err)
 		}
 	}
-	// Refused before any network call: an owner-only action with no owner key.
-	if _, err := dispatch.RPC(context.Background(), h, dispatch.Request{Action: "rework", Name: "owners-run", Note: "x"}); err == nil || !strings.Contains(err.Error(), "owner key") {
-		t.Fatal("rework without an owner key:", err)
+	// Refused before any network call: an owner-only action, or any action
+	// on an orchestrator, with no owner key.
+	for _, q := range []dispatch.Request{{Action: "rework", Name: "owners-run", Note: "x"}, {Action: "stop", Name: "o-fleet"}, {Action: "say", Name: "o-fleet", Note: "x"}} {
+		if _, err := dispatch.RPC(context.Background(), h, q); err == nil || !strings.Contains(err.Error(), "owner key") {
+			t.Fatalf("%s %s without an owner key: %v", q.Action, q.Name, err)
+		}
 	}
 
 	// Kept: the owner key on the owner's run.

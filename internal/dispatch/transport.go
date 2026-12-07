@@ -268,6 +268,8 @@ func ownerAuthority(q Request) string {
 		return "a repository transfer"
 	case q.Orchestrator != "":
 		return "an orchestrator identity"
+	case strings.HasPrefix(q.Name, "o-"):
+		return "an orchestrator"
 	case q.Meta.Parent != "" || q.Meta.Forward != nil || q.Meta.Imported || q.Meta.ParentHostName != "" || q.Meta.ParentHost.SSH != "":
 		return "a delegated or forwarded run"
 	case q.Resolve != "":

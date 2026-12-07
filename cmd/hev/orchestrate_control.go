@@ -358,6 +358,28 @@ func remoteOrchestrateControl(cmd *cobra.Command, t orchestratorTarget, name, ve
 	return nil
 }
 
+// remoteOrchestrateSay queues a note for an orchestrator on another host
+// through dispatch.RPC, which picks hevd (owner key) or SSH by the host's
+// transport policy and never falls back once a route is chosen.
+func remoteOrchestrateSay(cmd *cobra.Command, t orchestratorTarget, name, msg string) error {
+	w, err := currentWorkspace()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(dispatch.WorkspaceContext(cmd.Context(), w), 5*time.Minute)
+	defer cancel()
+	r, err := orchestrateRPC(ctx, t.h, dispatch.Request{Action: "say", Name: "o-" + name, Note: msg})
+	if err != nil {
+		return fmt.Errorf("say on %s: %w", t.host, err)
+	}
+	id := r.SteerID
+	if id == "" {
+		id = "note"
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "%s note queued for o-%s on %s: inbox.md and the next round's first prompt\n", id, name, t.host)
+	return nil
+}
+
 func showLocalOrchestrator(w io.Writer, name, dir string, last int) error {
 	for _, f := range dispatch.OrchestratorShowFiles {
 		b, e := os.ReadFile(filepath.Join(dir, f))
