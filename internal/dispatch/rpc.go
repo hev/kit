@@ -403,8 +403,8 @@ func Handle(q Request) (r Response, handleErr error) {
 	if q.WorkspaceName != "" && q.Meta.WorkspaceName != "" && q.WorkspaceName != q.Meta.WorkspaceName {
 		return r, fmt.Errorf("workspace boundary: request and run workspace disagree")
 	}
-	if name != "" {
-		selected, err := workspace.Named(name)
+	if name != "" || q.Action == "start" {
+		selected, err := workspace.Named(workspaceOfRun(name))
 		if err != nil {
 			return r, err
 		}
@@ -717,14 +717,14 @@ func Handle(q Request) (r Response, handleErr error) {
 		}
 		switch q.Action {
 		case "rework", "retry", "amend", "say":
+			w, err := workspace.Named(workspaceOfRun(m.WorkspaceName))
+			if err != nil {
+				return r, err
+			}
+			if err = w.RequireHost(hostlabel.Self(os.Hostname)); err != nil {
+				return r, err
+			}
 			if m.WorkspaceName != "" {
-				w, err := workspace.Named(m.WorkspaceName)
-				if err != nil {
-					return r, err
-				}
-				if err = w.RequireHost(hostlabel.Self(os.Hostname)); err != nil {
-					return r, err
-				}
 				q.WorkspaceName = w.Name
 			}
 		}
@@ -980,14 +980,12 @@ func Handle(q Request) (r Response, handleErr error) {
 				return r, e
 			}
 			m = q.Meta
-			if m.WorkspaceName != "" {
-				selected, err := workspace.Named(m.WorkspaceName)
-				if err != nil {
-					return r, err
-				}
-				if err = selected.RequireHost(hostlabel.Self(os.Hostname)); err != nil {
-					return r, err
-				}
+			selected, err := workspace.Named(workspaceOfRun(m.WorkspaceName))
+			if err != nil {
+				return r, err
+			}
+			if err = selected.RequireHost(hostlabel.Self(os.Hostname)); err != nil {
+				return r, err
 			}
 			m.Compacted, m.HeadSHA, m.WorkspaceBase, m.WorkspaceCap = false, "", "", 0
 			if m.Sender == "" {

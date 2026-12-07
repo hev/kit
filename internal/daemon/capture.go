@@ -84,6 +84,7 @@ type captureCycle struct {
 	outcomeCursor string
 	options       index.Options
 	profiles      []trace.Source
+	scoped        bool
 }
 
 func (c *captureCycle) run(ctx context.Context, target Target, logger *slog.Logger) Status {
@@ -96,8 +97,8 @@ func (c *captureCycle) run(ctx context.Context, target Target, logger *slog.Logg
 	archive := target.Archive()
 	opts := c.options
 	opts.Images, opts.Context = target.Images, ctx
-	result := indexCapture(archive, c.state, logger, opts, &c.workdirs, c.profiles)
-	if opts.FilterTurns == nil && ctx.Err() == nil {
+	result := indexCaptureWithScope(archive, c.state, logger, opts, &c.workdirs, c.profiles, c.scoped)
+	if !c.scoped && ctx.Err() == nil {
 		sweepCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		next, updated, err := index.SweepOutcomes(sweepCtx, archive, index.NewOutcomeEnricher(), c.outcomeCursor, time.Now().Add(-60*24*time.Hour).UnixMilli(), 10)
 		cancel()
@@ -169,6 +170,7 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 		}()
 	}
 	cycle := captureCycle{state: index.LoadState()}
+	cycle.options.FilterTurns = primaryFilterTurns(cfg.workspaces)
 	run := func() {
 		if err := dispatch.SweepQueueBackstop(); err != nil {
 			logger.Warn("dispatch queue sweep", "error", captureError("sweep dispatch queue", err))
@@ -220,6 +222,7 @@ func (t captureTarget) run(ctx context.Context, cfg *Config, home string, resolv
 		profiles: t.profileSources(cfg.Host),
 	}
 	if t.Mode == "workspace" {
+		cycle.scoped = true
 		cycle.options.FilterTurns = t.filterTurns
 	}
 	scope := t.stateScope()

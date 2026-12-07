@@ -54,6 +54,9 @@ func serveLocalWorkspace(ctx context.Context, out io.Writer, server *serve.Serve
 }
 
 func clusterSummary() string {
+	if selected, err := currentWorkspace(); err == nil && selected.Cluster.Configured() {
+		return "Configured"
+	}
 	cfg, err := cluster.LoadConfig("")
 	switch {
 	case err != nil:

@@ -25,7 +25,9 @@ type InstructionSource struct {
 	Sessions []Source
 	// Workdirs, when set, carries each session's working directories across
 	// calls so only sessions whose signature changed are read again.
-	Workdirs *WorkdirCache
+	Workdirs        *WorkdirCache
+	AllowWorkdir    func(string) bool
+	AllowSourcePath func(string) bool
 }
 
 // WorkdirCache remembers the working directories of session units by unit
@@ -90,6 +92,9 @@ func (s InstructionSource) Files() ([]InstructionFile, error) {
 			continue
 		}
 		for _, u := range units {
+			if s.AllowSourcePath != nil && !s.AllowSourcePath(u.Key) {
+				continue
+			}
 			dirs, err := s.Workdirs.unitWorkdirs(src, u, next)
 			if err != nil {
 				continue
@@ -97,6 +102,9 @@ func (s InstructionSource) Files() ([]InstructionFile, error) {
 			for _, wd := range dirs {
 				if old := projects[filepath.Dir(u.Key)]; old == "" || wd < old {
 					projects[filepath.Dir(u.Key)] = wd
+				}
+				if s.AllowWorkdir != nil && !s.AllowWorkdir(wd) {
+					continue
 				}
 				for p := wd; ; p = filepath.Dir(p) {
 					if _, err := os.Stat(filepath.Join(p, ".git")); err == nil {
@@ -187,6 +195,9 @@ func (s InstructionSource) Files() ([]InstructionFile, error) {
 	roots, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", "memory"))
 	for _, root := range roots {
 		project := projects[filepath.Dir(root)]
+		if project != "" && s.AllowWorkdir != nil && !s.AllowWorkdir(project) {
+			continue
+		}
 		if project == "" {
 			project = filepath.Base(filepath.Dir(root))
 		}

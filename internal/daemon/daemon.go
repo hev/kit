@@ -357,12 +357,19 @@ func runIndexCycleImages(client index.Archive, state *index.State, logger *slog.
 }
 
 func indexCapture(client index.Archive, state *index.State, logger *slog.Logger, opts index.Options, workdirs *trace.WorkdirCache, additionalSources []trace.Source) Status {
+	return indexCaptureWithScope(client, state, logger, opts, workdirs, additionalSources, opts.FilterTurns != nil)
+}
+
+func indexCaptureWithScope(client index.Archive, state *index.State, logger *slog.Logger, opts index.Options, workdirs *trace.WorkdirCache, additionalSources []trace.Source, scoped bool) Status {
 	s := Status{LastRun: time.Now().UTC(), Redactions: redact.Counts{}}
 	// The same sources `hev index` walks.
 	piRoot, openCodeRoot, agyRoot := trace.DefaultPiRoot(), trace.DefaultOpenCodeRoot(), trace.DefaultAgyRoot()
 	cfg, cfgErr := LoadConfig()
 	if cfgErr == nil {
 		piRoot, openCodeRoot, agyRoot = cfg.PiSessionsDir, cfg.OpenCodeDataDir, cfg.AgyDataDir
+		if !scoped && opts.FilterTurns == nil {
+			opts.FilterTurns = primaryFilterTurns(cfg.workspaces)
+		}
 	}
 	sources := trace.Sources(map[string]string{harness.Pi: piRoot, harness.OpenCode: openCodeRoot, harness.Agy: agyRoot})
 	sources = trace.MergeSources(sources, additionalSources)
@@ -400,7 +407,7 @@ func indexCapture(client index.Archive, state *index.State, logger *slog.Logger,
 
 	// Scoped targets capture only transcripts. Host-wide dispatch and
 	// instruction records have no equivalent transcript workspace boundary.
-	if opts.FilterTurns == nil && (opts.Context == nil || opts.Context.Err() == nil) {
+	if !scoped && (opts.Context == nil || opts.Context.Err() == nil) {
 		if spans, ok := client.(index.SpanWriter); ok {
 			rep, err := index.RunTraceSpans(dispatch.Root(), spans, state, false)
 			if err != nil {
@@ -411,7 +418,13 @@ func indexCapture(client index.Archive, state *index.State, logger *slog.Logger,
 		if cfgErr != nil {
 			failures++
 		} else if cfg.CaptureInstructions && cfg.CaptureInstructionsExplicit {
-			rep, err := index.RunInstructions(trace.InstructionSource{Sessions: sources, Workdirs: workdirs}, client)
+			instSrc := trace.InstructionSource{Sessions: sources, Workdirs: workdirs}
+			if hasNonDefaultWorkspaces(cfg.workspaces) {
+				profileDirs := nonDefaultProfileDirs(cfg.workspaces)
+				instSrc.AllowWorkdir = func(dir string) bool { return primaryAllowWorkdir(cfg.workspaces, dir) }
+				instSrc.AllowSourcePath = func(p string) bool { return primaryAllowSourcePath(profileDirs, p) }
+			}
+			rep, err := index.RunInstructions(instSrc, client)
 			if err != nil {
 				failures++
 			}

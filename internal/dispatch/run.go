@@ -493,8 +493,8 @@ func superviseRound(name string) (superviseErr error) {
 		}
 	}
 	cfg, configErr := Load(m.ConfigPath)
-	if configErr == nil && m.WorkspaceName != "" {
-		selected, err := workspace.Named(m.WorkspaceName)
+	if configErr == nil {
+		selected, err := workspace.Named(workspaceOfRun(m.WorkspaceName))
 		if err != nil {
 			configErr = err
 		} else {

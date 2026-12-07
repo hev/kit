@@ -185,17 +185,15 @@ func checkAmendAdmission(q Request, m Meta, live map[string]bool, existing bool)
 	}
 	if !existing {
 		root := cfg.Workspace
-		if m.WorkspaceName != "" {
-			w, err := workspace.Named(m.WorkspaceName)
-			if err != nil {
-				return cfg, err
-			}
-			if err = w.RequireHost(m.Host); err != nil {
-				return cfg, err
-			}
-			if w.Name != workspace.Default {
-				root = w.Dir
-			}
+		w, err := workspace.Named(workspaceOfRun(m.WorkspaceName))
+		if err != nil {
+			return cfg, err
+		}
+		if err = w.RequireHost(m.Host); err != nil {
+			return cfg, err
+		}
+		if m.WorkspaceName != "" && w.Name != workspace.Default {
+			root = w.Dir
 		}
 		repo = resolveRepo(m.Repo, root)
 	}
@@ -253,14 +251,12 @@ func amend(q Request) (Response, error) {
 	rev := Revision{Number: len(h.Revisions) + 1, Time: time.Now().UTC(), Order: q.Order, Diff: orderDiff(before, q.Order)}
 	askSpan := recordAsk(&next, "amend", amendAskText(rev.Number, rev.Diff), q.Caller)
 	if o.Host != m.Host {
-		if m.WorkspaceName != "" {
-			w, err := workspace.Named(m.WorkspaceName)
-			if err != nil {
-				return r, err
-			}
-			if err = w.RequireHost(o.Host); err != nil {
-				return r, err
-			}
+		w, err := workspace.Named(workspaceOfRun(m.WorkspaceName))
+		if err != nil {
+			return r, err
+		}
+		if err = w.RequireHost(o.Host); err != nil {
+			return r, err
 		}
 		if err = restoreWorkspace(dir, &m); err != nil {
 			return r, err

@@ -274,18 +274,16 @@ func applyOrchestrator(text string, dry bool, owner *Host) (OrchestratorSpec, er
 	if e != nil {
 		return s, e
 	}
-	if s.WorkspaceName != "" {
-		w, err := workspace.Named(s.WorkspaceName)
-		if err != nil {
+	w, err := workspace.Named(workspaceOfRun(s.WorkspaceName))
+	if err != nil {
+		return s, err
+	}
+	if err = w.RequireHost(hostlabel.Self(os.Hostname)); err != nil {
+		return s, err
+	}
+	if s.Host != "" {
+		if err = w.RequireHost(s.Host); err != nil {
 			return s, err
-		}
-		if err = w.RequireHost(hostlabel.Self(os.Hostname)); err != nil {
-			return s, err
-		}
-		if s.Host != "" {
-			if err = w.RequireHost(s.Host); err != nil {
-				return s, err
-			}
 		}
 	}
 	if s.Fallbacks == nil {
