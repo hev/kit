@@ -438,6 +438,10 @@ func Run(args []string, w io.Writer) error {
 	after := f.String("after", "", "after bundle directory")
 	bundle := f.String("bundle", "", "bundle directory to serve")
 	addr := f.String("addr", "127.0.0.1:0", "loopback listen address; port 0 chooses a free port")
+	var drops dropFlags
+	if args[0] == "build" {
+		f.Var(&drops, "drop", "drop a section, FILE:## Heading, from that recipe source before building (repeatable)")
+	}
 	if e := f.Parse(args[1:]); e != nil {
 		if e == flag.ErrHelp {
 			return nil
@@ -480,6 +484,9 @@ func Run(args []string, w io.Writer) error {
 		}
 		var r Recipe
 		if e := load(*recipe, &r); e != nil {
+			return e
+		}
+		if e := ApplyDrops(&r, drops); e != nil {
 			return e
 		}
 		b, e := Build(*root, r)
@@ -578,3 +585,40 @@ func LoadBundle(dir string) (Bundle, error) { return loadBundle(dir) }
 // CheckPath applies the recipe path rules (relative, slash-separated, clean,
 // no traversal) without touching the filesystem.
 func CheckPath(p string) error { return clean(p) }
+
+type dropFlags []string
+
+func (d *dropFlags) String() string     { return strings.Join(*d, ", ") }
+func (d *dropFlags) Set(v string) error { *d = append(*d, v); return nil }
+
+// ApplyDrops adds each FILE:## Heading selector to the drop list of the
+// recipe source it names, by path or target. A selector that names no source
+// is refused, and so is one whose heading is not a valid selector; Build
+// then refuses a heading the source does not have, as it does for a
+// recipe's own drop list.
+func ApplyDrops(r *Recipe, drops []string) error {
+	for _, d := range drops {
+		matched, matchedLen := -1, 0
+		var heading string
+		for i, s := range r.Sources {
+			for _, name := range []string{s.Path, s.Target} {
+				// The longest name wins, so a.md:## X never picks a source a.
+				if name != "" && strings.HasPrefix(d, name+":") && len(name) > matchedLen {
+					matched, matchedLen, heading = i, len(name), strings.TrimSpace(strings.TrimPrefix(d, name+":"))
+				}
+			}
+		}
+		if matched < 0 {
+			file, _, ok := strings.Cut(d, ":")
+			if !ok {
+				return fmt.Errorf("--drop %q: write FILE:## Heading", d)
+			}
+			return fmt.Errorf("--drop %q: no recipe source is %q", d, file)
+		}
+		if _, err := NormalizeSelector(heading); err != nil {
+			return fmt.Errorf("--drop %q: %w", d, err)
+		}
+		r.Sources[matched].Drop = append(r.Sources[matched].Drop, heading)
+	}
+	return nil
+}

@@ -26,7 +26,7 @@ func newContextCommand() *cobra.Command {
   hev context plan    ORDER.md --root REPO --out NEW   inventory and starting recipe for an order
   hev context assess  --root DIR --out NEW         find instructions and skills, report findings
   hev context extract --root DIR --out NEW         assess, and copy the sources into NEW/sources
-  hev context build   --root DIR --recipe R.json --out NEW
+  hev context build   --root DIR --recipe R.json --out NEW [--drop "FILE:## Heading"]...
   hev context diff    --before A --after B --out NEW
   hev context review  --bundle DIR [--addr 127.0.0.1:0]
   hev context review  --run NAME [--attempt N]     the bundle a dispatch run on this host was given
@@ -35,6 +35,8 @@ A recipe is JSON with a version, a task and an ordered list of sources:
 {"version":1,"task":"...","sources":[{"path":"AGENTS.md","target":"AGENTS.md"}]}.
 A Markdown source may keep or drop sections by heading:
 {"path":"AGENTS.md","target":"AGENTS.md","drop":["## Release process"]}.
+build --drop "AGENTS.md:## Release process" does the same without editing the
+recipe; a --drop naming no source or no heading is refused.
 Outputs must be new directories. review binds loopback addresses only.
 Name a recipe with "context: PATH" in an order's frontmatter and dispatch
 builds the bundle at launch and gives it to the worker, or pass a local recipe

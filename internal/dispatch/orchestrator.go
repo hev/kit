@@ -1076,3 +1076,7 @@ func firstNeedsYou(checkpoint string) string {
 	}
 	return "[needs you] followed runs and named waits are unchanged"
 }
+
+// OrchestratorBusy reports, as an error naming it, a supervisor or round
+// harness of NAME that may still be running; nil means apply may proceed.
+func OrchestratorBusy(name string) error { return orchestratorBusy(name) }

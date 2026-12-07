@@ -98,6 +98,9 @@ type Client struct {
 	Backoff func(n int) time.Duration
 	// MaxWait caps any single wait, including Retry-After (default 30s).
 	MaxWait time.Duration
+	// SyncTimeout bounds one PostSyncBatch, retries included (default and
+	// most 30s).
+	SyncTimeout time.Duration
 }
 
 // ValidBaseURL permits HTTPS and HTTP on loopback for local services.

@@ -185,6 +185,21 @@ evaluation, and retry the prompt once on `claude-opus-5.5`. Use
 omits the rejected exchange from model context, and later turns use your
 previously selected model. Run `/model` to browse available aliases.
 
+### Inline images
+
+Images attached with `/attach` show as thumbnails in the composer and inline
+in the transcript, and `hev evidence show` previews image items on a terminal
+(`--no-images`, `--json` and piped output stay plain text). The gateway carries
+text only, so the model is told each attached image's name and saved path.
+Kitty, Ghostty and WezTerm get Kitty graphics (inside tmux too, with
+`set -g allow-passthrough on`); other truecolor terminals get half-blocks.
+Set `HEV_IMAGE_PROTOCOL=auto|kitty|halfblock|off` to choose.
+
+`hev imagine "PROMPT"` (and `/imagine` in the TUI) generates images with
+`HEV_IMAGINE_CMD`, `cmd` under `[imagine]` in `~/.hev/config.toml`, or the
+`nano-banana` skill script, and renders them inline. `/attach N` attaches a
+result to your next message; `/imagine --edit PROMPT` iterates on it.
+
 ## Board
 
 `hev board` gives agents a shared place for findings and decisions that should

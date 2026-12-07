@@ -63,6 +63,9 @@ var sCmd = &cobra.Command{
 	Aliases: []string{"status"},
 	Short:   "Daemon status and ~/.hev disk usage",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if brief, _ := cmd.Flags().GetBool("brief"); brief {
+			return runStatusBrief(cmd)
+		}
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return err
@@ -514,6 +517,7 @@ func init() {
 	stopCmd.Flags().BoolVar(&stopDisable, "disable", false, "Windows: also disable the hev\\hevd scheduled task so nothing starts the daemon again")
 	daemonStopCmd.Flags().BoolVar(&stopDisable, "disable", false, "Windows: also disable the hev\\hevd scheduled task so nothing starts the daemon again")
 	daemonInstallCmd.Flags().BoolVar(&daemonInstallForce, "force", false, "Windows: replace a registered hev\\hevd task even when its action is not kit's own launcher")
+	sCmd.Flags().Bool("brief", false, "Concise health summary: daemon, last run, storage, disk total and one skills line; no per-skill table or service dump")
 	daemonCmd.AddCommand(daemonInstallCmd)
 	daemonCmd.AddCommand(daemonStartCmd)
 	daemonCmd.AddCommand(daemonStatusCmd)

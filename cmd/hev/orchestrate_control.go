@@ -176,8 +176,8 @@ func scopeOnly(name string) bool {
 
 func newOrchestrateControl(action string) *cobra.Command {
 	var to, host string
-	var yes bool
-	var round int
+	var yes, brief bool
+	var round, last int
 	sub := &cobra.Command{Use: action + " NAME", Args: cobra.ExactArgs(1)}
 	switch action {
 	case "adopt":
@@ -190,6 +190,13 @@ func newOrchestrateControl(action string) *cobra.Command {
 	sub.RunE = func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		out := cmd.OutOrStdout()
+		var view orchestrateShowView
+		if action == "show" {
+			var err error
+			if view, err = parseOrchestrateShowView(brief, last, cmd.Flags().Changed("last")); err != nil {
+				return err
+			}
+		}
 		switch action {
 		case "handoff":
 			fmt.Fprintln(cmd.ErrOrStderr(), handoffDeprecation+": hev orchestrate adopt "+name)
@@ -226,12 +233,24 @@ func newOrchestrateControl(action string) *cobra.Command {
 			verb = "retire"
 		}
 		if !t.local {
-			return remoteOrchestrateControl(cmd, t, name, verb, to, round)
+			return remoteOrchestrateControl(cmd, t, name, verb, to, round, view)
 		}
 		dir := dispatch.OrchestratorDir(name)
 		switch verb {
 		case "show":
-			return showLocalOrchestrator(out, name, dir)
+			if view.brief {
+				label := t.host
+				if label == "" || label == "local" {
+					label = selfHostLabel()
+				}
+				b, err := localOrchestratorBrief(name, label, dir)
+				if err != nil {
+					return err
+				}
+				printOrchestratorBrief(out, b)
+				return nil
+			}
+			return showLocalOrchestrator(out, name, dir, view.last)
 		case "logs":
 			p := filepath.Join(dir, "supervisor.log")
 			if round > 0 {
@@ -264,6 +283,9 @@ func newOrchestrateControl(action string) *cobra.Command {
 	}
 	sub.Flags().StringVar(&host, "host", "", "Dispatch host running the orchestrator (default: look locally, then on reachable hosts)")
 	switch action {
+	case "show":
+		sub.Flags().BoolVar(&brief, "brief", false, "One-screen summary: name, host, state, round count, latest round, managed runs and caps")
+		sub.Flags().IntVar(&last, "last", 0, "Show only the last N rounds of the round history")
 	case "logs":
 		sub.Flags().IntVar(&round, "round", 0, "Round trace number")
 	case "adopt":
@@ -293,7 +315,7 @@ func printAdopt(w io.Writer, kind string, res dispatch.AdoptResult) {
 	}
 }
 
-func remoteOrchestrateControl(cmd *cobra.Command, t orchestratorTarget, name, verb, to string, round int) error {
+func remoteOrchestrateControl(cmd *cobra.Command, t orchestratorTarget, name, verb, to string, round int, view orchestrateShowView) error {
 	w, err := currentWorkspace()
 	if err != nil {
 		return err
@@ -308,11 +330,15 @@ func remoteOrchestrateControl(cmd *cobra.Command, t orchestratorTarget, name, ve
 	out := cmd.OutOrStdout()
 	switch verb {
 	case "show":
+		if view.brief {
+			printOrchestratorBrief(out, orchestratorBrief{name: name, host: t.host, files: r.Files, rounds: r.Names})
+			return nil
+		}
 		fmt.Fprintf(out, "Host: %s\n", t.host)
 		for _, f := range dispatch.OrchestratorShowFiles {
 			fmt.Fprintf(out, "--- %s ---\n%s\n", f, r.Files[f])
 		}
-		fmt.Fprintln(out, "Rounds: "+strings.Join(r.Names, " "))
+		fmt.Fprintln(out, roundsLine(r.Names, view.last))
 		if r.Message != "" {
 			fmt.Fprintln(out, r.Message)
 		}
@@ -332,7 +358,7 @@ func remoteOrchestrateControl(cmd *cobra.Command, t orchestratorTarget, name, ve
 	return nil
 }
 
-func showLocalOrchestrator(w io.Writer, name, dir string) error {
+func showLocalOrchestrator(w io.Writer, name, dir string, last int) error {
 	for _, f := range dispatch.OrchestratorShowFiles {
 		b, e := os.ReadFile(filepath.Join(dir, f))
 		if e != nil && !os.IsNotExist(e) {
@@ -344,11 +370,11 @@ func showLocalOrchestrator(w io.Writer, name, dir string) error {
 	if e != nil && !os.IsNotExist(e) {
 		return e
 	}
-	fmt.Fprint(w, "Rounds:")
+	var names []string
 	for _, f := range entries {
-		fmt.Fprint(w, " "+f.Name())
+		names = append(names, f.Name())
 	}
-	fmt.Fprintln(w)
+	fmt.Fprintln(w, roundsLine(names, last))
 	if store := steer.OrchestratorStore(dispatch.Root(), name); store.Counts().Total() > 0 {
 		fmt.Fprintln(w, store.Counts().Long())
 		ms, _ := store.List()

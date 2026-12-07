@@ -28,6 +28,7 @@ require (
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/hashicorp/memberlist v0.5.3
+	golang.org/x/image v0.36.0
 )
 
 require (

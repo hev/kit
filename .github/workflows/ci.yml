@@ -15,9 +15,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # One run per test on pull requests and pushes alike: the shards below run
+  # in parallel, and repeating cmd/hev would make it the long pole again.
+  GO_TEST_COUNT: "1"
+
 jobs:
-  go:
-    name: go
+  # Lint, build, shard coverage and the CLI acceptance scripts. One hev
+  # binary is built here and reused by every script.
+  go-checks:
+    name: go-checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -40,45 +47,39 @@ jobs:
           go mod tidy
           git diff --exit-code -- go.mod go.sum
 
+      - name: Every package is in exactly one race test shard
+        run: |
+          python3 scripts/test-ci-shards.py
+          python3 scripts/ci-shards.py check
+
       - name: vet
         run: go vet ./...
 
       - name: build
-        run: go build ./...
-
-      - name: test
-        # The repeated CLI race suite approaches the default 10m package cap
-        # before new acceptance coverage; individual cluster deadlines stay 5s.
-        run: go test -race -count=3 -timeout=15m -skip '^TestFOHScopedCredentialRefCLI$' ./...
-
-      - name: Scoped credential CLI acceptance under default policy
-        # The contended workload waits across two actual rolling minutes.
-        run: go test -race -count=1 -timeout=3m ./cmd/hev -run '^TestFOHScopedCredentialRefCLI$'
+        run: |
+          go build ./...
+          go build -o "$RUNNER_TEMP/hev" ./cmd/hev
 
       - name: Watch and intake Cobra routing
         run: go test -count=1 ./cmd/hev -run TestWatchAndIntakeCLICompatibility
 
       - name: Orchestrator CLI acceptance (fake harness and source, private tmux)
-        run: |
-          go build -o "$RUNNER_TEMP/hev-orchestrators" ./cmd/hev
-          python3 scripts/test-orchestrators.py "$RUNNER_TEMP/hev-orchestrators"
+        run: python3 scripts/test-orchestrators.py "$RUNNER_TEMP/hev"
 
       - name: Skill source CLI acceptance in temporary HOME
-        run: |
-          go build -o "$RUNNER_TEMP/hev-skills" ./cmd/hev
-          python3 scripts/test-skill-sources.py "$RUNNER_TEMP/hev-skills"
+        run: python3 scripts/test-skill-sources.py "$RUNNER_TEMP/hev"
 
       - name: Dispatch FIFO CLI acceptance
-        run: python3 scripts/test-dispatch-queue.py "$RUNNER_TEMP/hev-orchestrators"
+        run: python3 scripts/test-dispatch-queue.py "$RUNNER_TEMP/hev"
 
       - name: E2E OSS -> Pro funnel (temporary homes, private tmux, loopback Pro stub)
-        run: python3 scripts/test-e2e-oss-pro.py "$RUNNER_TEMP/hev-orchestrators"
+        run: python3 scripts/test-e2e-oss-pro.py "$RUNNER_TEMP/hev"
 
       - name: E2E OSS file-backed loop (no API key, no Pro; fake harness, private tmux)
-        run: python3 scripts/test-e2e-oss.py "$RUNNER_TEMP/hev-orchestrators"
+        run: python3 scripts/test-e2e-oss.py "$RUNNER_TEMP/hev"
 
       - name: Workspace CLI acceptance
-        run: python3 scripts/test-workspaces.py "$RUNNER_TEMP/hev-orchestrators"
+        run: python3 scripts/test-workspaces.py "$RUNNER_TEMP/hev"
 
       - name: Stats compact frontend path (no browser)
         run: node scripts/test-stats-path.cjs
@@ -105,6 +106,110 @@ jobs:
           python3 scripts/test-release-check.py
           python3 scripts/test-release-advance.py
           python3 scripts/test-edge-build.py
+
+  # Race test shards. scripts/ci-shards.py owns the package lists, and
+  # go-checks fails if a package is in no shard or in two, or if a shard is
+  # missing from this matrix. Each shard keeps its own race build cache,
+  # restored on every run and saved only by pushes, so pull requests never
+  # churn the repository's cache quota.
+  go-test:
+    name: go-${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: cmd
+            # Runs alone in go-cmd-scoped-credential, beside this shard.
+            skip: "^TestFOHScopedCredentialRefCLI$"
+          - shard: internal-heavy
+          - shard: internal-rest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Restore race build cache
+        id: cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-race-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-race-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-
+            go-race-${{ runner.os }}-${{ matrix.shard }}-
+
+      - name: Race tests
+        # The CLI race suite approaches the default 10m package cap; the
+        # individual cluster deadlines stay 5s.
+        env:
+          SHARD: ${{ matrix.shard }}
+          SKIP: ${{ matrix.skip }}
+        run: |
+          pkgs="$(python3 scripts/ci-shards.py list "$SHARD")"
+          echo "$pkgs" | sed 's/^/  /'
+          # shellcheck disable=SC2086
+          go test -race -count="$GO_TEST_COUNT" -timeout=15m ${SKIP:+-skip "$SKIP"} $pkgs
+
+      - name: Save race build cache
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-race-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+
+  # The contended workload waits across two actual rolling minutes, so it runs
+  # beside the cmd shard instead of after it: same test, -race, own timeout.
+  go-cmd-scoped-credential:
+    name: go-cmd-scoped-credential
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Restore race build cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-race-${{ runner.os }}-cmd-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-race-${{ runner.os }}-cmd-${{ hashFiles('go.sum') }}-
+            go-race-${{ runner.os }}-cmd-
+
+      - name: Scoped credential CLI acceptance under default policy
+        run: go test -race -count=1 -timeout=3m ./cmd/hev -run '^TestFOHScopedCredentialRefCLI$'
+
+  # Branch protection on main and the trains requires a check named `go`. It
+  # passes only when every Go job above succeeded: a failed, cancelled or
+  # skipped job fails it.
+  go:
+    name: go
+    if: always()
+    needs: [go-checks, go-test, go-cmd-scoped-credential]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Every Go job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci-shards.py needs go-checks go-test go-cmd-scoped-credential
 
   # The updater's Windows path: a running hev.exe cannot be overwritten, so it
   # is renamed aside and the new build moved into its name. Only a Windows
