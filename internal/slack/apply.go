@@ -497,7 +497,7 @@ func (m *Manager) Health(ctx context.Context, s *workspace.Slack) *Health {
 	}
 	tok, err := m.Resolve(ctx, s.Token, "SLACK_BOT_TOKEN")
 	if err != nil {
-		h.Token, h.Error = "unresolved", oneLine(err.Error(), 240)
+		h.Token, h.Error = "unresolved", oneLine(scrub(err.Error()), 240)
 		return h
 	}
 	bot, err := m.Client.AuthTest(ctx, tok)

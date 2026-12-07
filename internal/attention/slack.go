@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hev/kit/internal/redact"
 	"github.com/hev/kit/internal/secrets"
 )
 
@@ -55,6 +56,16 @@ func DefaultPoster() Poster {
 type SlackError struct{ Code string }
 
 func (e SlackError) Error() string { return "slack: " + e.Code }
+
+// slackError keeps an ok:false code free of any credential Slack (or a
+// proxy) echoes back: scrubbed first, then cut to the one-word code.
+func slackError(code string) SlackError {
+	code, _, _ = strings.Cut(strings.TrimSpace(redact.SlackCredentials(code)), " ")
+	if r := []rune(code); len(r) > 80 {
+		code = string(r[:80])
+	}
+	return SlackError{Code: code}
+}
 
 // UncertainError is a post whose request reached Slack but whose answer was
 // lost (a dropped connection, a timeout, an unreadable 2xx). Slack may have
@@ -124,7 +135,7 @@ func (s SlackHTTP) Post(ctx context.Context, m SlackMessage) (string, string, er
 		return "", "", UncertainError{Err: fmt.Errorf("slack: invalid response: %v", err)}
 	}
 	if !out.OK {
-		return "", "", SlackError{Code: out.Error}
+		return "", "", slackError(out.Error)
 	}
 	return out.Channel, out.TS, nil
 }
@@ -228,7 +239,7 @@ func (s SlackHTTP) Upload(ctx context.Context, f SlackFile) error {
 		return err
 	}
 	if !got.OK {
-		return SlackError{Code: got.Error}
+		return slackError(got.Error)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, got.UploadURL, bytes.NewReader(f.Data))
 	if err != nil {
@@ -264,7 +275,7 @@ func (s SlackHTTP) Upload(ctx context.Context, f SlackFile) error {
 		return err
 	}
 	if !done.OK {
-		return SlackError{Code: done.Error}
+		return slackError(done.Error)
 	}
 	return nil
 }

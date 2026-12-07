@@ -412,6 +412,127 @@ func TestRedaction(t *testing.T) {
 	}
 }
 
+// Realistic-length fixtures: a 13-digit-ID bot token and the 140+ character
+// App Configuration access and refresh tokens Slack issues. Assembled so push
+// protection does not take them for real tokens.
+var (
+	longBotToken     = strings.Join([]string{"xoxb", "1234567890123", "1234567890123", "AbCdEfGhIjKlMnOpQrStUvWx"}, "-")
+	longAccessToken  = strings.Join([]string{"xoxe.xoxp", "1", strings.Repeat("Mi0yLTEyMzQ1Njc4OTAxMi0", 6) + "zZ9"}, "-")
+	longRefreshToken = strings.Join([]string{"xoxe", "1", strings.Repeat("My0xLTEyMzQ1Njc4OTAxMi0", 6) + "yY8"}, "-")
+)
+
+// assertNoSecret fails when text holds any secret, any 12-character window
+// of one (a truncated prefix or tail), a Slack token shape or a Bearer header.
+func assertNoSecret(t *testing.T, where, text string, secrets ...string) {
+	t.Helper()
+	low := strings.ToLower(text)
+	if strings.Contains(low, "bearer") || strings.Contains(low, "xox") {
+		t.Fatalf("%s carries a credential shape:\n%s", where, text)
+	}
+	for _, s := range secrets {
+		for i := 0; i+12 <= len(s); i++ {
+			if strings.Contains(text, s[i:i+12]) {
+				t.Fatalf("%s carries part of a secret (%q):\n%s", where, s[i:i+12], text)
+			}
+		}
+	}
+}
+
+// Rule: with realistic tokens long enough to be cut by truncation, no
+// error carries a token, a truncated piece of one or a Bearer header, even
+// when Slack echoes them in error, errors[].message and errors[].pointer.
+// Kept: the error code a caller acts on still reads first.
+func TestRedactionLongTokens(t *testing.T) {
+	if len(longBotToken) < 57 || len(longAccessToken) < 140 || len(longRefreshToken) < 140 {
+		t.Fatalf("fixtures too short: %d %d %d", len(longBotToken), len(longAccessToken), len(longRefreshToken))
+	}
+	all := []string{longBotToken, longAccessToken, longRefreshToken}
+	f := slacktest.New()
+	defer f.Close()
+	f.EchoAuth = true
+	f.ConfigToken, f.BotToken = "expected-config", "expected-bot"
+	c := &Client{Base: f.URL, HTTP: &http.Client{Timeout: 5 * time.Second}}
+	ctx := context.Background()
+	m, _ := Compile("hev", workspace.Workspace{Slack: &workspace.Slack{Capabilities: []string{"notify"}}})
+
+	errs := map[string]error{}
+	errs["validate"] = c.Validate(ctx, longAccessToken, "", m)
+	_, errs["create"] = c.Create(ctx, longAccessToken, m)
+	_, errs["update"] = c.Update(ctx, longAccessToken, "A0X", m)
+	_, errs["export"] = c.Export(ctx, longAccessToken, "A0X")
+	_, errs["auth.test"] = c.AuthTest(ctx, longBotToken)
+	_, errs["conversations.info"] = c.ConversationInfo(ctx, longBotToken, "C0X")
+	_, _, errs["rotate"] = c.Rotate(ctx, longRefreshToken)
+	for name, err := range errs {
+		if err == nil {
+			t.Fatalf("%s: bad token accepted", name)
+		}
+		assertNoSecret(t, name, err.Error(), all...)
+		var ae *APIError
+		if !errors.As(err, &ae) || strings.Contains(ae.Code, " ") || !strings.Contains(err.Error(), "[redacted]") {
+			t.Fatalf("%s: echo not scrubbed in place: %v", name, err)
+		}
+	}
+	if !strings.HasPrefix(errs["validate"].Error(), "slack: apps.manifest.validate: invalid_auth") ||
+		!strings.HasPrefix(errs["rotate"].Error(), "slack: tooling.tokens.rotate: invalid_refresh_token") {
+		t.Fatalf("codes lost: %v / %v", errs["validate"], errs["rotate"])
+	}
+	var ae *APIError
+	if errors.As(errs["validate"], &ae); len(ae.Details) == 0 {
+		t.Fatalf("details dropped: %v", errs["validate"])
+	}
+
+	// Through the manager: apply, rotation and health with long tokens.
+	h := newHarness(t, strings.Replace(table, "icon = \"ICON\"\n", "", 1))
+	raw, _ := os.ReadFile(h.path)
+	_ = os.WriteFile(h.path, []byte(strings.Replace(string(raw), "config_token = \"secret://slack-config-hevmind\"", "config_token = \"secret://slack-config-hevmind\"\nrefresh_token = \"secret://slack-refresh\"", 1)), 0600)
+	vals := map[string]string{"secret://slack-config-hevmind": longAccessToken, "secret://slack-bot-hev": longBotToken, "secret://slack-refresh": longRefreshToken}
+	h.m.Resolve = func(_ context.Context, ref, _ string) (string, error) { return vals[ref], nil }
+	h.fake.EchoAuth = true
+	h.fake.ConfigToken, h.fake.BotToken = "expected-config", "expected-bot"
+	_, err := h.m.Apply(ctx, h.cfg(t), "hev", false)
+	if err == nil {
+		t.Fatal("apply accepted a bad token")
+	}
+	assertNoSecret(t, "apply", err.Error(), all...)
+	if got := h.fake.Methods(); !slices.Contains(got, "tooling.tokens.rotate") {
+		t.Fatalf("rotation not exercised: %v", got)
+	}
+	hl := h.m.Health(ctx, h.cfg(t).Workspaces["hev"].Slack)
+	out, _ := json.Marshal(hl)
+	if hl.Token != "rejected" {
+		t.Fatalf("health: %s", out)
+	}
+	assertNoSecret(t, "health", string(out), all...)
+}
+
+// Rule: Redact scrubs Bearer headers and Slack token shapes it was not told
+// about, as well as named values. Kept: text with no credential is returned
+// unchanged, including words like "bearer" alone and "xox" without a token.
+func TestRedactScrubsShapes(t *testing.T) {
+	refused := []string{
+		"invalid_auth for Bearer short-tok",
+		"invalid_auth for authorization: bearer abc.def",
+		"echo " + longBotToken[:40],
+		"echo " + longAccessToken[:30],
+		"echo " + longRefreshToken[:20],
+		"echo xoxp-1-2-3",
+	}
+	for _, msg := range refused {
+		got := Redact(errors.New(msg)).Error()
+		if strings.Contains(strings.ToLower(got), "bearer") || strings.Contains(got, "xox") || !strings.Contains(got, "[redacted]") {
+			t.Fatalf("%q -> %q", msg, got)
+		}
+	}
+	if got := Redact(errors.New("named sec-value-123"), "sec-value-123").Error(); got != "named [redacted]" {
+		t.Fatalf("named secret: %q", got)
+	}
+	kept := errors.New("slack: apps.manifest.validate: invalid_manifest (/display_information/name: too long)")
+	if Redact(kept) != kept {
+		t.Fatal("clean error rewritten")
+	}
+}
+
 // Rule: responses are size-bounded.
 func TestResponseLimit(t *testing.T) {
 	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

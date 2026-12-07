@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/hev/kit/internal/redact"
 )
 
 // APIEnv overrides the Web API base URL (a fake server in tests). It is the
@@ -85,22 +87,29 @@ type redacted struct {
 func (r redacted) Error() string { return r.msg }
 func (r redacted) Unwrap() error { return r.err }
 
-// Redact returns err with each secret's value replaced.
+// scrub replaces each secret value, any Bearer header and any Slack token in
+// s. It runs before any truncation so a cut never keeps part of a secret.
+func scrub(s string, secrets ...string) string {
+	for _, v := range secrets {
+		if len(v) >= 8 {
+			s = strings.ReplaceAll(s, v, "[redacted]")
+		}
+	}
+	return redact.SlackCredentials(s)
+}
+
+// Redact returns err with each secret's value, Bearer header and Slack token
+// replaced.
 func Redact(err error, secrets ...string) error {
 	if err == nil {
 		return nil
 	}
 	msg := err.Error()
-	changed := false
-	for _, s := range secrets {
-		if len(s) >= 8 && strings.Contains(msg, s) {
-			msg, changed = strings.ReplaceAll(msg, s, "[redacted]"), true
-		}
-	}
-	if !changed {
+	clean := scrub(msg, secrets...)
+	if clean == msg {
 		return err
 	}
-	return redacted{msg: msg, err: err}
+	return redacted{msg: clean, err: err}
 }
 
 type answer struct {
@@ -121,7 +130,11 @@ func (c *Client) client() *http.Client {
 
 // call posts a form (or a prepared body) to method and decodes the answer
 // into out, which must embed answer's fields.
-func (c *Client) call(ctx context.Context, method, token, contentType string, body []byte, out any) error {
+//
+// secrets are values beyond token (a refresh token in the body) that must
+// not survive in an error Slack echoes back.
+func (c *Client) call(ctx context.Context, method, token, contentType string, body []byte, out any, secrets ...string) error {
+	secrets = append([]string{token}, secrets...)
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Base+"/"+method, bytes.NewReader(body))
@@ -135,7 +148,7 @@ func (c *Client) call(ctx context.Context, method, token, contentType string, bo
 	resp, err := c.client().Do(req)
 	if err != nil {
 		// A url.Error names the URL, never the header or body.
-		return Redact(fmt.Errorf("slack: %s: %w", method, err), token)
+		return Redact(fmt.Errorf("slack: %s: %w", method, err), secrets...)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
@@ -156,18 +169,26 @@ func (c *Client) call(ctx context.Context, method, token, contentType string, bo
 		return fmt.Errorf("slack: %s: invalid response", method)
 	}
 	if !a.OK {
-		e := &APIError{Method: method, Code: oneLine(a.Error, 80)}
+		// Scrub, then truncate: cutting first would keep a token's prefix
+		// that no longer matches the value.
+		// Slack's code is one word; anything after it (a proxy or fake
+		// echoing the request) is a detail, so IsCode still matches.
+		code, rest, _ := strings.Cut(oneLine(scrub(a.Error, secrets...), 1<<12), " ")
+		e := &APIError{Method: method, Code: oneLine(code, 80)}
+		if rest != "" {
+			e.Details = append(e.Details, oneLine(rest, 160))
+		}
 		for i, d := range a.Errors {
 			if i == 8 {
 				break
 			}
-			msg := oneLine(d.Message, 160)
+			msg := oneLine(scrub(d.Message, secrets...), 160)
 			if d.Pointer != "" {
-				msg = oneLine(d.Pointer, 80) + ": " + msg
+				msg = oneLine(scrub(d.Pointer, secrets...), 80) + ": " + msg
 			}
 			e.Details = append(e.Details, msg)
 		}
-		return Redact(e, token)
+		return e
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -185,8 +206,8 @@ func oneLine(s string, limit int) string {
 	return s
 }
 
-func (c *Client) form(ctx context.Context, method, token string, v url.Values, out any) error {
-	return c.call(ctx, method, token, "application/x-www-form-urlencoded", []byte(v.Encode()), out)
+func (c *Client) form(ctx context.Context, method, token string, v url.Values, out any, secrets ...string) error {
+	return c.call(ctx, method, token, "application/x-www-form-urlencoded", []byte(v.Encode()), out, secrets...)
 }
 
 // Rotate exchanges an App Configuration refresh token (xoxe-...) for a
@@ -197,7 +218,7 @@ func (c *Client) Rotate(ctx context.Context, refresh string) (access, nextRefres
 		Token        string `json:"token"`
 		RefreshToken string `json:"refresh_token"`
 	}
-	if err := c.form(ctx, "tooling.tokens.rotate", "", url.Values{"refresh_token": {refresh}}, &out); err != nil {
+	if err := c.form(ctx, "tooling.tokens.rotate", "", url.Values{"refresh_token": {refresh}}, &out, refresh); err != nil {
 		return "", "", Redact(err, refresh)
 	}
 	if out.Token == "" {

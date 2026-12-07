@@ -51,8 +51,9 @@ type Fake struct {
 	PermissionsUpdated bool
 	// IconError, when set, makes apps.icon.set fail with that code.
 	IconError string
-	// EchoAuth, when set, makes every error echo the Authorization header,
-	// to prove callers redact what the server sends back.
+	// EchoAuth, when set, makes every error echo the Authorization header
+	// and any refresh_token sent, in error, errors[].message and
+	// errors[].pointer, to prove callers redact what the server sends back.
 	EchoAuth bool
 	Calls    []Call
 	next     int
@@ -132,7 +133,9 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	fail := func(code string) {
 		out := map[string]any{"ok": false, "error": code}
 		if f.EchoAuth {
-			out["error"] = code + " for " + r.Header.Get("Authorization")
+			echo := r.Header.Get("Authorization") + " " + call.Form.Get("refresh_token")
+			out["error"] = code + " for " + echo
+			out["errors"] = []map[string]string{{"message": "rejected credential " + echo, "pointer": "/" + echo}}
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	}

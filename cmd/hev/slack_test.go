@@ -252,3 +252,64 @@ func TestSlackCLIRefusesRawToken(t *testing.T) {
 		t.Fatalf("called Slack: %v", c.fake.Methods())
 	}
 }
+
+// Rule: the hev slack CLI, pointed at Slack through HEV_SLACK_API_URL and
+// NewClient (not a test Base override), prints no token, piece of a token or
+// Bearer header when Slack echoes realistic-length credentials back. Kept:
+// the error still names the Slack code, and status still reports the
+// rejected bot token.
+func TestSlackCLIRedactsLongTokensViaAPIEnv(t *testing.T) {
+	bot := strings.Join([]string{"xoxb", "1234567890123", "1234567890123", "AbCdEfGhIjKlMnOpQrStUvWx"}, "-")
+	access := strings.Join([]string{"xoxe.xoxp", "1", strings.Repeat("Mi0yLTEyMzQ1Njc4OTAxMi0", 6) + "zZ9"}, "-")
+	refresh := strings.Join([]string{"xoxe", "1", strings.Repeat("My0xLTEyMzQ1Njc4OTAxMi0", 6) + "yY8"}, "-")
+	if len(bot) < 57 || len(access) < 140 || len(refresh) < 140 {
+		t.Fatal("fixtures too short")
+	}
+	c := newSlackCLI(t, "")
+	raw, _ := os.ReadFile(c.config)
+	_ = os.WriteFile(c.config, []byte(strings.Replace(string(raw), `config_token = "secret://slack-config-hevmind"`, `config_token = "secret://slack-config-hevmind"`+"\n"+`refresh_token = "secret://slack-refresh"`, 1)), 0600)
+	c.fake.EchoAuth = true
+	c.fake.ConfigToken, c.fake.BotToken = "expected-config", "expected-bot"
+	t.Setenv(slackapi.APIEnv, c.fake.URL)
+	vals := map[string]string{"secret://slack-config-hevmind": access, "secret://slack-bot-hev": bot, "secret://slack-refresh": refresh}
+	newSlackManager = func() *slackapi.Manager {
+		m := slackapi.DefaultManager()
+		m.ConfigPath = c.config
+		m.Resolve = func(_ context.Context, ref, _ string) (string, error) { return vals[ref], nil }
+		return m
+	}
+	check := func(args []string, text string) {
+		t.Helper()
+		low := strings.ToLower(text)
+		if strings.Contains(low, "bearer") || strings.Contains(low, "xox") {
+			t.Fatalf("hev slack %v printed a credential shape:\n%s", args, text)
+		}
+		for _, s := range []string{bot, access, refresh} {
+			for i := 0; i+12 <= len(s); i++ {
+				if strings.Contains(text, s[i:i+12]) {
+					t.Fatalf("hev slack %v printed part of a secret:\n%s", args, text)
+				}
+			}
+		}
+	}
+	args := []string{"apply", "-w", "hev"}
+	out, err := c.run(args...)
+	if err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("apply with bad tokens: %v\n%s", err, out)
+	}
+	check(args, out+err.Error())
+	if got := c.fake.Methods(); len(got) == 0 || !slices.Contains(got, "tooling.tokens.rotate") {
+		t.Fatalf("NewClient did not reach HEV_SLACK_API_URL with rotation: %v", got)
+	}
+	for _, args := range [][]string{{"status", "-w", "hev"}, {"status", "-w", "hev", "--json"}} {
+		out, err := c.run(args...)
+		text := out
+		if err != nil {
+			text += err.Error()
+		}
+		check(args, text)
+		if !strings.Contains(out, "rejected") {
+			t.Fatalf("hev slack %v: rejected token not reported:\n%s", args, out)
+		}
+	}
+}
