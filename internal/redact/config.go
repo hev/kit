@@ -21,6 +21,20 @@ func PublicTokens(value string) string {
 	return publicToken.ReplaceAllString(value, "[REDACTED]")
 }
 
+// Slack credential shapes: an Authorization header and every Slack token
+// form (xoxb-, xoxp-, xoxe-, xoxe.xoxp-, ...).
+var (
+	bearerHeader = regexp.MustCompile(`(?i)(authorization:\s*)?bearer\s+\S+`)
+	slackToken   = regexp.MustCompile(`xox[a-z.-]+-[A-Za-z0-9._-]+`)
+)
+
+// SlackCredentials removes Bearer headers and Slack tokens from text a
+// server sent back. Run it before truncating, so no token prefix survives.
+func SlackCredentials(value string) string {
+	value = bearerHeader.ReplaceAllString(value, "[redacted]")
+	return slackToken.ReplaceAllString(value, "[redacted]")
+}
+
 // ConfigSecret masks a configured credential, including malformed values.
 func ConfigSecret(value string) string {
 	if value == "" {

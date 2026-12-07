@@ -91,11 +91,11 @@ func runAttentionAt(m Meta, r Result, attempt string) (attention.Notice, bool) {
 		if halt == "" {
 			halt = attempt
 		}
-		return attention.New(attention.KindNeedsYou, attention.SourceSteer, host, m.Name, run+"|halt|"+halt, state, "halt escalated to a hard stop", links).For(requester(m)), true
+		return attention.New(attention.KindNeedsYou, attention.SourceSteer, host, m.Name, run+"|halt|"+halt, state, "halt escalated to a hard stop", links).For(requester(m)).In(workspaceOfRun(m.WorkspaceName)), true
 	case r.Halted, r.Stopped && !r.Timeout:
 		return attention.Notice{}, false
 	case state == "needs-review" && r.Outcome == OutcomeNeedsDecision:
-		return attention.New(attention.KindNeedsYou, attention.SourceRun, host, m.Name, decisionSubject(run, r.Key, r.Question), state, outcomeSummary(r), links).For(requester(m)), true
+		return attention.New(attention.KindNeedsYou, attention.SourceRun, host, m.Name, decisionSubject(run, r.Key, r.Question), state, outcomeSummary(r), links).For(requester(m)).In(workspaceOfRun(m.WorkspaceName)), true
 	}
 	text := ""
 	switch state {
@@ -115,7 +115,7 @@ func runAttentionAt(m Meta, r Result, attempt string) (attention.Notice, bool) {
 	default:
 		return attention.Notice{}, false
 	}
-	return attention.New(attention.KindDone, attention.SourceRun, host, m.Name, run+"|"+attempt+"|"+state, state, text, links).For(requester(m)), true
+	return attention.New(attention.KindDone, attention.SourceRun, host, m.Name, run+"|"+attempt+"|"+state, state, text, links).For(requester(m)).In(workspaceOfRun(m.WorkspaceName)), true
 }
 
 // decisionSubject is the dedupe key of an open decision: what it is about
@@ -165,7 +165,7 @@ func noticeRepeatEnd(dir string, m Meta, r Result, reason string) {
 		return
 	}
 	key := runLineage(m) + "|end|" + reason
-	emitAttention(attention.New(attention.KindDone, attention.SourceRun, attentionHost(m.Host), m.Name, key, "done", "repeat ended: "+reason, attention.Links{PR: r.PR, Run: runShowLink(m)}).For(requester(m)), dir)
+	emitAttention(attention.New(attention.KindDone, attention.SourceRun, attentionHost(m.Host), m.Name, key, "done", "repeat ended: "+reason, attention.Links{PR: r.PR, Run: runShowLink(m)}).For(requester(m)).In(workspaceOfRun(m.WorkspaceName)), dir)
 }
 
 // noticeAdmissionFailure emits the notice for a queued run whose admission
@@ -223,7 +223,7 @@ func noticeRunReady(dir string, m Meta, r Result) {
 		return
 	}
 	key := runLineage(m) + "|ready|" + r.Head
-	emitAttention(attention.New(attention.KindReady, attention.SourceRun, attentionHost(m.Host), m.Name, key, "ready", "PR ready: green CI and a PASS review", attention.Links{PR: r.PR, Run: runShowLink(m)}).For(requester(m)), dir)
+	emitAttention(attention.New(attention.KindReady, attention.SourceRun, attentionHost(m.Host), m.Name, key, "ready", "PR ready: green CI and a PASS review", attention.Links{PR: r.PR, Run: runShowLink(m)}).For(requester(m)).In(workspaceOfRun(m.WorkspaceName)), dir)
 }
 
 // orchestratorSource names an orchestrator's flavour.
@@ -244,7 +244,7 @@ func orchestratorAttention(s OrchestratorSpec, kind, key, state, text string) *a
 		return nil
 	}
 	link := "hev orchestrate show " + s.Name
-	n := attention.New(kind, orchestratorSource(s.Name), noticeHost(s), s.Name, key, state, text, attention.Links{Run: link}).For(orchestratorRequester(s.Name))
+	n := attention.New(kind, orchestratorSource(s.Name), noticeHost(s), s.Name, key, state, text, attention.Links{Run: link}).For(orchestratorRequester(s.Name)).In(workspaceOfRun(s.WorkspaceName))
 	return &n
 }
 

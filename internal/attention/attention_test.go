@@ -506,3 +506,25 @@ func TestDeliveryMissVersusUncertain(t *testing.T) {
 		}
 	})
 }
+
+// Rule: a chat.postMessage failure that echoes the Authorization header or a
+// token keeps only the code; no token, piece of one or Bearer header
+// survives. Kept: a plain code reads exactly as Slack sent it.
+func TestSlackPostErrorScrubsEcho(t *testing.T) {
+	tok := strings.Join([]string{"xoxb", "1234567890123", "1234567890123", "AbCdEfGhIjKlMnOpQrStUvWx"}, "-")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := json.Marshal(map[string]any{"ok": false, "error": "invalid_auth for " + r.Header.Get("Authorization") + " " + tok})
+		w.Write(body)
+	}))
+	defer srv.Close()
+	_, _, err := SlackHTTP{Base: srv.URL}.Post(context.Background(), SlackMessage{Token: tok, Channel: "C1", Text: "hi"})
+	if err == nil || err.Error() != "slack: invalid_auth" {
+		t.Fatalf("%v", err)
+	}
+	if got := slackError("channel_not_found"); got.Code != "channel_not_found" {
+		t.Fatalf("plain code changed: %q", got.Code)
+	}
+	if got := slackError(tok[:30]); strings.Contains(got.Code, "xox") {
+		t.Fatalf("token prefix kept: %q", got.Code)
+	}
+}
