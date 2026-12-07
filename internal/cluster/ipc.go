@@ -87,6 +87,7 @@ func serveConn(ctx context.Context, s *Service, c net.Conn) {
 	case "status":
 		st := s.Status()
 		r.Status = &st
+		r.Members = s.Members()
 	case "ls":
 		r.Members = s.Members()
 	case "cron-members", "service-members":

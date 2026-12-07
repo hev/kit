@@ -316,3 +316,175 @@ traces_namespace = "cloud-scoped"
 		}
 	}
 }
+
+func TestPrimaryCaptureExcludesNonDefaultWorkspacesAndProfiles(t *testing.T) {
+	t.Setenv("HEVD_HOST", "macbook")
+	_, primaryRoot := isolate(t, `
+[capture]
+instructions = true
+
+[workspaces.hev]
+dir = "~/workspace"
+
+[workspaces.bcc]
+dir = "~/workspace/clients/bristlecone"
+hosts = ["win-oven"]
+login = "own"
+
+[workspaces.bcc.subscriptions]
+claude_config_dir = "~/.local/share/client-agent/bcc/claude"
+
+[workspaces.bcc.layer]
+traces_namespace = "bcc-traces"
+`)
+	home, _ := os.UserHomeDir()
+	hevRepo := filepath.Join(home, "workspace", "kit")
+	bccRepo := filepath.Join(home, "workspace", "clients", "bristlecone")
+	for _, dir := range []string{filepath.Join(hevRepo, ".git"), filepath.Join(bccRepo, ".git")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(hevRepo, "AGENTS.md"), []byte("hev-instruction-canary\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bccRepo, "AGENTS.md"), []byte("bcc-secret-instruction-canary\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reload config after local directories exist on this FOH host.
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. hev session under ~/workspace/kit in shared ~/.claude/projects (MUST be kept by primary).
+	captureTranscript(t, filepath.Join(home, ".claude"), "hev-kit-session", hevRepo)
+
+	// 2. bcc session under ~/workspace/clients/bristlecone sitting in shared ~/.claude/projects,
+	// including a follow-up turn without cwd (MUST be refused by primary, captured by bcc).
+	sharedProject := filepath.Join(home, ".claude", "projects", "shared-bristlecone")
+	if err := os.MkdirAll(sharedProject, 0700); err != nil {
+		t.Fatal(err)
+	}
+	bccSharedTurns := fmt.Sprintf(
+		`{"type":"user","uuid":"u1","sessionId":"bcc-in-shared-claude","timestamp":"2026-11-22T10:00:00Z","cwd":%q,"message":{"role":"user","content":"bcc confidential shared prompt"}}`+"\n"+
+			`{"type":"assistant","uuid":"u2","sessionId":"bcc-in-shared-claude","timestamp":"2026-11-22T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"bcc confidential follow-up without cwd"}]}}`+"\n",
+		bccRepo,
+	)
+	if err := os.WriteFile(filepath.Join(sharedProject, "bcc-in-shared-claude.jsonl"), []byte(bccSharedTurns), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. bcc session inside subscription profile ~/.local/share/client-agent/bcc/claude (even with empty cwd).
+	subProfile := filepath.Join(home, ".local", "share", "client-agent", "bcc", "claude")
+	captureTranscript(t, subProfile, "bcc-sub-profile-session", "")
+
+	// 4. Direct unit check on primaryFilterTurns for transcripts originating from
+	// ~/.hev/workspaces/bcc/harnesses/claude (even if cwd is empty or ~/workspace/kit).
+	ownHarnessTranscript := filepath.Join(home, ".hev", "workspaces", "bcc", "harnesses", "claude", "projects", "p", "s.jsonl")
+	filter := primaryFilterTurns(cfg.workspaces)
+	if filter == nil {
+		t.Fatal("expected non-nil primaryFilterTurns when bcc workspace is configured")
+	}
+	filtered := filter([]trace.Turn{
+		{SessionID: "hev-kept", Workdir: hevRepo, SourcePath: filepath.Join(home, ".claude", "projects", "p", "hev.jsonl")},
+		{SessionID: "bcc-harness-refused", Workdir: "", SourcePath: ownHarnessTranscript},
+		{SessionID: "bcc-cwd-refused", Workdir: bccRepo, SourcePath: filepath.Join(home, ".claude", "projects", "p", "bcc.jsonl")},
+		{SessionID: "bcc-cwd-refused", Workdir: "", SourcePath: filepath.Join(home, ".claude", "projects", "p", "bcc.jsonl")},
+	})
+	if len(filtered) != 1 || filtered[0].SessionID != "hev-kept" {
+		t.Fatalf("primaryFilterTurns failed both-sided check: got %+v", filtered)
+	}
+
+	done, stop := startCaptureFixture(t, cfg, home, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	awaitCaptureStatus(t, done, func(s Status) bool {
+		return len(s.Targets) == 2 && !s.Targets[0].LastRun.IsZero() && !s.Targets[1].LastRun.IsZero()
+	})
+	status, err := ReadStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+
+	if status.Targets[0].Name != "primary" || status.Targets[0].LastError != "" {
+		t.Fatalf("primary capture failed: %+v", status.Targets[0])
+	}
+	if status.Targets[1].Name != "bcc" || status.Targets[1].LastError != "" {
+		t.Fatalf("bcc local archive capture failed: %+v", status.Targets[1])
+	}
+
+	// Primary archive (hev-traces) MUST contain hev-kit-session and hev instructions,
+	// and MUST NOT contain any bcc session ID, bcc prompt text, or bcc instruction canary
+	// anywhere in sessions/, blocks/, chunks/, index.jsonl, or instructions.jsonl.
+	primaryArchive := filepath.Join(primaryRoot, "hev-traces")
+	primaryIndex, err := os.ReadFile(filepath.Join(primaryArchive, "index.jsonl"))
+	if err != nil {
+		t.Fatalf("read primary index.jsonl: %v", err)
+	}
+	if !strings.Contains(string(primaryIndex), `"hev-kit-session"`) {
+		t.Fatalf("primary archive missed hev session: %s", primaryIndex)
+	}
+	foundHevInstruction := false
+	err = filepath.WalkDir(primaryArchive, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		if strings.Contains(text, "hev-instruction-canary") {
+			foundHevInstruction = true
+		}
+		for _, forbidden := range []string{
+			"bcc-in-shared-claude",
+			"bcc-sub-profile-session",
+			"bcc confidential",
+			"bcc-secret-instruction-canary",
+		} {
+			if strings.Contains(text, forbidden) {
+				t.Fatalf("primary archive file %s leaked %q:\n%s", p, forbidden, text)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !foundHevInstruction {
+		t.Fatalf("primary archive missed hev instruction capture")
+	}
+
+	// Workspace local archive (~/.hev/workspaces/bcc/archive/bcc-traces) MUST contain bcc sessions
+	// and MUST NOT contain hev-kit-session, even though bcc.Hosts only lists remote ["win-oven"].
+	bccArchiveIndex := filepath.Join(home, ".hev", "workspaces", "bcc", "archive", "bcc-traces", "index.jsonl")
+	bccIndex, err := os.ReadFile(bccArchiveIndex)
+	if err != nil {
+		t.Fatalf("read bcc isolated archive index: %v", err)
+	}
+	for _, want := range []string{"bcc-in-shared-claude", "bcc-sub-profile-session"} {
+		if !strings.Contains(string(bccIndex), want) {
+			t.Fatalf("bcc isolated archive missed %q:\n%s", want, bccIndex)
+		}
+	}
+	if strings.Contains(string(bccIndex), "hev-kit-session") {
+		t.Fatalf("bcc isolated archive leaked hev session:\n%s", bccIndex)
+	}
+}
+
+func TestWorkspaceCaptureSkipsRemoteWorkspaceWithoutLocalDir(t *testing.T) {
+	t.Setenv("HEVD_HOST", "oven")
+	cfg, _ := isolate(t, `
+[workspaces.bcc]
+dir = "~/workspace/clients/bristlecone"
+hosts = ["win-oven"]
+
+[workspaces.bcc.layer]
+traces_namespace = "bcc-traces"
+`)
+	if len(cfg.captureTargets) != 0 {
+		t.Fatalf("expected remote-only workspace without local dir on oven to be skipped, got %+v", cfg.captureTargets)
+	}
+}

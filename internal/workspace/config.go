@@ -5,12 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
+	"github.com/hev/kit/internal/secrets"
 )
 
 const Default = "hev"
@@ -37,9 +42,25 @@ type Layer struct {
 }
 
 type Cluster struct {
-	Seeds   []string `toml:"seeds,omitempty" json:"seeds,omitempty"`
-	KeyRef  string   `toml:"key_op_ref,omitempty" json:"-"`
-	Network string   `toml:"network,omitempty" json:"network,omitempty"`
+	Bind          string   `toml:"bind,omitempty" json:"bind,omitempty"`
+	Advertise     string   `toml:"advertise,omitempty" json:"advertise,omitempty"`
+	Seeds         []string `toml:"seeds,omitempty" json:"seeds,omitempty"`
+	KeyRef        string   `toml:"key_op_ref,omitempty" json:"-"`
+	AltKeyRef     string   `toml:"key_ref,omitempty" json:"-"`
+	Network       string   `toml:"network,omitempty" json:"network,omitempty"`
+	Name          string   `toml:"name,omitempty" json:"name,omitempty"`
+	AllowWildcard bool     `toml:"allow_wildcard,omitempty" json:"allow_wildcard,omitempty"`
+}
+
+func (c Cluster) EffectiveKeyRef() string {
+	if ref := strings.TrimSpace(c.KeyRef); ref != "" {
+		return ref
+	}
+	return strings.TrimSpace(c.AltKeyRef)
+}
+
+func (c Cluster) Configured() bool {
+	return c.Bind != "" || c.Advertise != "" || len(c.Seeds) > 0 || c.EffectiveKeyRef() != "" || c.Network != "" || c.Name != "" || c.AllowWildcard
 }
 
 // TraceCapture holds the flat trace target settings on a workspace.
@@ -88,6 +109,8 @@ type Config struct {
 	ActiveWorkspace string               `toml:"active_workspace"`
 	Workspaces      map[string]Workspace `toml:"workspaces"`
 	Pick            Picker               `toml:"pick"`
+	// Cluster is the optional top-level [cluster] table; Update never rewrites it.
+	Cluster Cluster `toml:"cluster"`
 	// Slack is the top-level [slack] table (org App Configuration tokens).
 	// Update never rewrites it.
 	Slack SlackOrgs `toml:"slack"`
@@ -121,6 +144,9 @@ func Read(path string) (Config, error) {
 		cfg.Workspaces[Default] = w
 	}
 	if err := validateStorage(cfg.Workspaces); err != nil {
+		return cfg, err
+	}
+	if err := validateClusters(cfg.Workspaces, cfg.Cluster); err != nil {
 		return cfg, err
 	}
 	return cfg, validateSlack(cfg.Workspaces, cfg.Slack)
@@ -167,6 +193,9 @@ func edit(path string, change func(*Config) error) error {
 		return err
 	}
 	if err := validateStorage(cfg.Workspaces); err != nil {
+		return err
+	}
+	if err := validateClusters(cfg.Workspaces, cfg.Cluster); err != nil {
 		return err
 	}
 	if err := validateSlack(cfg.Workspaces, cfg.Slack); err != nil {
@@ -331,6 +360,132 @@ func validateStorage(entries map[string]Workspace) error {
 		}
 	}
 	return nil
+}
+
+func validateClusters(entries map[string]Workspace, top Cluster) error {
+	if top.KeyRef != "" && top.AltKeyRef != "" && strings.TrimSpace(top.KeyRef) != strings.TrimSpace(top.AltKeyRef) {
+		return errors.New("conflicting cluster key references")
+	}
+	keys := make(map[string]string)
+	claimKey := func(owner, ref string) error {
+		if !validClusterKeyRef(ref) {
+			return errors.New("cluster key reference must use a secret URI scheme")
+		}
+		aliases := []string{ref}
+		if expanded, err := secrets.ExpandRef(ref); err == nil && expanded != "" && expanded != ref {
+			aliases = append(aliases, expanded)
+		}
+		for _, alias := range aliases {
+			if prev, exists := keys[alias]; exists && prev != owner {
+				return fmt.Errorf("workspace boundary: %q and %q share a cluster key reference", prev, owner)
+			}
+		}
+		for _, alias := range aliases {
+			keys[alias] = owner
+		}
+		return nil
+	}
+	if topRef := top.EffectiveKeyRef(); topRef != "" {
+		if err := claimKey(Default, topRef); err != nil {
+			return err
+		}
+	}
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		c := entries[name].Cluster
+		if !c.Configured() {
+			continue
+		}
+		if c.KeyRef != "" && c.AltKeyRef != "" && strings.TrimSpace(c.KeyRef) != strings.TrimSpace(c.AltKeyRef) {
+			return fmt.Errorf("conflicting cluster key references for workspace %q", name)
+		}
+		ref := c.EffectiveKeyRef()
+		if ref == "" {
+			return fmt.Errorf("cluster key_op_ref is required for workspace %q", name)
+		}
+		if err := claimKey(name, ref); err != nil {
+			return err
+		}
+		if c.Bind != "" {
+			if _, err := validateClusterAddress(c.Bind, c.AllowWildcard); err != nil {
+				return err
+			}
+		}
+		if c.Advertise != "" {
+			if port, err := validateClusterAddress(c.Advertise, false); err != nil || port == 0 {
+				return errors.New("invalid cluster advertise address")
+			}
+		}
+		if len(c.Seeds) > 64 {
+			return errors.New("too many cluster seeds")
+		}
+		for _, seed := range c.Seeds {
+			if port, err := validateClusterAddress(seed, false); err != nil || port == 0 {
+				return errors.New("invalid cluster seed address")
+			}
+		}
+		if c.Name != "" && !validClusterIdentifier(c.Name) {
+			return errors.New("invalid cluster name (maximum 64 bytes)")
+		}
+		if c.Network != "" && !validClusterNetwork(c.Network) {
+			return fmt.Errorf("invalid cluster network for workspace %q", name)
+		}
+	}
+	return nil
+}
+
+func validClusterKeyRef(ref string) bool {
+	if len(ref) == 0 || len(ref) > 512 || strings.ContainsAny(ref, "\r\n\t \x00") {
+		return false
+	}
+	scheme, rest, ok := strings.Cut(ref, "://")
+	if !ok || strings.TrimSpace(rest) == "" {
+		return false
+	}
+	switch scheme {
+	case "op", "azkv", "secret", "env":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateClusterAddress(addr string, allowWildcard bool) (int, error) {
+	host, portText, err := net.SplitHostPort(addr)
+	ip := net.ParseIP(host)
+	port, portErr := strconv.Atoi(portText)
+	if err != nil || portErr != nil || ip == nil || port < 0 || port > 65535 || (!allowWildcard && ip.IsUnspecified()) {
+		return 0, errors.New("cluster requires an explicit IP:port; wildcard requires allow_wildcard")
+	}
+	return port, nil
+}
+
+func validClusterIdentifier(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func validClusterNetwork(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		if r <= ' ' || r > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func namespaceWithin(namespace, base string) bool {

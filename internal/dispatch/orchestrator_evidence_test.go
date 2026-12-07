@@ -28,7 +28,11 @@ func TestOrchestratorSnapshotRequiresScopedHosts(t *testing.T) {
 			t.Setenv("HEV_ORDERS_DIR", t.TempDir())
 			path := filepath.Join(t.TempDir(), "config.toml")
 			t.Setenv("HEV_CONFIG", path)
-			if err := os.WriteFile(path, []byte("[workspaces.client]\nlogin = 'own'\nhosts = ['client']\n[workspaces.restricted]\nhosts = ['test-host', 'mini']\n"), 0600); err != nil {
+			configTOML := "[workspaces.client]\nlogin = 'own'\nhosts = ['client']\n"
+			if tc.name == "workspace host" {
+				configTOML += "[workspaces.restricted]\nhosts = ['test-host', 'mini']\n"
+			}
+			if err := os.WriteFile(path, []byte(configTOML), 0600); err != nil {
 				t.Fatal(err)
 			}
 			s, err := ParseOrchestrator("---\nkind: orchestrator\nname: test\ngoal: Observe work\nreply: owner\nmanages: {" + tc.scope + ", repos: [kit]}\n---\n")

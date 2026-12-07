@@ -10,10 +10,23 @@ import (
 	"text/tabwriter"
 
 	"github.com/hev/kit/internal/cluster"
+	"github.com/hev/kit/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
-const clusterHint = "Cluster is disabled; add [cluster] with bind and key_ref to ~/.hev/config.toml (or HEV_CONFIG)."
+const clusterHint = "Cluster is disabled; add [cluster] or [workspaces.<name>.cluster] with bind and key_ref/key_op_ref to ~/.hev/config.toml (or HEV_CONFIG)."
+
+const clusterWorkspaceHelp = `Workspace scoping:
+  - Isolated ring ([workspaces.<name>.cluster] with key_op_ref, seeds, network):
+    hosts in that workspace join a separate SWIM ring with its own encryption
+    key. Running cluster ls or status on a member of that ring reports the
+    isolated ring; running from a front-of-house host on another ring reports
+    an isolated non-member view without leaking this host's ring.
+  - Shared ring ([cluster] without [workspaces.<name>.cluster]):
+    cluster ls, owners, and status filter members, counts, rolling windows, and
+    counters to hosts allowed by the selected workspace (excluding hosts
+    claimed exclusively by other active workspaces). cluster join and leave
+    remain refused outside the selected workspace's host boundary.`
 
 func newClusterCommand() *cobra.Command {
 	root := newNodesCommand()
@@ -39,19 +52,26 @@ func newClusterCommand() *cobra.Command {
 			var sshOnly bool
 			c.Flags().BoolVar(&sshOnly, "ssh", false, "List SSH dispatch access even when encrypted membership is configured")
 			c.Short = "List cluster members or SSH dispatch access"
-			c.Long = "List cluster members or SSH dispatch access.\n\n" + clusterOwnersHelp
+			c.Long = "List cluster members or SSH dispatch access.\n\n" + clusterOwnersHelp + "\n\n" + clusterWorkspaceHelp
 			c.RunE = func(cmd *cobra.Command, args []string) error {
 				if sshOnly {
 					return listSSH(cmd, args)
+				}
+				selected, err := currentWorkspace()
+				if err != nil {
+					return err
 				}
 				cfg, err := cluster.LoadConfig("")
 				if err != nil {
 					return err
 				}
+				if selected.Cluster.Configured() && (cfg == nil || cfg.Workspace != selected.Name) {
+					return emitClusterMembers(cmd, []cluster.Member{})
+				}
 				if cfg == nil {
 					return listSSH(cmd, args)
 				}
-				return queryCluster(cmd, "ls", "")
+				return queryCluster(cmd, "ls", "", selected, cfg)
 			}
 		}
 	}
@@ -61,7 +81,7 @@ func newClusterCommand() *cobra.Command {
 	}}
 	owners.Flags().Bool("json", false, "Print JSON")
 	root.AddCommand(owners)
-	status := &cobra.Command{Use: "status", Short: "Show encrypted hevd membership and usage status", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	status := &cobra.Command{Use: "status", Short: "Show encrypted hevd membership and usage status", Long: "Show encrypted hevd membership and usage status.\n\n" + clusterWorkspaceHelp, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return runClusterCommand(cmd, "status", "")
 	}}
 	status.Flags().Bool("json", false, "Print JSON")
@@ -79,12 +99,30 @@ func runClusterCommand(cmd *cobra.Command, action, address string) error {
 	if err != nil {
 		return err
 	}
-	if err := selected.RequireHost(selfHostLabel()); err != nil {
-		return err
+	readOnly := action == "status" || action == "owners"
+	if !readOnly {
+		if err := selected.RequireHost(selfHostLabel()); err != nil {
+			return err
+		}
 	}
 	cfg, err := cluster.LoadConfig("")
 	if err != nil {
 		return err
+	}
+	if readOnly && selected.Cluster.Configured() && (cfg == nil || cfg.Workspace != selected.Name) {
+		asJSON, _ := cmd.Flags().GetBool("json")
+		if action == "owners" {
+			totals := []clusterOwnerTotal{}
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(totals)
+			}
+			return printClusterOwners(cmd.OutOrStdout(), totals)
+		}
+		st := cluster.IsolatedRemoteStatus(selected.Name, selected.Cluster.Network)
+		if asJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(st)
+		}
+		return printClusterStatus(cmd.OutOrStdout(), &st)
 	}
 	if cfg == nil {
 		cmd.SilenceUsage = true
@@ -92,7 +130,10 @@ func runClusterCommand(cmd *cobra.Command, action, address string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), clusterHint)
 		return errors.New("cluster disabled")
 	}
-	return queryCluster(cmd, action, address)
+	if !readOnly && cfg.Workspace != "" && cfg.Workspace != selected.Name {
+		return fmt.Errorf("workspace boundary: host %q cluster belongs to workspace %q", selfHostLabel(), cfg.Workspace)
+	}
+	return queryCluster(cmd, action, address, selected, cfg)
 }
 
 // clusterOwnersHelp documents the owner fields hev/shell reads.
@@ -111,26 +152,43 @@ Members refresh every 20s; owners_stale is true past 2m, and the counts are
 still shown. "owners_truncated": true means the member kept its largest 64
 owners.`
 
-func queryCluster(cmd *cobra.Command, action, address string) error {
+func emitClusterMembers(cmd *cobra.Command, members []cluster.Member) error {
+	if members == nil {
+		members = []cluster.Member{}
+	}
+	asJSON, _ := cmd.Flags().GetBool("json")
+	if asJSON {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(members)
+	}
+	return printClusterMembers(cmd.OutOrStdout(), members)
+}
+
+func queryCluster(cmd *cobra.Command, action, address string, selected workspace.Selection, cfg *cluster.Config) error {
 	wire := action
 	if action == "owners" {
 		wire = "ls"
 	}
+	local := selfHostLabel()
+	foreignIsolated := cfg != nil && cfg.Workspace != "" && cfg.Workspace != selected.Name
+	ownIsolated := cfg != nil && cfg.Workspace == selected.Name && selected.Cluster.Configured()
+
 	r, err := cluster.Query(cmd.Context(), cluster.Request{Action: wire, Address: address})
 	if err != nil {
 		return err
 	}
+	if r.Status != nil && r.Status.Workspace != "" && r.Status.Workspace != selected.Name {
+		foreignIsolated = true
+	}
 	asJSON, _ := cmd.Flags().GetBool("json")
 	switch action {
 	case "ls", "owners":
-		selected, err := currentWorkspace()
-		if err != nil {
-			return err
+		if foreignIsolated {
+			r.Members = []cluster.Member{}
+		} else if !ownIsolated {
+			r.Members = slices.DeleteFunc(r.Members, func(member cluster.Member) bool {
+				return !selected.AllowsHost(member.Name) && !(member.Self && selected.AllowsHost(local))
+			})
 		}
-		local := selfHostLabel()
-		r.Members = slices.DeleteFunc(r.Members, func(member cluster.Member) bool {
-			return !selected.AllowsHost(member.Name) && !(member.Self && selected.AllowsHost(local))
-		})
 		if r.Members == nil {
 			r.Members = []cluster.Member{}
 		}
@@ -141,15 +199,31 @@ func queryCluster(cmd *cobra.Command, action, address string) error {
 			}
 			return printClusterOwners(cmd.OutOrStdout(), totals)
 		}
-		if asJSON {
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(r.Members)
-		}
-		return printClusterMembers(cmd.OutOrStdout(), r.Members)
+		return emitClusterMembers(cmd, r.Members)
 	case "status":
-		if asJSON {
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(r.Status)
+		st := *r.Status
+		if foreignIsolated {
+			st = cluster.FilterStatus(st, r.Members, func(string) bool { return false }, false)
+			st.Workspace = selected.Name
+			st.Network = ""
+			st.Scope = "filtered"
+		} else if ownIsolated {
+			if st.Workspace == "" {
+				st.Workspace = selected.Name
+			}
+			if st.Network == "" {
+				st.Network = selected.Cluster.Network
+			}
+			st.Scope = "isolated"
+		} else if selected.HasHostScope() {
+			st = cluster.FilterStatus(st, r.Members, selected.AllowsHost, selected.AllowsHost(local))
+			st.Workspace = selected.Name
+			st.Scope = "filtered"
 		}
-		return printClusterStatus(cmd.OutOrStdout(), r.Status)
+		if asJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(&st)
+		}
+		return printClusterStatus(cmd.OutOrStdout(), &st)
 	default:
 		fmt.Fprintln(cmd.OutOrStdout(), "cluster "+action+": ok")
 		return nil
@@ -218,6 +292,20 @@ func printClusterOwners(out io.Writer, totals []clusterOwnerTotal) error {
 func printClusterStatus(out io.Writer, s *cluster.Status) error {
 	if s.Self != "" {
 		fmt.Fprintf(out, "Self: %s\n", s.Self)
+	}
+	if s.Workspace != "" || s.Scope != "" || s.Network != "" {
+		var details []string
+		if s.Scope != "" {
+			details = append(details, s.Scope)
+		}
+		if s.Network != "" {
+			details = append(details, "network: "+s.Network)
+		}
+		if len(details) > 0 {
+			fmt.Fprintf(out, "Workspace: %s (%s)\n", s.Workspace, strings.Join(details, "; "))
+		} else {
+			fmt.Fprintf(out, "Workspace: %s\n", s.Workspace)
+		}
 	}
 	fmt.Fprintf(out, "Enabled: %t; running: %t; key loaded: %t\nBound: %s\nMembers: %v\nSeed state: %s; next retry: %s\nKey retry: %s\n", s.Enabled, s.Running, s.KeyLoaded, s.Bound, s.Counts, s.SeedState, s.SeedRetry, s.KeyRetry)
 	if s.Error != "" {

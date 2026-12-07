@@ -24,6 +24,7 @@ import (
 
 type Config struct {
 	captureTargets []captureTarget
+	workspaces     workspace.Config
 	bootstrapFile  *string
 
 	ConfigPath string
@@ -429,6 +430,7 @@ func applyConfigFile(c *Config, forDaemon bool) error {
 	}
 	c.Kit = fc.Kit
 	c.Invite = fc.Invite
+	c.workspaces = normalizedWorkspaceOwners(fc.Workspaces)
 	c.captureTargets = captureTargets(fc.Capture.Targets, fc.Workspaces, c.Host)
 	if fc.Archive != nil && fc.Archive.Namespace != "" && fc.Layer.Namespace == "" {
 		c.LayerNamespace = fc.Archive.Namespace

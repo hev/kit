@@ -2,11 +2,14 @@ package cluster
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,21 +21,33 @@ type KeyLoader func(context.Context, string) ([]byte, time.Time, error)
 // CacheKeyLoader shares hevd's existing cache; no IPC recursion or direct fallback.
 func CacheKeyLoader(cache *secrets.Cache) KeyLoader {
 	return func(ctx context.Context, ref string) ([]byte, time.Time, error) {
-		uri, e := secrets.ExpandRef(ref)
-		if e != nil {
-			return nil, time.Time{}, errors.New("cluster key reference unavailable")
-		}
-		values, e := cache.ResolveAs(ctx, "hevd cluster", []secrets.Ref{{Name: "HEV_CLUSTER_KEY", URI: uri, TTL: 24 * time.Hour}})
-		if e != nil {
-			reset := secrets.CooldownReset(e)
-			for _, p := range cache.LocalStatus().Providers {
-				if p.Reset.After(reset) {
-					reset = p.Reset
-				}
+		var raw string
+		if envName, ok := strings.CutPrefix(ref, "env://"); ok {
+			if strings.TrimSpace(envName) == "" {
+				return nil, time.Time{}, errors.New("cluster key reference unavailable")
 			}
-			return nil, reset, errors.New("cluster key read failed")
+			raw = strings.TrimSpace(os.Getenv(envName))
+			if raw == "" {
+				return nil, time.Time{}, errors.New("cluster key read failed")
+			}
+		} else {
+			uri, e := secrets.ExpandRef(ref)
+			if e != nil {
+				return nil, time.Time{}, errors.New("cluster key reference unavailable")
+			}
+			values, e := cache.ResolveAs(ctx, "hevd cluster", []secrets.Ref{{Name: "HEV_CLUSTER_KEY", URI: uri, TTL: 24 * time.Hour}})
+			if e != nil {
+				reset := secrets.CooldownReset(e)
+				for _, p := range cache.LocalStatus().Providers {
+					if p.Reset.After(reset) {
+						reset = p.Reset
+					}
+				}
+				return nil, reset, errors.New("cluster key read failed")
+			}
+			raw = values["HEV_CLUSTER_KEY"]
 		}
-		b, e := base64.StdEncoding.DecodeString(values["HEV_CLUSTER_KEY"])
+		b, e := base64.StdEncoding.DecodeString(raw)
 		if e != nil || len(b) != 32 {
 			return nil, time.Time{}, errors.New("cluster key must be base64 encoding of 32 bytes")
 		}
@@ -43,6 +58,9 @@ func CacheKeyLoader(cache *secrets.Cache) KeyLoader {
 type Status struct {
 	// Self is this node's member name, as it appears in hev cluster ls.
 	Self          string                                  `json:"self"`
+	Workspace     string                                  `json:"workspace,omitempty"`
+	Network       string                                  `json:"network,omitempty"`
+	Scope         string                                  `json:"scope,omitempty"`
 	CountersReady bool                                    `json:"counters_ready"`
 	Rolling       map[string]map[string]map[string]uint64 `json:"rolling"`
 	Enabled       bool                                    `json:"enabled"`
@@ -109,9 +127,13 @@ func (s *Service) attempt(ctx context.Context, now time.Time) time.Time {
 		return s.next
 	}
 	s.error = "cluster key loading"
+	keyRef := s.cfg.KeyRef
+	if strings.TrimSpace(keyRef) == "" {
+		keyRef = s.cfg.KeyOpRef
+	}
 	s.mu.Unlock()
 	loadCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	key, reset, e := s.loader(loadCtx, s.cfg.KeyRef)
+	key, reset, e := s.loader(loadCtx, keyRef)
 	cancel()
 	s.mu.Lock()
 	if ctx.Err() != nil {
@@ -140,6 +162,13 @@ func (s *Service) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{Self: s.selfName(), Enabled: s.cfg != nil, KeyLoaded: s.keyLoaded, KeyRetry: s.next, Error: s.error, Counts: map[string]int{}, Counters: json.RawMessage(`{"v":1,"counts":{},"registers":{}}`)}
+	if s.cfg != nil {
+		st.Workspace = s.cfg.Workspace
+		st.Network = s.cfg.Network
+		if s.cfg.Workspace != "" {
+			st.Scope = "isolated"
+		}
+	}
 	if n := s.node; n != nil {
 		st.Running = true
 		n.Counters.mu.Lock()
@@ -247,4 +276,157 @@ func (s *Service) Counters() (*Counters, error) {
 		return nil, errors.New("cluster counters unavailable")
 	}
 	return s.node.Counters, nil
+}
+
+// IsolatedRemoteStatus describes a workspace's dedicated SWIM cluster when
+// inspected from a front-of-house host that is not a member of that ring.
+func IsolatedRemoteStatus(workspaceName, network string) Status {
+	return Status{
+		Workspace: workspaceName,
+		Network:   network,
+		Scope:     "isolated",
+		Enabled:   true,
+		Running:   false,
+		KeyLoaded: false,
+		SeedState: "remote workspace cluster",
+		Counts:    map[string]int{},
+		Rolling:   map[string]map[string]map[string]uint64{},
+		Counters:  json.RawMessage(`{"v":1,"counts":{},"registers":{}}`),
+	}
+}
+
+// FilterStatus scopes a Status snapshot to nodes allowed by a workspace so
+// front-of-house queries never leak foreign member names, usage, meters, or
+// counters across workspace boundaries.
+func FilterStatus(st Status, members []Member, allow func(string) bool, selfAllowed bool) Status {
+	allowedMembers := make(map[string]bool, len(members))
+	knownMembers := make(map[string]bool, len(members))
+	counts := map[string]int{}
+	allAllowed := selfAllowed
+	for _, m := range members {
+		knownMembers[m.Name] = true
+		if allow(m.Name) || (m.Self && selfAllowed) {
+			allowedMembers[m.Name] = true
+			counts[m.State]++
+		} else {
+			allAllowed = false
+		}
+	}
+	st.Counts = counts
+	nodeAllowed := func(node string) bool {
+		if allowedMembers[node] {
+			return true
+		}
+		if knownMembers[node] {
+			return false
+		}
+		return allow(node)
+	}
+	if !selfAllowed && !nodeAllowed(st.Self) {
+		st.Self = ""
+		st.Bound = ""
+		st.SeedState = ""
+		st.SeedRetry = time.Time{}
+		st.KeyRetry = time.Time{}
+		st.Error = ""
+	}
+	if st.Rolling != nil {
+		filteredRolling := map[string]map[string]map[string]uint64{}
+		for name, periods := range st.Rolling {
+			nextPeriods := map[string]map[string]uint64{}
+			nonEmpty := false
+			for period, byNode := range periods {
+				nextNodes := map[string]uint64{}
+				for node, val := range byNode {
+					if nodeAllowed(node) {
+						nextNodes[node] = val
+						nonEmpty = true
+					}
+				}
+				nextPeriods[period] = nextNodes
+			}
+			if nonEmpty {
+				filteredRolling[name] = nextPeriods
+			}
+		}
+		st.Rolling = filteredRolling
+	}
+	var cs counterState
+	if len(st.Counters) > 0 && json.Unmarshal(st.Counters, &cs) == nil {
+		filtered := counterState{
+			Version:   1,
+			Counts:    map[string]map[string]map[string]uint64{},
+			Registers: map[string]time.Time{},
+			Meters:    map[string]Meter{},
+		}
+		allowedNodes := map[string]bool{}
+		for node := range allowedMembers {
+			allowedNodes[node] = true
+		}
+		for name, windows := range cs.Counts {
+			nextWindows := map[string]map[string]uint64{}
+			for window, byNode := range windows {
+				nextNodes := map[string]uint64{}
+				for node, val := range byNode {
+					if nodeAllowed(node) {
+						nextNodes[node] = val
+						allowedNodes[node] = true
+					}
+				}
+				if len(nextNodes) > 0 {
+					nextWindows[window] = nextNodes
+				}
+			}
+			if len(nextWindows) > 0 {
+				filtered.Counts[name] = nextWindows
+			}
+		}
+		for node, u := range cs.Usage {
+			if nodeAllowed(node) {
+				if filtered.Usage == nil {
+					filtered.Usage = map[string]UsagePolicy{}
+				}
+				filtered.Usage[node] = u
+				allowedNodes[node] = true
+			}
+		}
+		for provider, m := range cs.Meters {
+			if nodeAllowed(m.Node) {
+				filtered.Meters[provider] = m
+				allowedNodes[m.Node] = true
+			}
+		}
+		if allAllowed {
+			for k, v := range cs.Registers {
+				filtered.Registers[k] = v
+			}
+			filtered.CronDeadlines = cs.CronDeadlines
+		} else {
+			hashes := make([]string, 0, len(allowedNodes))
+			for node := range allowedNodes {
+				hashes = append(hashes, fmt.Sprintf("%x", sha256.Sum256([]byte(node))))
+			}
+			for k, v := range cs.Registers {
+				if !strings.HasPrefix(k, "cool-") {
+					continue
+				}
+				for _, h := range hashes {
+					// coolKey formats "cool-<provider>-<sha256>"[:48].
+					if idx := strings.LastIndexByte(k, '-'); idx > len("cool-") {
+						suffix := k[idx+1:]
+						if len(suffix) >= 8 && strings.HasPrefix(h, suffix) {
+							filtered.Registers[k] = v
+							break
+						}
+					}
+				}
+			}
+		}
+		if raw, err := json.Marshal(filtered); err == nil {
+			st.Counters = raw
+		}
+	} else {
+		st.Counters = json.RawMessage(`{"v":1,"counts":{},"registers":{}}`)
+	}
+	return st
 }

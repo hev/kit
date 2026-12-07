@@ -286,6 +286,10 @@ key_ref = "secret://fixture"
 	if !strings.Contains(ls, "ACTIVITY") || !strings.Contains(ls, "alpha*") || !strings.Contains(ls, "2w/1i 3r 2o") {
 		t.Fatalf("human ls:\n%s", ls)
 	}
+	var unscopedSt cluster.Status
+	if json.Unmarshal([]byte(run("status", "--json")), &unscopedSt) != nil || !unscopedSt.KeyLoaded || unscopedSt.Counts["alive"] != 3 || unscopedSt.Self != "alpha" {
+		t.Fatalf("bad unscoped JSON status: %+v", unscopedSt)
+	}
 	scoped, err := os.OpenFile(config, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -308,11 +312,18 @@ key_ref = "secret://fixture"
 				t.Fatalf("%s leaked %s", name, m.Name)
 			}
 		}
+		var scopedSt cluster.Status
+		if err := json.Unmarshal([]byte(run("status", "--json")), &scopedSt); err != nil {
+			t.Fatal(err)
+		}
+		if scopedSt.Counts["alive"] != len(names) {
+			t.Fatalf("%s status alive=%d want=%d (%+v)", name, scopedSt.Counts["alive"], len(names), scopedSt)
+		}
 	}
 	t.Setenv("HEV_WORKSPACE", "")
 	var st cluster.Status
-	if json.Unmarshal([]byte(run("status", "--json")), &st) != nil || !st.KeyLoaded || st.Counts["alive"] != 3 || st.Self != "alpha" {
-		t.Fatal("bad JSON status")
+	if json.Unmarshal([]byte(run("status", "--json")), &st) != nil || !st.KeyLoaded || st.Counts["alive"] != 2 || st.Self != "alpha" {
+		t.Fatalf("bad workspace-filtered JSON status: %+v", st)
 	}
 	if !strings.Contains(status, "Self: alpha") {
 		t.Fatalf("human status:\n%s", status)
@@ -433,5 +444,272 @@ func TestClusterSSHWorkspaceInventory(t *testing.T) {
 				t.Fatalf("%s %v: expected only %s, got %s", name, args, host, out.String())
 			}
 		}
+	}
+}
+
+func TestClusterFOHStatusScopingBilateralIsolationAndWorkspaceRing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix endpoint fixture; pipe compile checked separately")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	bccKey := []byte("fedcba9876543210fedcba9876543210")
+
+	dir := testenv.SocketDir(t)
+	home := filepath.Join(dir, "home")
+	if err := os.MkdirAll(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	endpoint := filepath.Join(dir, "cluster", "foh.sock")
+	t.Setenv(cluster.EndpointEnv, endpoint)
+
+	loader := func(_ context.Context, ref string) ([]byte, time.Time, error) {
+		if ref == "secret://bcc-cluster" {
+			return bccKey, time.Time{}, nil
+		}
+		return key, time.Time{}, nil
+	}
+
+	// Shared ring with macbook (FOH), oven (hev BOH), and win-oven (bcc BOH).
+	// Using 3 live WAN nodes keeps peer fanout <= GossipNodes (2 peers, 4 transmits =
+	// 2 guaranteed rounds to every peer) while TestFilterStatusFiveNodesBothSides
+	// covers the full 5-node (macbook/mini/oven/tower/win-oven) table deterministically.
+	macbook := cluster.NewService(ctx, &cluster.Config{Bind: "127.0.0.1:0", Name: "macbook", KeyRef: "secret://hev-cluster"}, loader, cluster.LocalFacts("macbook", false, 0), nil)
+	defer macbook.Close()
+	clusterWait(t, "macbook running", func() bool { return macbook.Status().Running })
+	seeds := []string{macbook.Status().Bound}
+
+	oven := cluster.NewService(ctx, &cluster.Config{Bind: "127.0.0.1:0", Name: "oven", KeyRef: "secret://hev-cluster", Seeds: seeds}, loader, cluster.LocalFacts("oven", true, 8), nil)
+	defer oven.Close()
+	winOven := cluster.NewService(ctx, &cluster.Config{Bind: "127.0.0.1:0", Name: "win-oven", KeyRef: "secret://hev-cluster", Seeds: seeds}, loader, cluster.LocalFacts("win-oven", true, 2), nil)
+	defer winOven.Close()
+
+	all := []*cluster.Service{macbook, oven, winOven}
+	clusterWait(t, "all three alive", func() bool {
+		for _, svc := range all {
+			if svc.Status().Counts["alive"] != 3 || !svc.Status().CountersReady {
+				return false
+			}
+		}
+		return true
+	})
+
+	now := time.Now().UTC().Truncate(time.Second)
+	window := cluster.MinuteWindow(now)
+	// Publish hev-only secrets-op usage, 1password meter, and register on oven.
+	ovenCounters, err := oven.Counters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovenCounters.SetOwn("secrets-op", window, 60); err != nil {
+		t.Fatal(err)
+	}
+	if err := ovenCounters.SetUsage(cluster.UsagePolicy{At: now, Daily: map[string]int{"op": 500}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ovenCounters.SetMeter("1password", cluster.Meter{Label: "account", Limit: 5000, Used: 777, Remaining: 4223, Taken: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ovenCounters.SetMax("1password", now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Publish bcc-only secrets-azkv usage on win-oven.
+	winCounters, err := winOven.Counters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := winCounters.SetOwn("secrets-azkv", window, 13); err != nil {
+		t.Fatal(err)
+	}
+	if err := winCounters.SetUsage(cluster.UsagePolicy{At: now, Daily: map[string]int{"azkv": 200}}); err != nil {
+		t.Fatal(err)
+	}
+
+	clusterWait(t, "counters converged on macbook", func() bool {
+		c, err := macbook.Counters()
+		return err == nil && c.RollingSum("secrets-op", time.Hour) == 60 && c.RollingSum("secrets-azkv", time.Hour) == 13 && c.Meter("1password").Node == "oven"
+	})
+
+	stopFOH, err := cluster.Serve(ctx, macbook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopFOH()
+
+	// Configure [workspaces.hev] with EMPTY hosts and [workspaces.bcc] claiming win-oven.
+	config := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(config, []byte(`
+[cluster]
+bind = "127.0.0.1:0"
+key_ref = "secret://hev-cluster"
+
+[workspaces.hev]
+dir = "~/workspace"
+
+[workspaces.bcc]
+dir = "~/workspace/clients/bristlecone"
+hosts = ["win-oven"]
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HEV_CONFIG", config)
+	t.Setenv("PEERS_SELF", "macbook")
+
+	execCLI := func(ws string, args ...string) (string, error) {
+		t.Helper()
+		t.Setenv("HEV_WORKSPACE", ws)
+		workspaceFlag = ""
+		cmd := newClusterCommand()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+
+	// 1. FOH `hev -w bcc cluster status` MUST succeed and report ONLY win-oven,
+	// leaking zero data from macbook, mini, oven, or tower.
+	bccStatusJSON, err := execCLI("bcc", "status", "--json")
+	if err != nil {
+		t.Fatalf("FOH bcc cluster status failed: %v (%s)", err, bccStatusJSON)
+	}
+	for _, forbidden := range []string{`"macbook"`, `"mini"`, `"oven"`, `"tower"`, "secrets-op", "1password", "777", "4223", macbook.Status().Bound} {
+		if strings.Contains(bccStatusJSON, forbidden) {
+			t.Fatalf("bcc cluster status leaked %q:\n%s", forbidden, bccStatusJSON)
+		}
+	}
+	var bccSt cluster.Status
+	if err := json.Unmarshal([]byte(bccStatusJSON), &bccSt); err != nil {
+		t.Fatal(err)
+	}
+	if bccSt.Self != "" || bccSt.Bound != "" || bccSt.Counts["alive"] != 1 || bccSt.Rolling["secrets-azkv"]["hour"]["win-oven"] != 13 {
+		t.Fatalf("unexpected bcc status: %+v", bccSt)
+	}
+	bccHuman, err := execCLI("bcc", "status")
+	if err != nil || !strings.Contains(bccHuman, "Workspace: bcc (filtered)") || strings.Contains(bccHuman, "Self: macbook") || strings.Contains(bccHuman, "secrets-op") {
+		t.Fatalf("unexpected bcc human status: %v\n%s", err, bccHuman)
+	}
+
+	// 2. Bilateral: `hev -w hev cluster ls` and `hev -w hev cluster status` (with empty hev.hosts)
+	// MUST exclude win-oven and its secrets-azkv counter while keeping macbook/oven.
+	hevLSJSON, err := execCLI("hev", "ls", "--json")
+	if err != nil {
+		t.Fatalf("hev cluster ls failed: %v", err)
+	}
+	if strings.Contains(hevLSJSON, "win-oven") {
+		t.Fatalf("hev with empty hosts leaked win-oven in cluster ls:\n%s", hevLSJSON)
+	}
+	for _, kept := range []string{"macbook", "oven"} {
+		if !strings.Contains(hevLSJSON, `"`+kept+`"`) {
+			t.Fatalf("hev cluster ls missed %s:\n%s", kept, hevLSJSON)
+		}
+	}
+	hevStatusJSON, err := execCLI("hev", "status", "--json")
+	if err != nil {
+		t.Fatalf("hev cluster status failed: %v", err)
+	}
+	if strings.Contains(hevStatusJSON, "win-oven") || strings.Contains(hevStatusJSON, "secrets-azkv") {
+		t.Fatalf("hev cluster status leaked win-oven data:\n%s", hevStatusJSON)
+	}
+	var hevSt cluster.Status
+	if err := json.Unmarshal([]byte(hevStatusJSON), &hevSt); err != nil || hevSt.Counts["alive"] != 2 || hevSt.Self != "macbook" {
+		t.Fatalf("unexpected hev status: %+v, %v", hevSt, err)
+	}
+
+	// 3. Mutating commands (`cluster join` / `cluster leave`) MUST remain blocked across workspace boundaries!
+	for _, args := range [][]string{{"join", oven.Status().Bound}, {"leave"}} {
+		if out, err := execCLI("bcc", args...); err == nil || !strings.Contains(err.Error(), "workspace boundary") {
+			t.Fatalf("FOH bcc %v should have been blocked by workspace boundary: err=%v out=%s", args, err, out)
+		}
+	}
+	t.Setenv("PEERS_SELF", "win-oven")
+	for _, args := range [][]string{{"join", oven.Status().Bound}, {"leave"}} {
+		if out, err := execCLI("hev", args...); err == nil || !strings.Contains(err.Error(), "workspace boundary") {
+			t.Fatalf("hev %v on win-oven should have been blocked by workspace boundary: err=%v out=%s", args, err, out)
+		}
+	}
+
+	// 4. Dedicated per-workspace SWIM ring ([workspaces.bcc.cluster]):
+	// On FOH macbook, `-w bcc cluster status` reports isolated remote workspace cluster
+	// and `-w bcc cluster ls` returns [] without leaking macbook's ring.
+	if err := os.WriteFile(config, []byte(`
+[cluster]
+bind = "127.0.0.1:0"
+key_ref = "secret://hev-cluster"
+
+[workspaces.hev]
+dir = "~/workspace"
+
+[workspaces.bcc]
+dir = "~/workspace/clients/bristlecone"
+hosts = ["win-oven"]
+
+[workspaces.bcc.cluster]
+bind = "127.0.0.1:0"
+key_op_ref = "secret://bcc-cluster"
+network = "bcc-vnet"
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PEERS_SELF", "macbook")
+	isoFOHStatus, err := execCLI("bcc", "status", "--json")
+	if err != nil {
+		t.Fatalf("FOH isolated bcc status failed: %v", err)
+	}
+	var isoSt cluster.Status
+	if err := json.Unmarshal([]byte(isoFOHStatus), &isoSt); err != nil {
+		t.Fatal(err)
+	}
+	if isoSt.Workspace != "bcc" || isoSt.Scope != "isolated" || isoSt.Network != "bcc-vnet" || !isoSt.Enabled || isoSt.Running || len(isoSt.Counts) != 0 {
+		t.Fatalf("unexpected FOH isolated status: %+v", isoSt)
+	}
+	isoFOHLS, err := execCLI("bcc", "ls", "--json")
+	if err != nil || strings.TrimSpace(isoFOHLS) != "[]" {
+		t.Fatalf("expected empty FOH member list for isolated remote ring, got %q, %v", isoFOHLS, err)
+	}
+
+	// On dedicated BOH host win-oven running bcc's isolated SWIM ring (joined by future bcc-vm-1):
+	t.Setenv("PEERS_SELF", "win-oven")
+	bohCfg, err := cluster.LoadConfig("")
+	if err != nil || bohCfg == nil || bohCfg.Workspace != "bcc" {
+		t.Fatalf("LoadConfig on win-oven: %+v, %v", bohCfg, err)
+	}
+	bohCfg.Name = "win-oven"
+	bccSeed := cluster.NewService(ctx, bohCfg, loader, cluster.LocalFacts("win-oven", true, 2), nil)
+	defer bccSeed.Close()
+	clusterWait(t, "bccSeed running", func() bool { return bccSeed.Status().Running })
+	bccVM := cluster.NewService(ctx, &cluster.Config{Bind: "127.0.0.1:0", Name: "bcc-vm-1", KeyRef: "secret://bcc-cluster", Workspace: "bcc", Network: "bcc-vnet", Seeds: []string{bccSeed.Status().Bound}}, loader, cluster.LocalFacts("bcc-vm-1", true, 4), nil)
+	defer bccVM.Close()
+	clusterWait(t, "bcc ring converged", func() bool { return bccSeed.Status().Counts["alive"] == 2 })
+
+	bohEndpoint := filepath.Join(dir, "cluster", "boh.sock")
+	t.Setenv(cluster.EndpointEnv, bohEndpoint)
+	stopBOH, err := cluster.Serve(ctx, bccSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopBOH()
+
+	bohStatusJSON, err := execCLI("bcc", "status", "--json")
+	if err != nil {
+		t.Fatalf("BOH bcc status failed: %v", err)
+	}
+	if err := json.Unmarshal([]byte(bohStatusJSON), &isoSt); err != nil || !isoSt.Running || isoSt.Workspace != "bcc" || isoSt.Scope != "isolated" || isoSt.Network != "bcc-vnet" || isoSt.Counts["alive"] != 2 {
+		t.Fatalf("unexpected BOH isolated status: %+v, %v", isoSt, err)
+	}
+	bohLSJSON, err := execCLI("bcc", "ls", "--json")
+	if err != nil || !strings.Contains(bohLSJSON, `"win-oven"`) || !strings.Contains(bohLSJSON, `"bcc-vm-1"`) {
+		t.Fatalf("expected win-oven and bcc-vm-1 on bcc isolated ring, got %s, %v", bohLSJSON, err)
+	}
+	// Running -w hev on win-oven must NOT leak bcc's isolated SWIM ring!
+	hevOnWinOvenLS, err := execCLI("hev", "ls", "--json")
+	if err != nil || strings.TrimSpace(hevOnWinOvenLS) != "[]" {
+		t.Fatalf("hev on win-oven leaked bcc isolated ring: %s, %v", hevOnWinOvenLS, err)
 	}
 }

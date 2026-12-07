@@ -17,13 +17,11 @@ func orchestratorSnapshotHosts(s OrchestratorSpec, cfg Config) (Config, map[stri
 		return cfg, nil, err
 	}
 	workspaceName := workspaceOfRun(s.WorkspaceName)
-	if s.WorkspaceName != "" || len(workspaces.Workspaces[workspaceName].Hosts) != 0 {
-		selected, err := workspaces.Select(workspaceName, "run")
-		if err != nil {
-			return cfg, nil, err
-		}
-		cfg.ScopeWorkspace(selected)
+	selected, err := workspaces.Select(workspaceName, "run")
+	if err != nil {
+		return cfg, nil, err
 	}
+	cfg.ScopeWorkspace(selected)
 
 	self := hostlabel.Self(os.Hostname)
 	required := orchestratorKnownHosts(s, cfg.Hosts)
@@ -89,20 +87,8 @@ func orchestratorSnapshotHosts(s OrchestratorSpec, cfg Config) (Config, map[stri
 
 	discover = discover && !fixed && len(cfg.SelectedWorkspace.Hosts) == 0 && len(s.Manages.Hosts) == 0
 	for name := range cfg.Hosts {
-		if required[name] {
-			continue
-		}
-		if !discover {
+		if !required[name] && !discover {
 			delete(cfg.Hosts, name)
-			continue
-		}
-		for other, w := range workspaces.Workspaces {
-			if other != workspaceName && !w.Archived && w.Login == "own" && len(w.Hosts) != 0 {
-				if (workspace.Selection{Workspace: w}).AllowsHost(name) {
-					delete(cfg.Hosts, name)
-					break
-				}
-			}
 		}
 	}
 	return cfg, required, nil

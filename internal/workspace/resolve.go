@@ -14,6 +14,7 @@ type Selection struct {
 	Name   string `json:"name"`
 	Source string `json:"source"`
 	Workspace
+	excludedHosts []string
 }
 
 // HostHomeEnv carries the host home into a harness with a private HOME.
@@ -42,6 +43,47 @@ func Resolve(flagValue, cwd string) (Selection, error) {
 	return cfg.Resolve(flagValue, cwd)
 }
 
+func (c Config) excludedHostsFor(name string, w Workspace) []string {
+	if len(w.Hosts) > 0 {
+		return nil
+	}
+	names := make([]string, 0, len(c.Workspaces))
+	for other := range c.Workspaces {
+		names = append(names, other)
+	}
+	sort.Strings(names)
+	var excluded []string
+	for _, otherName := range names {
+		other := c.Workspaces[otherName]
+		if otherName == name || other.Archived || len(other.Hosts) == 0 {
+			continue
+		}
+		for _, host := range other.Hosts {
+			dup := false
+			for _, existing := range excluded {
+				if hostlabel.Same(existing, host) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				excluded = append(excluded, host)
+			}
+		}
+	}
+	return excluded
+}
+
+func (c Config) Selection(name, source string) Selection {
+	w := c.Workspaces[name]
+	return Selection{
+		Name:          name,
+		Source:        source,
+		Workspace:     w,
+		excludedHosts: c.excludedHostsFor(name, w),
+	}
+}
+
 func (c Config) Select(name, source string) (Selection, error) {
 	w, ok := c.Workspaces[name]
 	if !ok || !ValidName(name) {
@@ -50,7 +92,7 @@ func (c Config) Select(name, source string) (Selection, error) {
 	if w.Archived {
 		return Selection{}, fmt.Errorf("workspace %q is archived", name)
 	}
-	return Selection{Name: name, Source: source, Workspace: w}, nil
+	return c.Selection(name, source), nil
 }
 
 func (c Config) Resolve(flagValue, cwd string) (Selection, error) {
@@ -81,8 +123,10 @@ func (c Config) DirectoryOwner(path string, includeArchived bool) string {
 	for _, name := range names {
 		w := c.Workspaces[name]
 		dir := canonical(w.Dir)
-		if (includeArchived || !w.Archived) && len(dir) > length && containsCanonical(dir, cwd) {
-			best, length = name, len(dir)
+		if (includeArchived || !w.Archived) && containsCanonical(dir, cwd) {
+			if len(dir) > length || (len(dir) == length && best != "" && c.Workspaces[best].Archived && !w.Archived) {
+				best, length = name, len(dir)
+			}
 		}
 	}
 	return best
@@ -122,8 +166,24 @@ func containsCanonical(dir, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+func (c Config) AllowsHost(selected Selection, host string) bool {
+	if len(selected.Hosts) == 0 && len(selected.excludedHosts) == 0 && len(c.Workspaces) > 0 {
+		selected.excludedHosts = c.excludedHostsFor(selected.Name, selected.Workspace)
+	}
+	return selected.AllowsHost(host)
+}
+
+func (s Selection) HasHostScope() bool {
+	return len(s.Hosts) > 0 || len(s.excludedHosts) > 0
+}
+
 func (s Selection) AllowsHost(host string) bool {
 	if len(s.Hosts) == 0 {
+		for _, excluded := range s.excludedHosts {
+			if hostlabel.Same(excluded, host) {
+				return false
+			}
+		}
 		return true
 	}
 	for _, allowed := range s.Hosts {
@@ -184,4 +244,24 @@ func (s Selection) AgyTranscriptDir() string {
 		return filepath.Join(dir, ".gemini", "antigravity-cli")
 	}
 	return ""
+}
+
+// IsolatedProfileDirs returns the isolated harness profile directories owned by
+// this workspace, including ~/.hev/workspaces/<name>/harnesses and any explicit
+// subscription config directories.
+func (s Selection) IsolatedProfileDirs() []string {
+	var dirs []string
+	if s.Name != "" {
+		dirs = append(dirs, filepath.Join(s.Root(), "harnesses"))
+	}
+	for _, configured := range []string{
+		s.Subscriptions.ClaudeConfigDir,
+		s.Subscriptions.CodexHome,
+		s.Subscriptions.AgyDataDir,
+	} {
+		if dir := strings.TrimSpace(configured); dir != "" {
+			dirs = append(dirs, Expand(dir))
+		}
+	}
+	return dirs
 }

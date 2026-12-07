@@ -181,7 +181,7 @@ func newOrchestrateCommand() *cobra.Command {
 			}
 			owned = append(owned, orchestratorOwnerRow{OrchestratorState: r, Owner: r.Reply, OwnerStatus: probe.status(cmd.Context(), r.Reply, label)})
 		}
-		if len(selected.Hosts) > 0 {
+		if selected.HasHostScope() {
 			if cfg, err := loadWorkspaceDispatch(dispatch.ConfigPath("")); err == nil {
 				for name, h := range cfg.Hosts {
 					if h.Local {
@@ -547,7 +547,7 @@ func resolveSpecPaths(file string, b []byte) ([]byte, error) {
 }
 
 func scopedOrchestratorName(w workspace.Selection) string {
-	if w.Name == workspace.Default && len(w.Hosts) == 0 {
+	if w.Name == workspace.Default && !w.HasHostScope() {
 		return ""
 	}
 	return w.Name

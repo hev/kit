@@ -43,30 +43,56 @@ type captureTarget struct {
 
 const primaryTarget = "primary"
 
-func captureTargets(entries []targetConfig, workspaces map[string]workspace.Workspace, host string) []captureTarget {
-	if workspaces == nil {
-		workspaces = make(map[string]workspace.Workspace)
+func normalizedWorkspaceOwners(workspaces map[string]workspace.Workspace) workspace.Config {
+	copied := make(map[string]workspace.Workspace, len(workspaces)+1)
+	for name, w := range workspaces {
+		copied[name] = w
 	}
-	if w := workspaces[workspace.Default]; w.Dir == "" {
+	if w := copied[workspace.Default]; w.Dir == "" {
 		w.Dir = "~/workspace"
-		workspaces[workspace.Default] = w
+		copied[workspace.Default] = w
 	}
-	owners := workspace.Config{Workspaces: workspaces}
+	return workspace.Config{Workspaces: copied}
+}
+
+func localWorkspaceDirExists(dir string) bool {
+	expanded := expandPath(dir)
+	if !filepath.IsAbs(expanded) {
+		return false
+	}
+	info, err := os.Stat(expanded)
+	return err == nil && info.IsDir()
+}
+
+func shouldCaptureWorkspace(s workspace.Selection, host string) bool {
+	if s.Archived {
+		return false
+	}
+	t := s.TraceSettings()
+	hasTraceConfig := s.TraceCapture != (workspace.TraceCapture{}) || t != (workspace.TraceCapture{})
+	hasLocalDir := localWorkspaceDirExists(s.Dir)
+	if s.Name == workspace.Default {
+		return hasTraceConfig && (s.AllowsHost(host) || hasLocalDir)
+	}
+	return (s.AllowsHost(host) || hasLocalDir) && (hasTraceConfig || hasLocalDir)
+}
+
+func captureTargets(entries []targetConfig, workspaces map[string]workspace.Workspace, host string) []captureTarget {
+	owners := normalizedWorkspaceOwners(workspaces)
 	targets := make([]captureTarget, 0, len(entries))
 	for _, entry := range entries {
 		targets = append(targets, captureTarget{targetConfig: entry, owners: owners})
 	}
 
-	names := make([]string, 0, len(workspaces))
-	for name := range workspaces {
+	names := make([]string, 0, len(owners.Workspaces))
+	for name := range owners.Workspaces {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		w := workspaces[name]
-		s := workspace.Selection{Name: name, Workspace: w}
-		t := w.TraceSettings()
-		if w.Archived || !s.AllowsHost(host) || (w.TraceCapture == (workspace.TraceCapture{}) && t.Endpoint == "" && t.KeyRef == "") {
+		s := owners.Selection(name, "")
+		t := s.TraceSettings()
+		if !shouldCaptureWorkspace(s, host) {
 			continue
 		}
 		namespace, _ := s.Namespaces()
@@ -272,12 +298,27 @@ func (t captureTarget) profileSources(host string) []trace.Source {
 	var sources []trace.Source
 	for _, name := range names {
 		w := t.owners.Workspaces[name]
-		selection := workspace.Selection{Name: name, Workspace: w}
-		if !w.Archived && selection.AllowsHost(host) {
+		selection := t.owners.Selection(name, "")
+		if !w.Archived && (selection.AllowsHost(host) || localWorkspaceDirExists(w.Dir)) {
 			sources = append(sources, trace.WorkspaceSources(selection)...)
 		}
 	}
 	return sources
+}
+
+func (t captureTarget) matchesProfile(sourcePath string) bool {
+	if sourcePath == "" || !filepath.IsAbs(sourcePath) {
+		return false
+	}
+	for _, wsName := range t.Workspaces {
+		sel := t.owners.Selection(wsName, "")
+		for _, dir := range sel.IsolatedProfileDirs() {
+			if workspace.Contains(dir, sourcePath) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (t captureTarget) matches(dir string) bool {
@@ -296,9 +337,19 @@ func (t captureTarget) matches(dir string) bool {
 // matching turn. A session with a known directory outside the filter is refused.
 func (t captureTarget) filterTurns(turns []trace.Turn) []trace.Turn {
 	matched, refused := map[string]bool{}, map[string]bool{}
-	dirs := map[string]bool{}
+	dirs, profiles := map[string]bool{}, map[string]bool{}
 	for _, turn := range turns {
-		if turn.Workdir == "" {
+		if !filepath.IsAbs(turn.Workdir) {
+			if turn.SourcePath != "" {
+				ok, known := profiles[turn.SourcePath]
+				if !known {
+					ok = t.matchesProfile(turn.SourcePath)
+					profiles[turn.SourcePath] = ok
+				}
+				if ok && turn.SessionID != "" {
+					matched[turn.SessionID] = true
+				}
+			}
 			continue
 		}
 		ok, known := dirs[turn.Workdir]
@@ -315,6 +366,108 @@ func (t captureTarget) filterTurns(turns []trace.Turn) []trace.Turn {
 	return slices.DeleteFunc(turns, func(turn trace.Turn) bool {
 		return turn.SessionID == "" || !matched[turn.SessionID] || refused[turn.SessionID]
 	})
+}
+
+func hasNonDefaultWorkspaces(owners workspace.Config) bool {
+	for name := range owners.Workspaces {
+		if name != workspace.Default {
+			return true
+		}
+	}
+	return false
+}
+
+func nonDefaultProfileDirs(owners workspace.Config) []string {
+	defaultDirs := owners.Selection(workspace.Default, "").IsolatedProfileDirs()
+	names := make([]string, 0, len(owners.Workspaces))
+	for name := range owners.Workspaces {
+		if name != workspace.Default {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	var out []string
+	for _, name := range names {
+		for _, dir := range owners.Selection(name, "").IsolatedProfileDirs() {
+			sharedWithDefault := false
+			for _, defDir := range defaultDirs {
+				if workspace.Contains(dir, defDir) && workspace.Contains(defDir, dir) {
+					sharedWithDefault = true
+					break
+				}
+			}
+			if !sharedWithDefault {
+				out = append(out, dir)
+			}
+		}
+	}
+	return out
+}
+
+func primaryAllowWorkdir(owners workspace.Config, dir string) bool {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return true
+	}
+	owner := owners.DirectoryOwner(dir, true)
+	return owner == "" || owner == workspace.Default
+}
+
+func primaryAllowSourcePath(profileDirs []string, sourcePath string) bool {
+	if sourcePath == "" || !filepath.IsAbs(sourcePath) {
+		return true
+	}
+	for _, dir := range profileDirs {
+		if workspace.Contains(dir, sourcePath) {
+			return false
+		}
+	}
+	return true
+}
+
+// primaryFilterTurns excludes turns and whole sessions belonging to any
+// non-default workspace directory or non-default isolated harness profile.
+func primaryFilterTurns(owners workspace.Config) func([]trace.Turn) []trace.Turn {
+	if !hasNonDefaultWorkspaces(owners) {
+		return nil
+	}
+	profileDirs := nonDefaultProfileDirs(owners)
+	return func(turns []trace.Turn) []trace.Turn {
+		refused := map[string]bool{}
+		dirOK := map[string]bool{}
+		srcOK := map[string]bool{}
+		checkDir := func(dir string) bool {
+			if dir == "" {
+				return true
+			}
+			ok, known := dirOK[dir]
+			if !known {
+				ok = primaryAllowWorkdir(owners, dir)
+				dirOK[dir] = ok
+			}
+			return ok
+		}
+		checkSrc := func(src string) bool {
+			if src == "" {
+				return true
+			}
+			ok, known := srcOK[src]
+			if !known {
+				ok = primaryAllowSourcePath(profileDirs, src)
+				srcOK[src] = ok
+			}
+			return ok
+		}
+		for _, turn := range turns {
+			if !checkSrc(turn.SourcePath) || !checkDir(turn.Workdir) {
+				if turn.SessionID != "" {
+					refused[turn.SessionID] = true
+				}
+			}
+		}
+		return slices.DeleteFunc(turns, func(turn trace.Turn) bool {
+			return (turn.SessionID != "" && refused[turn.SessionID]) || !checkSrc(turn.SourcePath) || !checkDir(turn.Workdir)
+		})
+	}
 }
 
 func (t captureTarget) stateScope() string {

@@ -123,4 +123,23 @@ else:
     run("-w", "bcc", "traces", "list")
     run("-w", "hev", "traces", "list")
 
+    # Bilateral host isolation when [workspaces.hev] leaves hosts unset/empty:
+    # win-oven claimed by [workspaces.bcc] must still be excluded from hev.
+    config.write_text("""
+[workspaces.hev]
+dir = "~/workspace"
+
+[workspaces.bcc]
+dir = "~/workspace/clients/bristlecone"
+hosts = ["win-oven"]
+login = "own"
+""")
+    for action in ("ls", "hosts"):
+        assert set(json.loads(run("-w", "hev", "dispatch", action, "--json"))) == hosts["hev"]
+        assert set(json.loads(run("-w", "bcc", "dispatch", action, "--json"))) == hosts["bcc"]
+    assert {row["host"] for row in json.loads(run("-w", "hev", "orchestrate", "ls", "--json"))} == hosts["hev"]
+    assert {row["host"] for row in json.loads(run("-w", "hev", "peers", "ls", "--json"))["hosts"]} == hosts["hev"]
+    run("-w", "hev", "dispatch", "run", "repo", "task", "--host", "win-oven", refusal="workspace boundary")
+    run("-w", "bcc", "dispatch", "run", "repo", "task", "--host", "oven", refusal="workspace boundary")
+
 print("PASS: workspace resolution, both-sided dispatch and inventory, board data, and trace namespace boundaries")

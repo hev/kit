@@ -508,3 +508,230 @@ func TestSeedRetryAfterSeedStarts(t *testing.T) {
 	defer b.Close(false)
 	eventually(t, 8*time.Second, "retry joins seed without command", func() bool { return allAlive([]*Node{a, b}, 2) })
 }
+
+func TestPerWorkspaceSWIMClusterLoadIsolationAndRedaction(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	hevKey := []byte("0123456789abcdef0123456789abcdef")
+	bccKey := []byte("fedcba9876543210fedcba9876543210")
+	hevKeyB64 := base64.StdEncoding.EncodeToString(hevKey)
+	bccKeyB64 := base64.StdEncoding.EncodeToString(bccKey)
+	t.Setenv("TEST_HEV_CLUSTER_KEY", hevKeyB64)
+	t.Setenv("TEST_BCC_CLUSTER_KEY", bccKeyB64)
+
+	const (
+		hevRef     = "env://TEST_HEV_CLUSTER_KEY"
+		bccRef     = "env://TEST_BCC_CLUSTER_KEY"
+		privateDir = "private-cluster-cfg"
+	)
+	cfgPath := filepath.Join(home, privateDir, "config.toml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start hev seed ("oven") and bcc seed ("win-oven") from a shared workspace config.
+	baseTOML := `
+[cluster]
+bind = "127.0.0.1:0"
+key_ref = "` + hevRef + `"
+
+[workspaces.hev]
+dir = "~/workspace"
+
+[workspaces.bcc]
+dir = "~/workspace/clients/bristlecone"
+hosts = ["win-oven", "bcc-az-vm1"]
+
+[workspaces.bcc.cluster]
+bind = "127.0.0.1:0"
+key_op_ref = "` + bccRef + `"
+network = "bcc-vnet"
+`
+	if err := os.WriteFile(cfgPath, []byte(baseTOML), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ovenCfg, err := LoadConfigForHost(cfgPath, "oven")
+	if err != nil || ovenCfg == nil {
+		t.Fatalf("LoadConfigForHost(oven): %+v, %v", ovenCfg, err)
+	}
+	if ovenCfg.Workspace != "" || ovenCfg.KeyRef != hevRef {
+		t.Fatalf("oven should load top-level hev cluster config, got %+v", ovenCfg)
+	}
+	ovenCfg.Name = "oven"
+
+	winOvenCfg, err := LoadConfigForHost(cfgPath, "win-oven")
+	if err != nil || winOvenCfg == nil {
+		t.Fatalf("LoadConfigForHost(win-oven): %+v, %v", winOvenCfg, err)
+	}
+	if winOvenCfg.Workspace != "bcc" || winOvenCfg.KeyRef != bccRef || winOvenCfg.Network != "bcc-vnet" {
+		t.Fatalf("win-oven should load isolated bcc cluster config, got %+v", winOvenCfg)
+	}
+	winOvenCfg.Name = "win-oven"
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	loader := CacheKeyLoader(secrets.New())
+
+	ovenSvc := NewService(ctx, ovenCfg, loader, LocalFacts("oven", true, 4), logger)
+	defer ovenSvc.Close()
+	winOvenSvc := NewService(ctx, winOvenCfg, loader, LocalFacts("win-oven", true, 2), logger)
+	defer winOvenSvc.Close()
+	eventually(t, 5*time.Second, "both isolated cluster seeds running", func() bool {
+		return ovenSvc.Status().Running && winOvenSvc.Status().Running
+	})
+
+	// Cross-ring join MUST fail because hev and bcc use distinct encryption keys.
+	if err := winOvenSvc.Join(ovenSvc.Status().Bound); err == nil {
+		t.Fatal("bcc node joined hev cluster across encryption boundary")
+	}
+	if err := ovenSvc.Join(winOvenSvc.Status().Bound); err == nil {
+		t.Fatal("hev node joined bcc cluster across encryption boundary")
+	}
+
+	// Future BCC Azure VM joins bcc's isolated SWIM ring via [workspaces.bcc.cluster].seeds.
+	vmTOML := `
+[cluster]
+bind = "127.0.0.1:0"
+
+[workspaces.bcc]
+dir = "~/workspace/clients/bristlecone"
+hosts = ["win-oven", "bcc-az-vm1"]
+
+[workspaces.bcc.cluster]
+seeds = ["` + winOvenSvc.Status().Bound + `"]
+key_op_ref = "` + bccRef + `"
+network = "bcc-vnet"
+name = "bcc-az-vm1"
+`
+	vmCfgPath := filepath.Join(home, privateDir, "vm-config.toml")
+	if err := os.WriteFile(vmCfgPath, []byte(vmTOML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	vmCfg, err := LoadConfigForHost(vmCfgPath, "bcc-az-vm1")
+	if err != nil || vmCfg == nil {
+		t.Fatalf("LoadConfigForHost(bcc-az-vm1): %+v, %v", vmCfg, err)
+	}
+	vmSvc := NewService(ctx, vmCfg, loader, LocalFacts("bcc-az-vm1", true, 4), logger)
+	defer vmSvc.Close()
+	eventually(t, 8*time.Second, "bcc-az-vm1 joined win-oven on bcc ring", func() bool {
+		return winOvenSvc.Status().Counts["alive"] == 2 && vmSvc.Status().Counts["alive"] == 2
+	})
+	if ovenSvc.Status().Counts["alive"] != 1 {
+		t.Fatalf("hev ring leaked bcc members: %+v", ovenSvc.Members())
+	}
+
+	// Shared key_op_ref across distinct workspaces must be rejected by LoadConfig without leaking secrets/paths.
+	sharedTOML := `
+[workspaces.hev.cluster]
+bind = "127.0.0.1:0"
+key_op_ref = "` + bccRef + `"
+
+[workspaces.bcc]
+dir = "~/workspace/clients/bristlecone"
+hosts = ["win-oven"]
+
+[workspaces.bcc.cluster]
+bind = "127.0.0.1:0"
+key_op_ref = "` + bccRef + `"
+`
+	sharedPath := filepath.Join(home, privateDir, "shared.toml")
+	if err := os.WriteFile(sharedPath, []byte(sharedTOML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, sharedErr := LoadConfigForHost(sharedPath, "win-oven")
+	if sharedErr == nil || !strings.Contains(sharedErr.Error(), "share a cluster key reference") {
+		t.Fatalf("expected shared cluster key rejection, got %v", sharedErr)
+	}
+
+	statusBytes, _ := json.Marshal(winOvenSvc.Status())
+	for _, sensitive := range []string{
+		string(hevKey), string(bccKey), hevKeyB64, bccKeyB64,
+		hevRef, bccRef, "TEST_HEV_CLUSTER_KEY", "TEST_BCC_CLUSTER_KEY",
+		cfgPath, sharedPath, privateDir,
+	} {
+		if strings.Contains(sharedErr.Error(), sensitive) || strings.Contains(logs.String(), sensitive) || strings.Contains(string(statusBytes), sensitive) {
+			t.Fatalf("cluster error, status, or log leaked %q", sensitive)
+		}
+	}
+}
+
+func TestFilterStatusFiveNodesBothSides(t *testing.T) {
+	now := time.Date(2026, 12, 7, 19, 0, 0, 0, time.UTC)
+	window := MinuteWindow(now)
+	members := []Member{
+		{Facts: Facts{Name: "macbook"}, State: "alive", Self: true},
+		{Facts: Facts{Name: "mini"}, State: "alive"},
+		{Facts: Facts{Name: "oven"}, State: "alive"},
+		{Facts: Facts{Name: "tower"}, State: "dead"},
+		{Facts: Facts{Name: "win-oven"}, State: "alive"},
+	}
+	cs := counterState{
+		Version:       1,
+		CronDeadlines: map[string]time.Time{"hev-hygiene": now.Add(time.Hour)},
+		Usage: map[string]UsagePolicy{
+			"mini":     {At: now, Daily: map[string]int{"op": 500}},
+			"oven":     {At: now, Daily: map[string]int{"op": 500}},
+			"tower":    {At: now, Daily: map[string]int{"op": 500}},
+			"win-oven": {At: now, Daily: map[string]int{"azkv": 200}},
+		},
+		Counts: map[string]map[string]map[string]uint64{
+			"secrets-op":   {window: {"mini": 10, "oven": 20, "tower": 30}},
+			"secrets-azkv": {window: {"win-oven": 13}},
+			"requests":     {window: {"mini": 1, "oven": 2, "tower": 3, "win-oven": 4}},
+		},
+		Registers: map[string]time.Time{"1password": now.Add(time.Hour)},
+		Meters: map[string]Meter{
+			"1password":       {Label: "account", Limit: 5000, Used: 777, Remaining: 4223, Taken: now, Node: "mini"},
+			"azure-key-vault": {Label: "account", Limit: 1000, Used: 13, Remaining: 987, Taken: now, Node: "win-oven"},
+		},
+	}
+	rawCounters, err := json.Marshal(cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := Status{
+		Self:          "macbook",
+		Bound:         "10.0.0.1:7946",
+		Enabled:       true,
+		Running:       true,
+		KeyLoaded:     true,
+		CountersReady: true,
+		SeedState:     "joined",
+		Counts:        map[string]int{"alive": 4, "dead": 1},
+		Rolling: map[string]map[string]map[string]uint64{
+			"secrets-op":   {"hour": {"mini": 10, "oven": 20, "tower": 30}, "day": {"mini": 10, "oven": 20, "tower": 30}},
+			"secrets-azkv": {"hour": {"win-oven": 13}, "day": {"win-oven": 13}},
+			"requests":     {"hour": {"mini": 1, "oven": 2, "tower": 3, "win-oven": 4}, "day": {"mini": 1, "oven": 2, "tower": 3, "win-oven": 4}},
+		},
+		Counters: rawCounters,
+	}
+
+	// bcc side (FOH macbook -> allows only win-oven): zero mini/oven/tower/macbook leakage.
+	bccOnly := FilterStatus(full, members, func(h string) bool { return h == "win-oven" }, false)
+	bccJSON, _ := json.Marshal(bccOnly)
+	for _, forbidden := range []string{"macbook", "mini", `"oven"`, "tower", "secrets-op", "1password", "hev-hygiene", "10.0.0.1:7946", "777"} {
+		if strings.Contains(string(bccJSON), forbidden) {
+			t.Fatalf("bcc FilterStatus leaked %q:\n%s", forbidden, bccJSON)
+		}
+	}
+	if bccOnly.Counts["alive"] != 1 || bccOnly.Counts["dead"] != 0 || bccOnly.Rolling["requests"]["hour"]["win-oven"] != 4 || bccOnly.Rolling["secrets-azkv"]["hour"]["win-oven"] != 13 {
+		t.Fatalf("unexpected bcc filtered status: %+v", bccOnly)
+	}
+
+	// hev side (excludes win-oven): zero win-oven/secrets-azkv leakage, keeps mini/oven/tower/macbook.
+	hevOnly := FilterStatus(full, members, func(h string) bool { return h != "win-oven" }, true)
+	hevJSON, _ := json.Marshal(hevOnly)
+	for _, forbidden := range []string{"win-oven", "secrets-azkv", "azure-key-vault"} {
+		if strings.Contains(string(hevJSON), forbidden) {
+			t.Fatalf("hev FilterStatus leaked %q:\n%s", forbidden, hevJSON)
+		}
+	}
+	if hevOnly.Self != "macbook" || hevOnly.Counts["alive"] != 3 || hevOnly.Counts["dead"] != 1 || hevOnly.Rolling["secrets-op"]["hour"]["mini"] != 10 {
+		t.Fatalf("unexpected hev filtered status: %+v", hevOnly)
+	}
+}

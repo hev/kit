@@ -54,18 +54,17 @@ func newWorkspaceCmd() *cobra.Command {
 			}
 			isCurrent := true
 			if action == "show" {
-				row, ok := cfg.Workspaces[args[0]]
-				if !ok {
+				if _, ok := cfg.Workspaces[args[0]]; !ok {
 					return fmt.Errorf("unknown workspace %q", args[0])
 				}
 				isCurrent = args[0] == selected.Name
-				selected = workspace.Selection{Name: args[0], Workspace: row}
+				selected = cfg.Selection(args[0], "")
 			}
 			rows := []workspaceView{viewWorkspace(selected, isCurrent)}
 			if action == "ls" {
 				rows = nil
 				for _, name := range slices.Sorted(maps.Keys(cfg.Workspaces)) {
-					row := workspace.Selection{Name: name, Workspace: cfg.Workspaces[name]}
+					row := cfg.Selection(name, "")
 					if name == selected.Name {
 						row.Source = selected.Source
 					}
