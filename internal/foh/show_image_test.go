@@ -133,6 +133,29 @@ func TestShowImageRefusesBadPaths(t *testing.T) {
 	writeFile(t, filepath.Join(cwd, "notes.txt"), []byte("hello, not an image"))
 	writeFile(t, filepath.Join(cwd, "fake.png"), []byte("\x89PNG\r\n\x1a\nthis is not really a png"))
 	writeFile(t, filepath.Join(cwd, "empty.png"), nil)
+	// Header-valid but undecodable: each probes fine and fails a full decode.
+	fullPNG := encodedImage(t, "png", 40, 30)
+	writeFile(t, filepath.Join(cwd, "truncated.png"), fullPNG[:len(fullPNG)/2])
+	fullJPEG := encodedImage(t, "jpeg", 40, 30)
+	sos := bytes.Index(fullJPEG, []byte{0xff, 0xda}) // cut inside the scan data
+	if sos < 0 {
+		t.Fatal("jpeg fixture has no SOS marker")
+	}
+	writeFile(t, filepath.Join(cwd, "truncated.jpg"), fullJPEG[:sos+20])
+	corruptPNG := append([]byte(nil), fullPNG...)
+	for i := 41; i < len(corruptPNG)-12; i++ { // keep the IHDR, garble the IDAT payload
+		corruptPNG[i] ^= 0x5a
+	}
+	writeFile(t, filepath.Join(cwd, "corrupt.png"), corruptPNG)
+	for _, f := range []string{"truncated.png", "truncated.jpg", "corrupt.png"} {
+		data, _ := os.ReadFile(filepath.Join(cwd, f))
+		if _, _, _, err := termimg.Probe(data); err != nil {
+			t.Fatalf("fixture %s must pass the header probe: %v", f, err)
+		}
+		if _, err := termimg.Decode(data); err == nil {
+			t.Fatalf("fixture %s must fail a full decode", f)
+		}
+	}
 	writeFile(t, filepath.Join(cwd, "huge.png"), big)
 	writeFile(t, filepath.Join(cwd, "wide.png"), wide.Bytes())
 	if err := os.Mkdir(filepath.Join(cwd, "dir.png"), 0o700); err != nil {
@@ -146,6 +169,9 @@ func TestShowImageRefusesBadPaths(t *testing.T) {
 		{"text file", "notes.txt", "not a supported image"},
 		{"invalid bytes", "fake.png", "not a supported image"},
 		{"empty file", "empty.png", "empty"},
+		{"truncated png", "truncated.png", "could not be decoded"},
+		{"truncated jpeg", "truncated.jpg", "could not be decoded"},
+		{"corrupt png payload", "corrupt.png", "could not be decoded"},
 		{"over 10 MiB", "huge.png", "10.0 MB limit"},
 		{"over 8192px", "wide.png", "larger than 8192×8192"},
 		{"newline", "a\nb.png", "not a valid file path"},

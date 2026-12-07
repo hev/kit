@@ -71,7 +71,7 @@ func (t *Toolset) showImage(ctx context.Context, raw json.RawMessage) ToolResult
 
 // loadShowImage validates p before reading it: a regular file within the
 // byte cap, a supported image type, and header dimensions within termimg's
-// cap. Errors never carry the path.
+// cap, then a full decode of the payload. Errors never carry the path.
 func loadShowImage(ctx context.Context, p string) (ImageAttachment, int, int, error) {
 	info, err := os.Stat(p)
 	switch {
@@ -122,6 +122,16 @@ func loadShowImage(ctx context.Context, p string) (ImageAttachment, int, int, er
 	}
 	if err != nil {
 		return ImageAttachment{}, 0, 0, errors.New("not a supported image (png, jpeg, gif or webp)")
+	}
+	// A valid header is not a valid image: decode the payload (bounded by
+	// the checks above) so a corrupt or truncated file is refused here
+	// rather than shown as a success that never renders.
+	if ctx.Err() != nil {
+		return ImageAttachment{}, 0, 0, errors.New("canceled")
+	}
+	img, err := termimg.Decode(data)
+	if err != nil || img == nil {
+		return ImageAttachment{}, 0, 0, errors.New("image data is corrupt or truncated and could not be decoded")
 	}
 	att.Label = cleanCaption(att.Label)
 	att.Path = p
