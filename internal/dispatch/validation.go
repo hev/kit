@@ -242,7 +242,7 @@ func validateAs(ctx context.Context, c Config, name, target string, allow bool, 
 	q := Request{Action: "start", Name: child, Order: show.Files["order.md"], Meta: vm, Cap: h.Cap, Workspace: workspace}
 	response, err := RPC(ctx, h, q)
 	if err != nil {
-		if !strings.Contains(err.Error(), "host full") && !strings.Contains(err.Error(), "outcome is unknown") {
+		if validationLaunchFailed(err) {
 			record.State = "fail"
 		}
 		save()
@@ -252,6 +252,22 @@ func validateAs(ctx context.Context, c Config, name, target string, allow bool, 
 	save()
 	return response, nil
 }
+
+// validationLaunchFailed reports whether a validator start error is a
+// definitive failure. A full host is not, and neither is an outcome the
+// transport could not learn (an SSH mutation's "outcome is unknown" or a
+// post-connect hevd OutcomeUnknownError): the validator may be running.
+func validationLaunchFailed(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsOutcomeUnknown(err) {
+		return false
+	}
+	msg := err.Error()
+	return !strings.Contains(msg, "host full") && !strings.Contains(msg, "outcome is unknown")
+}
+
 func recordValidation(dir string, r ValidationRecord) error {
 	var current Result
 	_ = readJSON(filepath.Join(dir, "result.json"), &current)

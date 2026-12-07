@@ -203,7 +203,7 @@ func TestGrantRoutingByOperationClass(t *testing.T) {
 		t.Fatal("reads-only endpoint mutation did not use ssh", err)
 	}
 	sshRan = sshProbe(t, false)
-	if _, err := RPC(context.Background(), Host{SSH: "buildbox", Transport: TransportHEVD}, Request{Action: "stop", Name: "run-a"}); err == nil || sshRan() || !strings.Contains(err.Error(), "no grant credential") {
+	if _, err := RPC(context.Background(), Host{SSH: "buildbox", Transport: TransportHEVD}, Request{Action: "stop", Name: "run-a"}); err == nil || sshRan() || !strings.Contains(err.Error(), "no owner key or grant credential") {
 		t.Fatal("transport hevd without a grant was not refused", err)
 	}
 	if len(seen) != 0 {

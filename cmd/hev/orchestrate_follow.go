@@ -86,6 +86,31 @@ func followOrder(o dispatch.Order, p followthrough.Plan) (dispatch.Order, string
 	parsed, err := dispatch.Parse(text)
 	return parsed, text, err
 }
+
+// followSnapshot lists every host of the active workspace for follow. The
+// target host must answer; any other host that cannot be listed is left out
+// with a warning on errout, so an unrelated unreachable host (a client host
+// in the same dispatch.toml) cannot block a follow-through on another.
+// Runs on a skipped host are not followed. With no host listed at all, it
+// fails.
+func followSnapshot(cfg dispatch.Config, target string, errout io.Writer) (map[string]dispatch.Response, error) {
+	inv := followInventory(cfg, "")
+	if r, ok := inv[target]; !ok || r.Error != "" {
+		reason := "no answer"
+		if ok {
+			reason = r.Error
+		}
+		return nil, fmt.Errorf("cannot snapshot target host %s: %s", target, reason)
+	}
+	for _, hn := range dispatch.SortedHosts(inv) {
+		if r := inv[hn]; r.Error != "" {
+			fmt.Fprintf(errout, "warning: skipping host %s in the follow snapshot (%s); its runs are not followed\n", hn, r.Error)
+			delete(inv, hn)
+		}
+	}
+	return inv, nil
+}
+
 func newFollowCommand() *cobra.Command {
 	var host, path, authority, every, lifetime, repo, evidence, harness, model string
 	c := &cobra.Command{Use: "follow", Short: "Start a follow-through orchestrator for this session's open runs", Args: cobra.NoArgs}
@@ -107,7 +132,19 @@ func newFollowCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		inv := followInventory(cfg, "")
+		selected := host
+		if selected == "" {
+			selected = cfg.DefaultHost
+		}
+		h, ok := cfg.Hosts[selected]
+		if !ok {
+			return fmt.Errorf("set --host or default_host for a headless target")
+		}
+		// cfg holds only the active workspace's hosts (loadWorkspaceDispatch).
+		inv, err := followSnapshot(cfg, selected, cmd.ErrOrStderr())
+		if err != nil {
+			return err
+		}
 		// PR merge state is authoritative; dispatch completion alone is not merging.
 		for hn, r := range inv {
 			for i, row := range r.Rows {
@@ -134,14 +171,6 @@ func newFollowCommand() *cobra.Command {
 		}
 		if len(runs) == 0 {
 			return fmt.Errorf("no open runs for %s", reply)
-		}
-		selected := host
-		if selected == "" {
-			selected = cfg.DefaultHost
-		}
-		h, ok := cfg.Hosts[selected]
-		if !ok {
-			return fmt.Errorf("set --host or default_host for a headless target")
 		}
 		used, err := inventoryNames(inv)
 		if err != nil {

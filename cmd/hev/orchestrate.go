@@ -63,20 +63,31 @@ func newOrchestrateCommand() *cobra.Command {
 	apply.Flags().StringVar(&seed, "seed-checkpoint", "", "Record FILE as round 000, the checkpoint round 001 reads")
 	apply.Flags().BoolVar(&replace, "replace", false, "Stop a running orchestrator of the same name on the target host first, then apply")
 	c.AddCommand(apply)
-	c.AddCommand(&cobra.Command{Use: "say NAME MSG", Args: cobra.MinimumNArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-		if err := requireLocalOrchestrator(args[0]); err != nil {
+	var sayHost string
+	say := &cobra.Command{Use: "say NAME MSG", Args: cobra.MinimumNArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		name, msg := args[0], strings.Join(args[1:], " ")
+		t, err := locateOrchestrator(cmd.Context(), name, sayHost)
+		if err != nil {
 			return err
 		}
-		id, e := dispatch.SayOrchestratorReceipt(args[0], strings.Join(args[1:], " "), "", "")
+		if !t.local {
+			return remoteOrchestrateSay(cmd, t, name, msg)
+		}
+		if err := requireLocalOrchestrator(name); err != nil {
+			return err
+		}
+		id, e := dispatch.SayOrchestratorReceipt(name, msg, "", "")
 		if e != nil {
 			return e
 		}
-		if e = dispatch.LaunchOrchestrator(args[0]); e != nil {
+		if e = orchestrateLaunch(name); e != nil {
 			return e
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%s note queued for o-%s: inbox.md and the next round's first prompt\n", id, args[0])
+		fmt.Fprintf(cmd.OutOrStdout(), "%s note queued for o-%s: inbox.md and the next round's first prompt\n", id, name)
 		return nil
-	}})
+	}}
+	say.Flags().StringVar(&sayHost, "host", "", "Dispatch host running the orchestrator (default: look locally, then on reachable hosts)")
+	c.AddCommand(say)
 	var goal, runs, every, until, host, name, harness, model, effort, reply, lifetime string
 	start := &cobra.Command{Use: "start --goal TEXT --runs SELECTOR", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if name == "" {

@@ -65,11 +65,13 @@ func idempotency() *idemStore {
 	return s.(*idemStore)
 }
 
-// fingerprint binds a key to the grant and the exact request.
-func fingerprint(grantID string, body dispatch.HEVDGrantBody) string {
+// fingerprint binds a key to the principal (a grant ID, or "owner:" and
+// the owner key's hash) and the exact request, so the same key with another
+// credential or another body is a conflict.
+func fingerprint(principal string, body any) string {
 	b, _ := json.Marshal(body)
 	h := sha256.New()
-	h.Write([]byte(grantID))
+	h.Write([]byte(principal))
 	h.Write([]byte{0})
 	h.Write(b)
 	return hex.EncodeToString(h.Sum(nil))
