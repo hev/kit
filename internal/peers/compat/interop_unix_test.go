@@ -1229,7 +1229,7 @@ func TestRolesLocalAndOptInDiscovery(t *testing.T) {
 	// An orchestrator is reached through its owner, never pasted into.
 	// Supply a fake so the result does not depend on a host-installed hev.
 	must(t, os.WriteFile(filepath.Join(h.bin, "hev"), []byte(`#!/bin/sh
-[ "$1" = dispatch ] && [ "$2" = say ] && [ "$3" = o-train ] || exit 2
+[ "$1" = dispatch ] && [ "$2" = say ] && [ "$3" = -- ] && [ "$4" = o-train ] || exit 2
 echo "fixture owner refused" >&2
 exit 1
 `), 0o755))
