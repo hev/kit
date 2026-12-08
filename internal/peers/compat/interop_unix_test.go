@@ -1226,8 +1226,11 @@ func TestRolesLocalAndOptInDiscovery(t *testing.T) {
 		t.Fatalf("role: %q", out)
 	}
 	h.ok(goImpl, "front", "", "send", "shell", "hello local")
-	// An orchestrator is reached through its owner, never pasted into.
-	if _, errout, code := h.run(goImpl, "front", "", "send", "o-train", "hi"); code != 1 || !strings.Contains(errout, "o-train is hev dispatch run o-train, but hev isn't on PATH here") {
+	// An orchestrator is reached through dispatch. Pin a fake hev so
+	// this assertion is independent of any host-wide installation.
+	hev := "#!/bin/sh\n[ \"$1 $2 $3 $4\" = 'dispatch say -- o-train' ] || exit 2\nprintf 'test orchestrator refusal\\n' >&2\nexit 1\n"
+	must(t, os.WriteFile(filepath.Join(h.bin, "hev"), []byte(hev), 0o755))
+	if _, errout, code := h.run(goImpl, "front", "", "send", "o-train", "hi"); code != 1 || !strings.Contains(errout, "hev dispatch say o-train failed: test orchestrator refusal") {
 		t.Fatalf("send to orchestrator: %d %s", code, errout)
 	}
 

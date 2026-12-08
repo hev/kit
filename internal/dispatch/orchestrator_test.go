@@ -530,3 +530,34 @@ func TestFollowOncePresetRetainsLegacyCadence(t *testing.T) {
 		t.Fatal(calls, waits)
 	}
 }
+
+func TestOrchestratorOwnersKeepsOnlyLiveReplyTargets(t *testing.T) {
+	orchHome(t)
+	for _, item := range []struct{ name, reply, state string }{
+		{"keep", "macbook/foh-kit", "idle"},
+		{"paused", "foh-kit", "paused"},
+		{"complete", "foh-kit", "complete"},
+		{"retired", "foh-kit", "handed-off"},
+		{"stopped", "foh-kit", "stopped"},
+		{"unowned", "", "idle"},
+	} {
+		spec := strings.NewReplacer("name: release-train", "name: "+item.name, "reply: owner", "reply: "+item.reply).Replace(orchestratorExample)
+		if _, err := ApplyOrchestrator(spec, false); err != nil {
+			t.Fatal(err)
+		}
+		dir := OrchestratorDir(item.name)
+		st, err := orchestratorState(item.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.State = item.state
+		if err := WriteJSON(filepath.Join(dir, "state.json"), st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response, err := Handle(Request{Action: "orchestrator-owners"})
+	if err != nil || len(response.Rows) != 2 || response.Rows[0].Name != "o-keep" ||
+		response.Rows[0].Reply != "macbook/foh-kit" || response.Rows[1].Name != "o-paused" {
+		t.Fatalf("handoff inventory: %+v, %v", response.Rows, err)
+	}
+}

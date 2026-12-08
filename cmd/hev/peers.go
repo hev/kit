@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,11 +49,11 @@ func pinnedPeersArgs(argv []string) ([]string, bool) {
 // their re-entrant calls) never forward to HEV_PEERS_BACKEND, and neither do
 // inbox-hook and runtime, which only this implementation provides.
 func newPeersCommand(pinned bool) *cobra.Command {
-	c := &cobra.Command{Use: "peers [ls|read|send|wait|chat|role|inbox|managed|beacon|inbox-hook|runtime]", Short: "List, read and message local or SSH agent peers", DisableFlagParsing: true, SilenceUsage: true, SilenceErrors: true, Long: compat.Usage}
+	c := &cobra.Command{Use: "peers [ls|read|send|close|wait|chat|role|inbox|managed|beacon|inbox-hook|runtime]", Short: "List, read and message local or SSH agent peers", DisableFlagParsing: true, SilenceUsage: true, SilenceErrors: true, Long: compat.Usage}
 	c.RunE = func(c *cobra.Command, args []string) error {
 		// Help never executes a backend; `peers chat --help` is the chat usage.
 		for _, arg := range args {
-			if (arg == "-h" || arg == "--help") && !(len(args) == 2 && args[0] == "chat") && !(len(args) > 0 && (args[0] == "hosts" || args[0] == "owner-key")) {
+			if (arg == "-h" || arg == "--help") && !(len(args) == 2 && args[0] == "chat") && !(len(args) > 0 && (args[0] == "hosts" || args[0] == "owner-key" || args[0] == "close")) {
 				return c.Help()
 			}
 		}
@@ -82,6 +84,13 @@ func newPeersCommand(pinned bool) *cobra.Command {
 		scope, err := peersWorkspaceScope(selected)
 		if err != nil {
 			return err
+		}
+		if len(args) > 0 && args[0] == "close" {
+			close := newPeersCloseCommand(scope)
+			close.SetArgs(args[1:])
+			close.SetOut(c.OutOrStdout())
+			close.SetErr(c.ErrOrStderr())
+			return close.ExecuteContext(c.Context())
 		}
 		listing := len(args) == 0 || strings.HasPrefix(args[0], "-") || args[0] == "ls" || args[0] == "list"
 		if backend := os.Getenv("HEV_PEERS_BACKEND"); backend != "" && !pinned && !(listing && scope.Enabled) && !(len(args) > 0 && (args[0] == "inbox-hook" || args[0] == "runtime")) {
@@ -120,5 +129,38 @@ func newPeersCommand(pinned bool) *cobra.Command {
 		}
 		return nil
 	}
+	return c
+}
+
+func newPeersCloseCommand(scope compat.Scope) *cobra.Command {
+	var dryRun, asJSON bool
+	c := &cobra.Command{
+		Use:           "close SESSION... [--dry-run] [--json]",
+		Short:         "Close local tmux sessions and notify their orchestrators",
+		Args:          cobra.MinimumNArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(c *cobra.Command, args []string) error {
+			result, err := peers.New().Close(c.Context(), args, dryRun, scope)
+			for _, warning := range result.Warnings {
+				fmt.Fprintln(c.ErrOrStderr(), "warning:", warning)
+			}
+			if asJSON {
+				if writeErr := json.NewEncoder(c.OutOrStdout()).Encode(result); writeErr != nil {
+					return writeErr
+				}
+			} else {
+				for _, s := range result.Sessions {
+					for _, notice := range s.Notices {
+						fmt.Fprintf(c.OutOrStdout(), "%s: %s notice to %s/%s\n", s.Name, notice.Status, notice.Host, notice.Orchestrator)
+					}
+					fmt.Fprintf(c.OutOrStdout(), "%s: close %s\n", s.Name, s.Status)
+				}
+			}
+			return err
+		},
+	}
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "Show planned notices and closes")
+	c.Flags().BoolVar(&asJSON, "json", false, "Print structured results")
 	return c
 }

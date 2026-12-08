@@ -28,7 +28,7 @@ const (
 // hevdActions are served by hevd to any holder of the listener token. They
 // are read-only, so the bearer token grants no launch, stop or admission
 // authority and a timeout never leaves a mutation half-applied.
-var hevdActions = map[string]bool{"list": true, "show": true, "orchestrator-notices": true, "logs": true, "review-fetch": true}
+var hevdActions = map[string]bool{"list": true, "show": true, "orchestrator-notices": true, "orchestrator-owners": true, "logs": true, "review-fetch": true}
 
 // hevdGrantActions are served by hevd only to a caller presenting a dispatch
 // grant's hevd credential ([peers.hosts.NAME] grant). The target runs them

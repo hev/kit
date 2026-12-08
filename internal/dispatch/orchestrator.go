@@ -969,7 +969,11 @@ func SayOrchestrator(name, message string) error {
 // records it as a turn-boundary steer receipt (RFC 0013), injected at the
 // next round's first prompt. It returns the receipt ID.
 func SayOrchestratorReceipt(name, message, level, from string) (string, error) {
-	if e := sayOrchestrator(name, message); e != nil {
+	return sayOrchestratorReceipt(name, message, level, from, "")
+}
+
+func sayOrchestratorReceipt(name, message, level, from, expectedReply string) (string, error) {
+	if e := sayOrchestrator(name, message, expectedReply); e != nil {
 		return "", e
 	}
 	if level == "" {
@@ -982,7 +986,7 @@ func SayOrchestratorReceipt(name, message, level, from string) (string, error) {
 	return m.ID, nil
 }
 
-func sayOrchestrator(name, message string) error {
+func sayOrchestrator(name, message, expectedReply string) error {
 	if parent := currentOrchestratorIdentity(); parent != "" {
 		if e := admitOrchestratorChild(parent, name); e != nil {
 			return e
@@ -991,14 +995,18 @@ func sayOrchestrator(name, message string) error {
 	if strings.TrimSpace(message) == "" {
 		return fmt.Errorf("message required")
 	}
-	if _, e := LoadOrchestrator(name); e != nil {
-		return e
-	}
 	unlock, e := lockRoot()
 	if e != nil {
 		return e
 	}
 	defer unlock()
+	spec, e := LoadOrchestrator(name)
+	if e != nil {
+		return e
+	}
+	if expectedReply != "" && spec.Reply != expectedReply {
+		return fmt.Errorf("orchestrator reply changed during session close")
+	}
 	st, e := orchestratorState(name)
 	if e != nil {
 		return e
@@ -1078,3 +1086,30 @@ func firstNeedsYou(checkpoint string) string {
 // OrchestratorBusy reports, as an error naming it, a supervisor or round
 // harness of NAME that may still be running; nil means apply may proceed.
 func OrchestratorBusy(name string) error { return orchestratorBusy(name) }
+
+// orchestratorOwners is the local, read-only inventory for session handoff.
+// Dispatch list also inspects run state and can contact forwarded run hosts.
+func orchestratorOwners(workspaceName string) ([]Row, error) {
+	states, err := ListOrchestrators()
+	if err != nil {
+		return nil, err
+	}
+	var rows []Row
+	for _, st := range states {
+		switch st.State {
+		case "broken", "stopped", "complete", "handed-off":
+			continue
+		}
+		if exists(filepath.Join(OrchestratorDir(st.Name), "scope-owner.json")) {
+			continue
+		}
+		spec, err := LoadOrchestrator(st.Name)
+		if err != nil || spec.Reply == "" || checkRunWorkspace(workspaceName, Meta{WorkspaceName: spec.WorkspaceName}) != nil {
+			continue
+		}
+		rows = append(rows, Row{Kind: "orch", State: st.State, Meta: Meta{
+			Order: Order{Name: "o-" + st.Name, Reply: spec.Reply}, Start: st.Start,
+		}})
+	}
+	return rows, nil
+}
