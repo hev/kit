@@ -209,7 +209,7 @@ hevd or SSH.
 | update, update-hold, secrets-summary, sweep, workspace-gc | SSH | SSH | SSH | SSH | Owner actions hevd does not serve. |
 | `hev peers send HOST/NAME`, dispatch reply notifications | hevd enqueue | hevd enqueue | hevd enqueue | SSH | Needs a registered inbox; hevd never pastes into a terminal. |
 | `hev peers ls --everywhere` | hevd inventory | hevd inventory | hevd inventory | SSH | Hosts in parallel; each row has `source` and `elapsed_ms`. |
-| `hev peers read HOST/NAME`, `wait`, remote inbox peek, chat relay | SSH | SSH | SSH | SSH | Follow-up below. |
+| `hev peers read HOST/NAME`, `wait`, remote inbox inspection, chat relay | hevd (owner) | SSH | SSH | SSH | Requires the listener token and a revocable owner key. |
 | `hev peers hosts check` | hevd only | hevd only | hevd only | refused | Never SSH; probes the owner key with a read-only owner `admission-ls`. |
 | `hev nodes join`, invitations, `hev nodes hevd-token`, `hev peers owner-key` | local or SSH (admin) | same | same | same | Runs on the target, before hevd trust exists. |
 | Git fetch/push, admission clones | git over SSH or HTTPS | same | same | same | `GIT_SSH_COMMAND=ssh -o BatchMode=yes`. |
@@ -259,9 +259,12 @@ SSH bound in sequence.
   workspace-gc): the owner's unrestricted SSH identity.
 - Repository transfers and review bundles: bulk git data, above hevd's 1 MiB
   wire limit.
-- `peers read`/`wait` capture a pane's screen; inbox peek and chat relay run
-  the remote `peers` CLI. They need a read-only screen/inbox endpoint with its
-  own exposure review.
+- Peer screen reads, wait polls, inbox inspection and chat relay use SSH
+  when there is no endpoint or when the endpoint has no owner key. Set
+  `transport = "hevd"` in the peer host TOML or the matching dispatch host
+  to require the owner key for these operations when an endpoint exists.
+  An owner-key route reports connection failures and refusals directly.
+  Remote inbox inspection leaves consumption and acknowledgment to the recipient.
 - Enrollment, `hev nodes hevd-token`, `hev peers owner-key` and git:
   explicitly SSH (or local on the target), bounded.
 

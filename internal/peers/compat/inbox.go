@@ -49,7 +49,10 @@ func (p *P) cmdInbox(args []string) {
 	inspect := []string{"--peek", "--count", "--all", "--current-all"}
 	if session != "" && strings.Contains(session, "/") {
 		host, target := splitHost(session)
-		if host != "" {
+		if host != "" && host != p.selfLabel() && host != p.hostLabel {
+			if p.inboxOwnerPeer(host, target, args) {
+				return
+			}
 			if !anyIn(args, "--peek", "--all", "--count", "--current-all") ||
 				(len(args) > 0 && contains([]string{"ack", "consume", "hold", "on", "off", "owner", "bind-runtime"}, args[0])) {
 				p.die("remote inbox access is inspection-only; use --peek or --all")
