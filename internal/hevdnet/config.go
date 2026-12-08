@@ -49,6 +49,9 @@ func (ep Endpoint) Validate() error {
 	if ep.Grant != "" && !ValidGrantToken(ep.Grant) {
 		return errors.New("invalid hevd grant credential")
 	}
+	if ep.Transport != "" && ep.Transport != "hevd" && ep.Transport != "ssh" {
+		return errors.New("invalid peers transport")
+	}
 	if ep.Owner != "" && !ValidOwnerToken(ep.Owner) {
 		return errors.New("invalid hevd owner key")
 	}
@@ -204,6 +207,9 @@ func UpdateHost(configPath, name string, ep Endpoint, clearOwner bool) (Endpoint
 	}
 	if ep.Grant != "" {
 		cur.Grant = ep.Grant
+	}
+	if ep.Transport != "" {
+		cur.Transport = ep.Transport
 	}
 	if ep.Owner != "" {
 		cur.Owner = ep.Owner

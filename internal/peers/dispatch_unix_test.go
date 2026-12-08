@@ -6,13 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/hev/kit/internal/dispatch"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hev/kit/internal/dispatch"
+	"github.com/hev/kit/internal/peers/compat"
 )
 
 func TestDispatchPeerStableAcrossRealRework(t *testing.T) {
@@ -65,6 +67,9 @@ func TestDispatchPeerStableAcrossRealRework(t *testing.T) {
 // Handle launches the current executable on rework. Only the explicit fixture
 // may enter the bounded substitute supervisor.
 func TestMain(m *testing.M) {
+	if os.Getenv("PEERS_TEST_CLI") == "1" && len(os.Args) > 1 && os.Args[1] == compat.NativeCommand {
+		os.Exit(compat.Main(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, nil))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "dispatch" {
 		if os.Getenv("PEERS_TEST_SUPERVISOR") != "1" || strings.Join(os.Args[1:], " ") != "dispatch supervise -- example" {
 			os.Exit(2)

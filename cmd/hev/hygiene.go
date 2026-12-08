@@ -35,7 +35,7 @@ func newHygieneCommand() *cobra.Command {
 			return runHygienePass(ctx, cmd.OutOrStdout(), dryRun, runJSON, runSystem)
 		},
 	}
-	runCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report planned hygiene actions without mutating files")
+	runCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report planned hygiene actions without making changes")
 	runCmd.Flags().BoolVar(&runJSON, "json", false, "Print JSON")
 	runCmd.Flags().BoolVar(&runSystem, "system", false, "Run only the system/Docker pass (as root, from the systemd timer or the system helper)")
 
@@ -166,6 +166,9 @@ func printDockerReport(out io.Writer, d *hygiene.DockerReport, dryRun bool) {
 	}
 	for _, a := range d.Actions {
 		line := fmt.Sprintf("  %s: %s", a.Action, a.Command)
+		if len(a.ContainerNames) > 0 {
+			line += " (" + strings.Join(a.ContainerNames, ", ") + ")"
+		}
 		if a.ReclaimedBytes > 0 {
 			line += " (reclaimed " + formatBytes(a.ReclaimedBytes) + ")"
 		}

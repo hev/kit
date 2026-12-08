@@ -7,10 +7,10 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"time"
 
 	"github.com/hev/kit/internal/hevdnet"
+	"github.com/hev/kit/internal/peers/peerexec"
 )
 
 // InventoryPath serves this host's `peers ls --json` to holders of the peers
@@ -69,8 +69,7 @@ func runInventory(ctx context.Context, label string, all bool) ([]byte, error) {
 	if all {
 		args = append(args, "-a")
 	}
-	c := exec.CommandContext(ctx, exe, args...)
-	c.WaitDelay = 2 * time.Second
+	c := peerexec.Command(ctx, true, exe, args...)
 	env := []string{}
 	for _, v := range dispatchRPCEnv(os.Environ()) {
 		if k := envKey(v); k == "HEV_PEERS_BACKEND" || k == "PEERS_HOSTS" || k == "HEV_PEERS_ENGINE" {
@@ -82,10 +81,11 @@ func runInventory(ctx context.Context, label string, all bool) ([]byte, error) {
 	var out bytes.Buffer
 	c.Stdout = &limitWriter{w: &out, n: hevdnet.MaxWire}
 	c.Stderr = io.Discard
-	if err := c.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, inventoryError("peers inventory timed out on target")
-		}
+	err = peerexec.Run(c)
+	if ctx.Err() != nil {
+		return nil, inventoryError("peers inventory timed out on target")
+	}
+	if err != nil {
 		return nil, inventoryError("peers inventory failed on target")
 	}
 	var doc struct {

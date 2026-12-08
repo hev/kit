@@ -622,9 +622,30 @@ func TestInteropRemoteSSH(t *testing.T) {
 			t.Fatal(h)
 		}
 	}
-	laptop.same("alpha", func(s string) string {
-		return regexp.MustCompile(`"at": [0-9.]+`).ReplaceAllString(s, `"at": T`)
-	}, "ls", "--json", "--everywhere")
+	inventory := []string{"ls", "--json", "--everywhere"}
+	goInventory := decodeObj(t, laptop.ok(goImpl, "alpha", "", inventory...))
+	pyInventory := decodeObj(t, laptop.ok(pyImpl, "alpha", "", inventory...))
+	goHosts := goInventory.List("hosts")
+	if len(goHosts) != 1 {
+		t.Fatalf("expected one remote inventory, got %d", len(goHosts))
+	}
+	remote := goHosts[0].(*Obj)
+	elapsed, measured := remote.Num("elapsed_ms")
+	if remote.Str("source") != "ssh" || !measured || elapsed < 0 {
+		t.Fatal("legacy inventory must report SSH and its elapsed time")
+	}
+	// Keep the reference comparison for the inventory payload. The Go client
+	// additionally reports its own timing for each remote call.
+	remote.Del("elapsed_ms")
+	for _, doc := range []*Obj{goInventory, pyInventory} {
+		doc.Set("at", 0)
+		for _, h := range doc.List("hosts") {
+			h.(*Obj).Set("at", 0)
+		}
+	}
+	if Dumps(goInventory) != Dumps(pyInventory) {
+		t.Fatal("SSH inventory payload differs from the reference")
+	}
 	laptop.same("alpha", normAgo, "ls", "--everywhere")
 	laptop.same("alpha", nil, "inbox", "--session", "mini/worker", "--peek", "--json")
 	laptop.same("alpha", nil, "read", "mini/worker", "-n", "3")
@@ -1226,11 +1247,14 @@ func TestRolesLocalAndOptInDiscovery(t *testing.T) {
 		t.Fatalf("role: %q", out)
 	}
 	h.ok(goImpl, "front", "", "send", "shell", "hello local")
-	// An orchestrator is reached through dispatch. Pin a fake hev so
-	// this assertion is independent of any host-wide installation.
-	hev := "#!/bin/sh\n[ \"$1 $2 $3 $4\" = 'dispatch say -- o-train' ] || exit 2\nprintf 'test orchestrator refusal\\n' >&2\nexit 1\n"
-	must(t, os.WriteFile(filepath.Join(h.bin, "hev"), []byte(hev), 0o755))
-	if _, errout, code := h.run(goImpl, "front", "", "send", "o-train", "hi"); code != 1 || !strings.Contains(errout, "hev dispatch say o-train failed: test orchestrator refusal") {
+	// An orchestrator is reached through its owner, never pasted into.
+	// Supply a fake so the result does not depend on a host-installed hev.
+	must(t, os.WriteFile(filepath.Join(h.bin, "hev"), []byte(`#!/bin/sh
+[ "$1" = dispatch ] && [ "$2" = say ] && [ "$3" = -- ] && [ "$4" = o-train ] || exit 2
+echo "fixture owner refused" >&2
+exit 1
+`), 0o755))
+	if _, errout, code := h.run(goImpl, "front", "", "send", "o-train", "hi"); code != 1 || !strings.Contains(errout, "hev dispatch say o-train failed: fixture owner refused") {
 		t.Fatalf("send to orchestrator: %d %s", code, errout)
 	}
 
