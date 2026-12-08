@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/hev/kit/internal/board/cli"
+	"github.com/hev/kit/internal/daemon"
 	"github.com/spf13/cobra"
 )
 
@@ -30,7 +31,11 @@ func runBoard(args []string) error {
 			client := kitClient(k)
 			client.Retries = 0
 			cli.KitClient = client
-			defer func() { cli.KitClient = nil }()
+			cli.KitServiceOrigin = daemon.KitServiceOrigin(k)
+			defer func() {
+				cli.KitClient = nil
+				cli.KitServiceOrigin = ""
+			}()
 		}
 	}
 	return cli.RunWorkspace(args, w)

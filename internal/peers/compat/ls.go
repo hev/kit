@@ -1,14 +1,18 @@
 package compat
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"math"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -146,7 +150,7 @@ func (p *P) branch(cwd string) string {
 	if cwd == "" {
 		return ""
 	}
-	r := p.run([]string{"git", "-C", cwd, "branch", "--show-current"}, nil)
+	r := p.lookup([]string{"git", "-C", cwd, "branch", "--show-current"})
 	if r.code != 0 {
 		return ""
 	}
@@ -297,6 +301,50 @@ func (p *P) inboxStatus(r *Row) (bool, *Obj) {
 	return false, nil
 }
 
+const (
+	listDiscoveryTimeout = 2500 * time.Millisecond
+	listMetadataTimeout  = 4 * time.Second
+	listWorkers          = 8
+)
+
+type paneMetadata struct {
+	branch, state, incarnation string
+	started                    any
+	inbox                      bool
+	summary                    *Obj
+}
+
+func (p *P) listMetadata(rows []*Row, json bool) []paneMetadata {
+	metadata := make([]paneMetadata, len(rows))
+	// The process snapshot is shared read-only by the workers.
+	p.ps()
+	var workers sync.WaitGroup
+	jobs := make(chan int)
+	for range min(listWorkers, len(rows)) {
+		workers.Go(func() {
+			for i := range jobs {
+				r := rows[i]
+				m := &metadata[i]
+				m.branch = p.rowBranch(r)
+				m.state = p.state(r)
+				if json || r.Agent != "" {
+					m.inbox, m.summary = p.inboxStatus(r)
+				}
+				if json {
+					m.started = p.rowStarted(r)
+					m.incarnation = p.paneIncarnation(r)
+				}
+			}
+		})
+	}
+	for i := range rows {
+		jobs <- i
+	}
+	close(jobs)
+	workers.Wait()
+	return metadata
+}
+
 // lsJSON is the same inventory for programs; version bumps on any incompatible change.
 func (p *P) lsJSON(rows []*Row, showAll, everywhere bool) *Obj {
 	mine := p.me(rows)
@@ -304,26 +352,30 @@ func (p *P) lsJSON(rows []*Row, showAll, everywhere bool) *Obj {
 	if host == "" {
 		host = p.selfLabel()
 	}
-	out := []any{}
+	listed := []*Row{}
 	for _, r := range rows {
-		if !participates(r.Role) || !(r.Agent != "" || showAll) {
-			continue
+		if participates(r.Role) && (r.Agent != "" || showAll) {
+			listed = append(listed, r)
 		}
+	}
+	metadata := p.listMetadata(listed, true)
+	out := []any{}
+	for i, r := range listed {
+		m := metadata[i]
 		addr := p.address(r, rows)
 		if i := strings.Index(addr, "/"); i >= 0 {
 			addr = addr[i+1:]
 		}
-		on, summary := p.inboxStatus(r)
 		var status any
-		if on {
-			status = summary
+		if m.inbox {
+			status = m.summary
 		}
 		out = append(out, NewObj(
 			"address", host+"/"+addr, "pane", r.ID, "session", r.Session, "agent", nullable(r.Agent), "agent_pid", nullInt(r.AgentPID),
-			"agent_started", p.rowStarted(r), "session_id", p.sessionID(r), "state", p.state(r), "cwd", r.Cwd,
-			"branch", p.rowBranch(r), "title", p.cleanTitle(r), "dispatch", nullable(r.Dispatch), "headless", r.Headless,
-			"role", peerRole(r.Role), "tmux_identity", nullable(r.TmuxIdentity), "recipient_incarnation", nullable(p.paneIncarnation(r)),
-			"inbox_status", status, "attached", r.Attached, "inbox", r.Agent != "" && on, "activity", orNone(r.Activity),
+			"agent_started", m.started, "session_id", p.sessionID(r), "state", m.state, "cwd", r.Cwd,
+			"branch", m.branch, "title", p.cleanTitle(r), "dispatch", nullable(r.Dispatch), "headless", r.Headless,
+			"role", peerRole(r.Role), "tmux_identity", nullable(r.TmuxIdentity), "recipient_incarnation", nullable(m.incarnation),
+			"inbox_status", status, "attached", r.Attached, "inbox", r.Agent != "" && m.inbox, "activity", orNone(r.Activity),
 			"you", mine != nil && r.ID == mine.ID))
 	}
 	if !p.scope.Workspace.AllowsHost(host) {
@@ -384,7 +436,18 @@ func lastLine(s, fallback string) string {
 func (p *P) cmdLs(args []string) {
 	showAll := contains(args, "-a") || contains(args, "--all")
 	everywhere := contains(args, "--everywhere") || contains(args, "-e")
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	defer func() { p.listing, p.listingHostname = nil, "" }()
+	discovery, cancelDiscovery := context.WithTimeout(ctx, listDiscoveryTimeout)
+	defer cancelDiscovery()
+	p.listing = discovery
+	p.listingHostname = p.hostname()
 	rows := p.withNative(p.panes(false))
+	cancelDiscovery()
+	metadataCtx, cancelMetadata := context.WithTimeout(ctx, listMetadataTimeout)
+	defer cancelMetadata()
+	p.listing = metadataCtx
 	if p.scope.Enabled {
 		kept := rows[:0]
 		for _, row := range rows {
@@ -395,7 +458,11 @@ func (p *P) cmdLs(args []string) {
 		rows = kept
 	}
 	if contains(args, "--json") {
-		fmt.Fprintln(p.out, Dumps(p.lsJSON(rows, showAll, everywhere), 1))
+		doc := p.lsJSON(rows, showAll, everywhere)
+		if ctx.Err() != nil {
+			p.exit(1)
+		}
+		fmt.Fprintln(p.out, Dumps(doc, 1))
 		return
 	}
 	mine := p.me(rows)
@@ -424,9 +491,11 @@ func (p *P) cmdLs(args []string) {
 			width = n
 		}
 	}
-	for _, r := range listed {
+	metadata := p.listMetadata(listed, false)
+	for i, r := range listed {
+		m := metadata[i]
 		where := p.tilde(r.Cwd)
-		if b := p.rowBranch(r); b != "" {
+		if b := m.branch; b != "" {
 			where = fmt.Sprintf("%s [%s]", p.tilde(r.Cwd), b)
 		}
 		attached := ""
@@ -437,7 +506,7 @@ func (p *P) cmdLs(args []string) {
 		}
 		inbox := ""
 		if r.Agent != "" {
-			if on, summary := p.inboxStatus(r); on && summary != nil {
+			if summary := m.summary; m.inbox && summary != nil {
 				inbox = fmt.Sprintf("inbox: %s unread, %s awaiting ACK", pyStr(summary.Get("unread")), pyStr(summary.Get("unacknowledged")))
 			}
 		}
@@ -463,7 +532,7 @@ func (p *P) cmdLs(args []string) {
 		if agent == "" {
 			agent = "shell"
 		}
-		p.printRow(width, addr, agent, p.state(r), where, p.cleanTitle(r), flags, extra, you)
+		p.printRow(width, addr, agent, m.state, where, p.cleanTitle(r), flags, extra, you)
 	}
 	if everywhere && p.hostLabel == "" {
 		for _, host := range p.peerHosts() {
