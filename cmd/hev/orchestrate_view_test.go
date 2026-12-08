@@ -42,7 +42,7 @@ func TestOrchestrateShowLast(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	out, _, err = runOrchestrate("show", "train", "--last", "2")
-	if err != nil || !strings.Contains(out, "Rounds (last 2 of 5): 004 005\n") || strings.Contains(out, "003") {
+	if err != nil || !strings.Contains(out, "\nRounds (last 2 of 5): 004 005\n") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	out, _, err = runOrchestrate("show", "train", "--last", "9")

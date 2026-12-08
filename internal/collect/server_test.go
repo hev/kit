@@ -585,7 +585,9 @@ func TestBoardRoutes(t *testing.T) {
 	if code, body := h.do("POST", "/v1/app/boards/Bad Board/posts", testKey, map[string]any{"author": "a", "title": "t", "body": "b"}); code != 400 {
 		t.Fatalf("post to a bad board = %d %s", code, body)
 	}
-	code, body := h.do("POST", "/v1/app/boards/story-memory/posts", testKey, map[string]any{"author": "101", "authorName": "Ana", "title": "Second person", "body": "Ana wants second person.", "tags": []string{"job:123", "style"}})
+	const ref = "op://vault/item/field"
+	secret := "whsec_" + strings.Repeat("a1B2", 8)
+	code, body := h.do("POST", "/v1/app/boards/story-memory/posts", testKey, map[string]any{"author": "101", "authorName": "Ana", "title": "Second person " + ref + " " + secret, "body": "Ana wants second person. " + ref + " " + secret, "tags": []string{"job:123", "style"}})
 	if code != 200 {
 		t.Fatalf("post = %d %s", code, body)
 	}
@@ -598,6 +600,9 @@ func TestBoardRoutes(t *testing.T) {
 	}
 	_, body = h.do("POST", "/v1/app/boards/story-memory/search", testKey, map[string]any{"tags": []string{"job:123"}})
 	if !strings.Contains(body, `"authorName":"Ana"`) || !strings.Contains(body, `"id":"1"`) {
+		t.Fatalf("search = %s", body)
+	}
+	if strings.Count(body, ref) != 2 || strings.Contains(body, secret) || strings.Count(body, "[REDACTED:") != 2 {
 		t.Fatalf("search = %s", body)
 	}
 	_, body = h.do("POST", "/v1/app/boards/story-memory/search", testKey, map[string]any{"tags": []string{"job:999"}})

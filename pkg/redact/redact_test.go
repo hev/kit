@@ -131,3 +131,76 @@ func TestKitAndLayerTokensBothSides(t *testing.T) {
 		}
 	}
 }
+
+func TestOPReferencesAndAdjacentSecrets(t *testing.T) {
+	s, err := redact.New(bytes.Repeat([]byte("s"), 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const byID = "op://layer-factory/del72ombfnksjdgqcw32vg5ecm/credential"
+	const byName = "op://layer-factory/hevkit-clerk-webhook/credential"
+	for _, input := range []string{
+		byID,
+		"export API_KEY=" + byName,
+		"See (" + byName + "), or use `op://vault/item%20name/field`.",
+	} {
+		if clean, counts := redact.Text(s, input); clean != input || len(counts) != 0 {
+			t.Fatalf("safe reference changed: %q (%v)", clean, counts)
+		}
+	}
+
+	for _, tc := range []struct{ prefix, secret string }{
+		{"KIT_MINT_TOKEN=", "hev_" + strings.Repeat("a1B2", 8)},
+		{"", "hvl_" + strings.Repeat("a1B2", 8)},
+		{"", "hk_" + strings.Repeat("a1B2", 8)},
+		{"", "sk-" + strings.Repeat("a1B2", 8)},
+		{"", "ops_" + strings.Repeat("a1B2", 8)},
+		{"", "whsec_" + strings.Repeat("a1B2", 8)},
+		{"", "tpuf_" + strings.Repeat("a1B2", 8)},
+		{"", "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"},
+		{"", "github_pat_" + strings.Repeat("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", 2) + "AbCdEfGhIjKlMn"},
+		{"", "AKIAABCDEFGHIJKLMNOP"},
+		{"", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.AbCdEfGhIjKlMnOpQrStUvWxYz"},
+		{"OP_SERVICE_ACCOUNT_TOKEN=", "short-secret"},
+		{"Authorization: Bearer ", "opaque-bearer"},
+	} {
+		for _, input := range []string{byID + " " + tc.prefix + tc.secret, tc.prefix + tc.secret + " " + byName} {
+			row := archive.BlockRow{Text: input}
+			counts := redact.Block(s, &row)
+			if strings.Contains(row.Text, tc.secret) || len(counts) == 0 ||
+				!strings.Contains(row.Text, byID) && !strings.Contains(row.Text, byName) {
+				t.Fatalf("reference and secret were not handled independently: %q (%v)", row.Text, counts)
+			}
+			if again, counts := redact.Text(s, row.Text); again != row.Text || len(counts) != 0 {
+				t.Fatalf("second pass changed %q to %q (%v)", row.Text, again, counts)
+			}
+		}
+	}
+}
+
+func TestOPReferenceSyntaxDoesNotExemptSecrets(t *testing.T) {
+	s, err := redact.New(bytes.Repeat([]byte("s"), 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ref = "op://vault/item/field"
+	for _, uri := range []string{
+		ref + "?password=literal",
+		ref + "#literal",
+		"op://user:password@vault/item/field",
+		"op://user%3Apassword%40vault/item/field",
+		"op://vault//field",
+		"op://vault/item/field/extra",
+		"op://vault/whsec_" + strings.Repeat("a1B2", 8) + "/field",
+		"op://vault/ops_" + strings.Repeat("a1B2", 8) + "/field",
+	} {
+		clean, counts := redact.Text(s, ref+" "+uri)
+		if !strings.HasPrefix(clean, ref+" [REDACTED:") || !strings.HasSuffix(clean, "]") ||
+			strings.Count(clean, "op://") != 1 || len(counts) != 1 {
+			t.Fatalf("unsafe URI was not replaced as a unit: %q (%v)", clean, counts)
+		}
+	}
+	if clean, counts := redact.Text(s, "Authorization: Bearer "+ref); strings.Contains(clean, ref) || len(counts) == 0 {
+		t.Fatal("URI-shaped authorization value survived")
+	}
+}
