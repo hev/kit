@@ -531,6 +531,24 @@ func TestFollowOncePresetRetainsLegacyCadence(t *testing.T) {
 	}
 }
 
+func TestOrchestratorSessionCloseRefusesStaleOwner(t *testing.T) {
+	orchHome(t)
+	spec := applyOrch(t)
+	inbox := filepath.Join(OrchestratorDir(spec.Name), "inbox.md")
+	if _, err := sayOrchestratorReceipt(spec.Name, "old owner context", "", "owner", "previous-owner"); err == nil {
+		t.Fatal("stale owner handoff was accepted")
+	}
+	if raw, err := os.ReadFile(inbox); err == nil && strings.Contains(string(raw), "old owner context") {
+		t.Fatal("stale owner handoff was written")
+	}
+	if _, err := sayOrchestratorReceipt(spec.Name, "current owner context", "", "owner", spec.Reply); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(inbox); err != nil || !strings.Contains(string(raw), "current owner context") {
+		t.Fatal("current owner handoff was lost")
+	}
+}
+
 func TestOrchestratorOwnersKeepsOnlyLiveReplyTargets(t *testing.T) {
 	orchHome(t)
 	for _, item := range []struct{ name, reply, state string }{

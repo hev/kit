@@ -19,6 +19,7 @@ import (
 	"github.com/hev/kit/internal/dispatch"
 	"github.com/hev/kit/internal/hevdnet"
 	"github.com/hev/kit/internal/peers/compat"
+	"github.com/hev/kit/internal/testenv"
 )
 
 func TestCloseDryRunProtectionAndHEVDHandoff(t *testing.T) {
@@ -40,7 +41,7 @@ func TestCloseDryRunProtectionAndHEVDHandoff(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// Every tmux invocation uses this test's private directory and socket.
-	socket := filepath.Join(t.TempDir(), "socket")
+	socket := filepath.Join(testenv.SocketDir(t), "socket")
 	e.Command = func(ctx context.Context, name string, in io.Reader, args ...string) (string, error) {
 		if name == "tmux" {
 			args = append([]string{"-S", socket, "-f", "/dev/null"}, args...)
@@ -85,6 +86,17 @@ func TestCloseDryRunProtectionAndHEVDHandoff(t *testing.T) {
 	}
 	plainID := tm("display-message", "-p", "-t", "=plain:", "#{session_id}")
 	t.Setenv("TMUX_PANE", tm("display-message", "-p", "-t", fohID, "#{pane_id}"))
+	ready := time.Now().Add(3 * time.Second)
+	for {
+		panes, err := e.listPanes(ctx, false, map[string]bool{"foh-kit": true})
+		if err == nil && len(panes) == 1 && panes[0].Agent == "claude" {
+			break
+		}
+		if time.Now().After(ready) {
+			t.Fatalf("test agent did not start: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	for _, invalid := range append(append([]string{}, machinery...), "", "foh", "host/foh-kit", "$99999") {
 		if _, err := e.Close(ctx, []string{"plain", invalid}, false, compat.Scope{}); err == nil {
@@ -129,12 +141,15 @@ func TestCloseDryRunProtectionAndHEVDHandoff(t *testing.T) {
 	}
 	live := httptest.NewServer(e.Handler(testListener))
 	defer live.Close()
+	readOnly := httptest.NewServer(e.Handler(testListener))
+	defer readOnly.Close()
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
 	for label, ep := range map[string]hevdnet.Endpoint{
 		"oven":    {URL: live.URL, Token: testListener, Owner: owner},
 		"macbook": {URL: live.URL, Token: testListener},
 		"offline": {URL: dead.URL, Token: testListener, Owner: owner},
+		"no-key":  {URL: readOnly.URL, Token: testListener},
 	} {
 		if _, err := hevdnet.SetHost("", label, ep); err != nil {
 			t.Fatal(err)
@@ -142,8 +157,8 @@ func TestCloseDryRunProtectionAndHEVDHandoff(t *testing.T) {
 	}
 
 	dry, err := e.Close(ctx, []string{"foh-kit", plainID, fohID}, true, compat.Scope{})
-	if err != nil || len(dry.Sessions) != 2 || dry.Sessions[1].ID != fohID || len(dry.Sessions[1].Notices) != 2 ||
-		dry.Sessions[1].Status != "planned" || writes.Load() != 0 || reads.Load() != 2 || len(dry.Warnings) != 1 {
+	if err != nil || len(dry.Sessions) != 2 || dry.Sessions[1].ID != fohID || len(dry.Sessions[1].Notices) != 4 ||
+		dry.Sessions[1].Status != "planned" || writes.Load() != 0 || reads.Load() != 3 || len(dry.Warnings) != 1 {
 		t.Fatalf("dry run: %+v, err=%v reads=%d writes=%d", dry, err, reads.Load(), writes.Load())
 	}
 	tm("has-session", "-t", fohID)
@@ -166,9 +181,14 @@ func TestCloseDryRunProtectionAndHEVDHandoff(t *testing.T) {
 		t.Fatal("kill refusal was lost")
 	}
 	result, err := e.Close(ctx, []string{fohID, "plain"}, false, compat.Scope{})
-	if err != nil || len(result.Warnings) != 1 || writes.Load() != 2 || len(kills) != 4 ||
+	if err != nil || len(result.Warnings) != 3 || writes.Load() != 2 || len(kills) != 4 ||
 		kills[0] != plainID || kills[1] != fohID || kills[2] != plainID || kills[3] != fohID {
 		t.Fatalf("close: %+v, err=%v, writes=%d, kills=%v", result, err, writes.Load(), kills)
+	}
+	for _, notice := range result.Sessions[1].Notices {
+		if notice.Host == "no-key" && notice.Status != "unconfirmed" {
+			t.Errorf("handoff without an owner key was reported as %s", notice.Status)
+		}
 	}
 	close(notes)
 	for q := range notes {
