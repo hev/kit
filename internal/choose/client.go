@@ -210,6 +210,9 @@ func (c *Client) post(ctx context.Context, token string, payload, result any) er
 
 var localPath = regexp.MustCompile(`(?i)(?:[a-z]:[\\/]|\\\\|/)(?:[^\s"'<>|]+[\\/])+[^\s"'<>|]*`)
 
+// Match labeled values even when their format is unknown or their entropy is low.
+var credentialAssignment = regexp.MustCompile(`(?i)(\b(?:[a-z0-9]+[_-])*(?:password|passwd|secret|credential|api[_ -]?key|(?:access|auth|bearer|refresh)[_ -]?token)["']?\s*[:=]\s*)[^\r\n]+`)
+
 func Scrub(text string, token string) string {
 	var salt [32]byte
 	rand.Read(salt[:])
@@ -219,6 +222,7 @@ func Scrub(text string, token string) string {
 	}
 	text = redact.HideKitKeys(text, token)
 	text = redact.SlackCredentials(text)
+	text = credentialAssignment.ReplaceAllString(text, "${1}[REDACTED]")
 	text, _ = scrubber.Text(text)
 	return localPath.ReplaceAllString(text, "[REDACTED]")
 }
