@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hev/kit/internal/choose"
 )
@@ -124,10 +125,13 @@ func routingPrompt(text string) string {
 
 func boundRoutingPrompt(text string) string {
 	text = strings.TrimSpace(choose.Scrub(text, ""))
-	for i := range text {
-		if i >= 4000 {
-			return text[:i]
-		}
+	const limit = 4000
+	if len(text) <= limit {
+		return text
 	}
-	return text
+	end := limit
+	for !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end]
 }

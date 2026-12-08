@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/hev/kit/internal/choose"
 )
@@ -84,7 +85,7 @@ func TestDispatchAutoRoutesBeforeLaunchAndRecordsProvenance(t *testing.T) {
 
 func TestRoutingPromptKeepsOnlyBoundedTaskSections(t *testing.T) {
 	prompt := routingPrompt("---\nrepo: secret-frontmatter\n---\n# Title\n## Goal\nTask\n## Scope\n```sh\nsecret-code\n```\nToken: Bearer secret-bearer\nPassword: secret-labeled\n" + strings.Repeat("é", 3000) + "\n## Acceptance\nsecret-check\n")
-	if !strings.HasPrefix(prompt, "# Title\n## Goal\nTask\n## Scope") || len(prompt) > 4000 || strings.Contains(prompt, "secret-") {
+	if !strings.HasPrefix(prompt, "# Title\n## Goal\nTask\n## Scope") || len(prompt) > 4000 || !utf8.ValidString(prompt) || strings.Contains(prompt, "secret-") {
 		t.Fatal("routing prompt contains excluded content or exceeds limit")
 	}
 }
