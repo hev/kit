@@ -623,7 +623,10 @@ func TestInteropRemoteSSH(t *testing.T) {
 		}
 	}
 	laptop.same("alpha", func(s string) string {
-		return regexp.MustCompile(`"at": [0-9.]+`).ReplaceAllString(s, `"at": T`)
+		s = regexp.MustCompile(`"at": [0-9.]+`).ReplaceAllString(s, `"at": T`)
+		// Go reports transport latency in addition to the reference fields.
+		return regexp.MustCompile(`,
+ +"elapsed_ms": [0-9]+`).ReplaceAllString(s, "")
 	}, "ls", "--json", "--everywhere")
 	laptop.same("alpha", normAgo, "ls", "--everywhere")
 	laptop.same("alpha", nil, "inbox", "--session", "mini/worker", "--peek", "--json")
@@ -1227,7 +1230,13 @@ func TestRolesLocalAndOptInDiscovery(t *testing.T) {
 	}
 	h.ok(goImpl, "front", "", "send", "shell", "hello local")
 	// An orchestrator is reached through its owner, never pasted into.
-	if _, errout, code := h.run(goImpl, "front", "", "send", "o-train", "hi"); code != 1 || !strings.Contains(errout, "o-train is hev dispatch run o-train, but hev isn't on PATH here") {
+	// Supply a fake so the result does not depend on a host-installed hev.
+	must(t, os.WriteFile(filepath.Join(h.bin, "hev"), []byte(`#!/bin/sh
+[ "$1" = dispatch ] && [ "$2" = say ] && [ "$3" = -- ] && [ "$4" = o-train ] || exit 2
+echo "fixture owner refused" >&2
+exit 1
+`), 0o755))
+	if _, errout, code := h.run(goImpl, "front", "", "send", "o-train", "hi"); code != 1 || !strings.Contains(errout, "fixture owner refused") {
 		t.Fatalf("send to orchestrator: %d %s", code, errout)
 	}
 

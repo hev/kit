@@ -232,13 +232,14 @@ func (p *P) managedScreen(r *Row) []string {
 }
 
 func (p *P) panes(includeExcluded bool) []*Row {
-	rows := p.managedRows()
 	ps := p.ps()
+	panes := p.tmuxFields(splitNL, paneFields, "list-panes", "-a")
+	rows := p.managedRows()
 	panePIDs := map[int]bool{}
 	for _, r := range rows {
 		panePIDs[r.PID] = true
 	}
-	for _, f := range p.tmuxFields(splitNL, paneFields, "list-panes", "-a") {
+	for _, f := range panes {
 		if len(f) != 10 && len(f) != 11 {
 			continue
 		}
@@ -442,7 +443,17 @@ func (p *P) state(r *Row) string {
 		return "?"
 	}
 	raw := []string{}
-	for _, l := range p.screen(r.ID, true) {
+	var screen []string
+	if p.listing != nil {
+		result := p.lookup([]string{"tmux", "-u", "capture-pane", "-e", "-p", "-t", r.ID})
+		if result.code != 0 {
+			return "?"
+		}
+		screen = splitlines(result.stdout)
+	} else {
+		screen = p.screen(r.ID, true)
+	}
+	for _, l := range screen {
 		if pyStrip(escRE.ReplaceAllString(l, "")) != "" {
 			raw = append(raw, l)
 		}
