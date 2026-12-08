@@ -42,14 +42,15 @@ type delivery struct {
 
 // Handler exposes enqueue, the read-only inventory and the dispatch RPC
 // (reads for the token; grant actions for a grant credential). Remote clients
-// cannot paste into terminals, read screens or consume receipts.
+// need a revocable owner key to read screens or relay chat. Inbox
+// inspection never consumes or acknowledges receipts.
 func (e *Engine) Handler(token string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if r.URL.Path != "/v1/peers/enqueue" && r.URL.Path != DispatchRPCPath && r.URL.Path != InventoryPath {
+		if r.URL.Path != "/v1/peers/enqueue" && r.URL.Path != DispatchRPCPath && r.URL.Path != InventoryPath && !ownerPeerPath(r.URL.Path) {
 			http.NotFound(w, r)
 			return
 		}
@@ -63,6 +64,10 @@ func (e *Engine) Handler(token string) http.Handler {
 		}
 		if r.URL.Path == InventoryPath {
 			serveInventory(w, r)
+			return
+		}
+		if ownerPeerPath(r.URL.Path) {
+			serveOwnerPeer(w, r)
 			return
 		}
 		var q enqueue

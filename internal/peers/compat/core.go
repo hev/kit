@@ -62,6 +62,7 @@ const sandboxed = "can't reach tmux or ps: this looks like a sandboxed shell (Co
 
 // P is one invocation: the reference's module globals.
 type P struct {
+	chatRelayFailed                               bool
 	scope                                         Scope
 	observe                                       func(Message)
 	home, stateDir                                string
@@ -125,6 +126,9 @@ type result struct {
 // run is subprocess.run(capture_output=True, text=True). A missing executable
 // reports exit 127 instead of raising, so optional tools degrade quietly.
 func (p *P) run(argv []string, input *string, env ...string) result {
+	if os.Getenv(OwnerRPCEnv) == "1" {
+		return p.runFor(2*time.Second, argv, input, env...)
+	}
 	return p.runFor(0, argv, input, env...)
 }
 

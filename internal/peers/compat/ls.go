@@ -657,6 +657,9 @@ func (p *P) cmdRead(args []string) {
 	if len(args) == 0 {
 		p.die("read TARGET [-n LINES]")
 	}
+	if p.readOwnerPeer(args[0], n) {
+		return
+	}
 	target := p.runRemoteOrExit(args[0], []string{"read", args[0], "-n", strconv.Itoa(n)}, "")
 	pane := p.resolve(target, p.withNative(p.panes(false)))
 	if pane.Native != nil {

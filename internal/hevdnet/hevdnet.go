@@ -49,10 +49,11 @@ var (
 // owner-key issue`); owner-authority dispatch and orchestrator mutations go
 // over hevd with it. An endpoint with neither serves reads only.
 type Endpoint struct {
-	URL   string `toml:"url"`
-	Token string `toml:"token"`
-	Grant string `toml:"grant,omitempty"`
-	Owner string `toml:"owner,omitempty"`
+	URL       string `toml:"url"`
+	Token     string `toml:"token"`
+	Grant     string `toml:"grant,omitempty"`
+	Owner     string `toml:"owner,omitempty"`
+	Transport string `toml:"transport,omitempty"`
 }
 
 type NetworkConfig struct {

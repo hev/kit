@@ -1,6 +1,8 @@
 package compat
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,12 +10,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hev/kit/internal/hevdnet"
 )
 
 // A chat is a thread id and its members, as host-qualified addresses. `say`
-// fans a message out to every other member: local panes directly, hosts we can
-// ssh to through _chat, and a host that can't be reached through the relay
-// outbox. Every copy carries the thread record.
+// fans a message out to every other member: local panes directly, remote
+// members through hevd or SSH, and beacon-only hosts through the relay outbox. Every copy carries the thread record.
 
 const chatUsage = `chat new MEMBER... [--title T] [-m MESSAGE|-]   start a chat with these peers
 chat say ID MESSAGE|-                           message everyone in it
@@ -64,6 +67,11 @@ func orZero(v any) any {
 
 // saveThread merges t into what this machine knows: per member, the latest join and leave win.
 func (p *P) saveThread(t *Obj) *Obj {
+	if err := os.MkdirAll(p.threads, 0o755); err != nil {
+		panic(err)
+	}
+	unlock := lockFile(filepath.Join(p.threads, ".merge.lock"))
+	defer unlock()
 	old := p.loadThread(t.Str("id"))
 	if old == nil {
 		old = NewObj()
@@ -155,8 +163,12 @@ func (p *P) deliverChat(t *Obj, origin, desc, message string, names []string, ro
 	extra := NewObj("thread", t.Get("id"), "title", title, "from_desc", desc)
 	out := [][]string{}
 	for _, n := range names {
+		address := p.qualify(n)
+		if p.hostLabel != "" && os.Getenv(OwnerRPCEnv) == "1" {
+			address = p.hostLabel + "/" + n
+		}
 		var expected any
-		if m := t.Obj("members").Obj(p.qualify(n)); m != nil {
+		if m := t.Obj("members").Obj(address); m != nil {
 			expected = m.Get("recipient_incarnation")
 		}
 		var err error
@@ -174,18 +186,18 @@ func (p *P) deliverChat(t *Obj, origin, desc, message string, names []string, ro
 			} else if st == "working" {
 				outcome += " (mid-turn; it reads it at its next tool boundary)"
 			}
-			out = append(out, []string{p.qualify(n), outcome})
+			out = append(out, []string{address, outcome})
 			continue
 		}
 		if _, ok := err.(*Refused); !ok {
 			panic(err)
 		}
 		if strings.HasPrefix(err.Error(), "no pane") { // its session was killed: it's out of the chat
-			memberOf(t, p.qualify(n)).Set("left", now())
+			memberOf(t, address).Set("left", now())
 			t = p.saveThread(t)
-			out = append(out, []string{p.qualify(n), "gone (no such session any more); removed from the chat"})
+			out = append(out, []string{address, "gone (no such session any more); removed from the chat"})
 		} else {
-			out = append(out, []string{p.qualify(n), "not delivered: " + err.Error()})
+			out = append(out, []string{address, "not delivered: " + err.Error()})
 		}
 	}
 	return out
@@ -207,28 +219,40 @@ func (p *P) fanOut(t *Obj, origin, desc, message string, only []string) [][]stri
 	results := [][]string{}
 	for _, host := range hosts {
 		names := byHost[host]
-		switch {
-		case host == p.selfLabel():
+		if host == p.selfLabel() {
 			results = append(results, p.deliverChat(t, origin, desc, message, names, rows)...)
-		case contains(p.peerHosts(), host):
+			continue
+		}
+		ep, via, err := p.ownerEndpoint(host, "chat")
+		if via || err != nil || contains(p.peerHosts(), host) {
 			payload := NewObj("thread", t, "from", origin, "desc", desc, "message", message, "to", names)
-			r := p.remote(host, []string{"_chat"}, Dumps(payload), empty())
-			if r.code == 0 {
-				got := [][]string{}
-				body := r.stdout
-				if body == "" {
-					body = "[]"
-				}
-				if v, err := Loads([]byte(body)); err == nil {
-					list, _ := v.([]any)
-					for _, pair := range list {
-						pl, _ := pair.([]any)
-						if len(pl) == 2 {
-							got = append(got, []string{pyStr(pl[0]), pyStr(pl[1])})
-						}
-					}
+			r := result{}
+			switch {
+			case err != nil:
+				r.code, r.stderr = 1, err.Error()
+			case via:
+				var delivery hevdnet.PeerChatDelivery
+				var reply hevdnet.PeerText
+				if json.Unmarshal([]byte(Dumps(payload)), &delivery) != nil {
+					err = fmt.Errorf("peers chat: invalid relay payload")
 				} else {
-					p.die(err.Error())
+					err = ownerPeerCall(context.Background(), host, ep, hevdnet.PeerChatPath, "chat", hevdnet.PeerChatRequest{Label: host, Delivery: &delivery}, &reply)
+				}
+				r.stdout = reply.Text
+				if err != nil {
+					r.code, r.stderr = 1, err.Error()
+				}
+			default:
+				r = p.remote(host, []string{"_chat"}, Dumps(payload), empty())
+			}
+			if (via || err != nil) && r.code != 0 {
+				p.chatRelayFailed = true
+				fmt.Fprintln(p.err, r.stderr)
+			}
+			if r.code == 0 {
+				var got [][2]string
+				if r.stdout != "" && json.Unmarshal([]byte(r.stdout), &got) != nil {
+					p.die("peers chat: invalid relay response")
 				}
 				for _, g := range got {
 					if strings.HasPrefix(g[1], "gone") {
@@ -236,14 +260,16 @@ func (p *P) fanOut(t *Obj, origin, desc, message string, only []string) [][]stri
 						p.saveThread(t)
 					}
 				}
-				results = append(results, got...)
+				for _, pair := range got {
+					results = append(results, pair[:])
+				}
 			} else {
 				why := lastLine(r.stderr, "ssh failed")
 				for _, n := range names {
 					results = append(results, []string{host + "/" + n, fmt.Sprintf("not delivered: %s unreachable (%s)", host, why)})
 				}
 			}
-		case p.snapshot(host) != nil:
+		} else if p.snapshot(host) != nil {
 			for _, n := range names {
 				var inc any
 				if m := t.Obj("members").Obj(host + "/" + n); m != nil {
@@ -259,7 +285,7 @@ func (p *P) fanOut(t *Obj, origin, desc, message string, only []string) [][]stri
 				}
 				results = append(results, []string{host + "/" + n, "queued; relayed on its next check-in, within a minute while it's awake"})
 			}
-		default:
+		} else {
 			for _, n := range names {
 				results = append(results, []string{host + "/" + n, "not delivered: no route to " + host})
 			}
@@ -292,8 +318,33 @@ type chatMessage struct {
 func (p *P) threadMessages(tid string, everywhere bool) []*chatMessage {
 	recs := p.chatRecords(tid)
 	if everywhere && p.hostLabel == "" {
-		for _, host := range p.peerHosts() {
-			r := p.remote(host, []string{"_chatlog", tid}, "", empty())
+		sshHosts := p.peerHosts()
+		hosts := append([]string{}, sshHosts...)
+		if thread := p.loadThread(tid); thread != nil {
+			for _, addr := range thread.Obj("members").Keys() {
+				host, _ := splitHost(addr)
+				if host != "" && host != p.selfLabel() && p.scope.Workspace.AllowsHost(host) && !contains(hosts, host) {
+					hosts = append(hosts, host)
+				}
+			}
+		}
+		for _, host := range hosts {
+			ep, via, err := p.ownerEndpoint(host, "chat")
+			if err != nil {
+				p.die(err.Error())
+			}
+			var r result
+			if via {
+				var reply hevdnet.PeerText
+				if err := ownerPeerCall(context.Background(), host, ep, hevdnet.PeerChatPath, "chat", hevdnet.PeerChatRequest{Label: host, History: tid}, &reply); err != nil {
+					p.die(err.Error())
+				}
+				r.stdout = reply.Text
+			} else if contains(sshHosts, host) {
+				r = p.remote(host, []string{"_chatlog", tid}, "", empty())
+			} else {
+				continue
+			}
 			if r.code == 0 {
 				body := r.stdout
 				if body == "" {
@@ -395,6 +446,20 @@ func (p *P) memberBinding(addr string, rows []*Row) any {
 			p.die(err.Error())
 		}
 		return nullable(p.paneIncarnation(row))
+	}
+	ep, via, err := p.ownerEndpoint(host, "chat")
+	if err != nil {
+		p.die(err.Error())
+	}
+	if via {
+		var reply hevdnet.PeerState
+		if err := ownerPeerCall(context.Background(), host, ep, hevdnet.PeerStatePath, "chat", hevdnet.PeerTarget{Target: target}, &reply); err != nil {
+			p.die(err.Error())
+		}
+		if reply.Found {
+			return nullable(reply.Incarnation)
+		}
+		return nil
 	}
 	if !contains(p.peerHosts(), host) {
 		_, sp := p.snapshotPane(target, host)
@@ -724,7 +789,7 @@ func (p *P) chatLs() {
 	}
 }
 
-// cmdChatRecv runs over ssh from another machine's `chat say`: deliver to members here.
+// cmdChatRecv delivers a remote chat post to members on this host.
 func (p *P) cmdChatRecv([]string) {
 	payload, err := LoadObj([]byte(p.readStdinArg("-")))
 	if err != nil {

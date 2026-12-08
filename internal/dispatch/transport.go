@@ -138,7 +138,7 @@ func HEVDOwnerMutation(action string) bool {
 }
 
 // HEVDOwnerHeader carries an owner key.
-const HEVDOwnerHeader = "X-Hev-Owner"
+const HEVDOwnerHeader = hevdnet.OwnerHeader
 
 // hevdOwnerBulk names what keeps an owner request on SSH by operation
 // class: bulk git data, which hevd's 1 MiB wire limit is not for.

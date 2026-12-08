@@ -154,11 +154,14 @@ func (p *P) main(argv []string) {
 	commands := map[string]func([]string){
 		"managed": p.cmdManaged, "ls": p.cmdLs, "read": p.cmdRead, "send": p.cmdSend, "chef-notify": p.cmdChefNotify,
 		"wait": p.cmdWait, "beacon": p.cmdBeacon, "_recv": p.cmdRecv, "chat": p.cmdChat, "inbox": p.cmdInbox,
-		"role": p.cmdRole, "_chat": p.cmdChatRecv, "_chatlog": p.cmdChatlog,
+		"role": p.cmdRole, "_state": p.cmdPeerState, "_chat": p.cmdChatRecv, "_chatlog": p.cmdChatlog,
 	}
 	f, ok := commands[cmd]
 	if !ok {
 		p.die(fmt.Sprintf("unknown command %s; peers --help", pyRepr(cmd)))
 	}
 	f(args)
+	if p.chatRelayFailed {
+		p.exit(1)
+	}
 }

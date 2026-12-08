@@ -336,6 +336,9 @@ func (p *P) cmdWait(args []string) {
 	if len(args) == 0 {
 		p.die("wait TARGET [--timeout SECONDS]")
 	}
+	if p.waitOwnerPeer(args[0], timeout) {
+		return
+	}
 	target := p.runRemoteOrExit(args[0], []string{"wait", args[0], "--timeout", strconv.Itoa(timeout)}, "")
 	deadline := now() + float64(timeout)
 	p.sleep(3 * time.Second) // a just-sent prompt takes a moment to show its spinner
