@@ -622,9 +622,30 @@ func TestInteropRemoteSSH(t *testing.T) {
 			t.Fatal(h)
 		}
 	}
-	laptop.same("alpha", func(s string) string {
-		return regexp.MustCompile(`"at": [0-9.]+`).ReplaceAllString(s, `"at": T`)
-	}, "ls", "--json", "--everywhere")
+	inventory := []string{"ls", "--json", "--everywhere"}
+	goInventory := decodeObj(t, laptop.ok(goImpl, "alpha", "", inventory...))
+	pyInventory := decodeObj(t, laptop.ok(pyImpl, "alpha", "", inventory...))
+	goHosts := goInventory.List("hosts")
+	if len(goHosts) != 1 {
+		t.Fatalf("expected one remote inventory, got %d", len(goHosts))
+	}
+	remote := goHosts[0].(*Obj)
+	elapsed, measured := remote.Num("elapsed_ms")
+	if remote.Str("source") != "ssh" || !measured || elapsed < 0 {
+		t.Fatal("legacy inventory must report SSH and its elapsed time")
+	}
+	// Keep the reference comparison for the inventory payload. The Go client
+	// additionally reports its own timing for each remote call.
+	remote.Del("elapsed_ms")
+	for _, doc := range []*Obj{goInventory, pyInventory} {
+		doc.Set("at", 0)
+		for _, h := range doc.List("hosts") {
+			h.(*Obj).Set("at", 0)
+		}
+	}
+	if Dumps(goInventory) != Dumps(pyInventory) {
+		t.Fatal("SSH inventory payload differs from the reference")
+	}
 	laptop.same("alpha", normAgo, "ls", "--everywhere")
 	laptop.same("alpha", nil, "inbox", "--session", "mini/worker", "--peek", "--json")
 	laptop.same("alpha", nil, "read", "mini/worker", "-n", "3")
