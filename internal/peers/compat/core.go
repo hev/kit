@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/harness"
+	"github.com/hev/kit/internal/peers/peerexec"
 )
 
 const (
@@ -71,6 +72,8 @@ type P struct {
 	in                                            io.Reader
 	out, err                                      io.Writer
 	procs                                         *procTable
+	listing                                       context.Context
+	listingHostname                               string
 	self                                          string // the executable remote() and hooks re-run
 	sleep                                         func(time.Duration)
 	exe                                           string
@@ -129,16 +132,33 @@ func (p *P) run(argv []string, input *string, env ...string) result {
 // pipes are abandoned after a grace period, and the result is exit 255 with a
 // "timed out" stderr. A zero limit means no deadline (run).
 func (p *P) runFor(limit time.Duration, argv []string, input *string, env ...string) result {
-	ctx := context.Background()
+	return p.runCommand(context.Background(), limit, false, argv, input, env...)
+}
+
+const lookupTimeout = time.Second
+
+func (p *P) lookup(argv []string, env ...string) result {
+	ctx := p.listing
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return p.runCommand(ctx, lookupTimeout, true, argv, nil, env...)
+}
+
+func (p *P) runCommand(ctx context.Context, limit time.Duration, lookup bool, argv []string, input *string, env ...string) result {
 	if limit > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, limit)
 		defer cancel()
 	}
-	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	// A killed ssh can leave a child (ProxyCommand, a wrapper's sleep) holding
-	// our pipes; don't wait on it past this.
-	c.WaitDelay = 2 * time.Second
+	var c *exec.Cmd
+	if lookup {
+		c = peerexec.Command(ctx, false, argv[0], argv[1:]...)
+	} else {
+		c = exec.CommandContext(ctx, argv[0], argv[1:]...)
+		// SSH wrappers can leave a helper holding the output pipes.
+		c.WaitDelay = 2 * time.Second
+	}
 	if len(env) > 0 {
 		c.Env = append(os.Environ(), env...)
 	}
@@ -147,17 +167,24 @@ func (p *P) runFor(limit time.Duration, argv []string, input *string, env ...str
 	}
 	var o, e bytes.Buffer
 	c.Stdout, c.Stderr = &o, &e
-	err := c.Run()
+	var err error
+	if lookup {
+		err = peerexec.Run(c)
+	} else {
+		err = c.Run()
+	}
 	r := result{stdout: o.String(), stderr: e.String()}
 	var exitErr *exec.ExitError
 	switch {
-	case limit > 0 && ctx.Err() == context.DeadlineExceeded:
+	case ctx.Err() != nil:
 		r.code, r.timedOut = 255, true
 		r.stderr += fmt.Sprintf("%s: timed out after %s\n", argv[0], limit)
 	case err == nil:
+	case errors.Is(err, exec.ErrWaitDelay):
+		r.code = 1
 	case errors.As(err, &exitErr):
 		r.code = exitErr.ExitCode()
-	case errors.Is(err, os.ErrPermission):
+	case errors.Is(err, os.ErrPermission) && p.listing == nil:
 		p.die(sandboxed)
 	default:
 		r.code = 127
@@ -172,7 +199,15 @@ func (p *P) tmuxIn(input *string, check bool, args ...string) string {
 	// -u: without a UTF-8 locale tmux prints the 0x1f separator (and any
 	// non-ASCII) as "_". The reference gets UTF-8 there anyway, because
 	// Python coerces a C locale to C.UTF-8 and exports LC_CTYPE to tmux.
-	r := p.run(append([]string{"tmux", "-u"}, args...), input)
+	argv := append([]string{"tmux", "-u"}, args...)
+	if p.listing != nil {
+		r := p.lookup(argv)
+		if r.code != 0 {
+			return ""
+		}
+		return r.stdout
+	}
+	r := p.run(argv, input)
 	if strings.Contains(r.stderr, "Operation not permitted") {
 		p.die(sandboxed)
 	}
@@ -309,7 +344,10 @@ func (p *P) tilde(path string) string {
 }
 
 func (p *P) hostname() string {
-	r := p.run([]string{"hostname", "-s"}, nil)
+	if p.listingHostname != "" {
+		return p.listingHostname
+	}
+	r := p.lookup([]string{"hostname", "-s"})
 	if r.code == 0 && strings.TrimSpace(r.stdout) != "" {
 		return strings.ToLower(strings.TrimSpace(r.stdout))
 	}
@@ -405,7 +443,7 @@ func (p *P) ps() *procTable {
 	if p.procs != nil {
 		return p.procs
 	}
-	out := p.run([]string{"ps", "-axo", "pid=,ppid=,command="}, nil).stdout
+	out := p.lookup([]string{"ps", "-axo", "pid=,ppid=,command="}).stdout
 	t := &procTable{cmd: map[int]string{}, ppid: map[int]int{}, children: map[int][]int{}, agents: map[int]string{}}
 	var order []int
 	for _, line := range strings.Split(out, "\n") {
@@ -562,7 +600,7 @@ func (p *P) cwds(pids []int) map[int]string {
 	for i, pid := range pids {
 		list[i] = strconv.Itoa(pid)
 	}
-	r := p.run([]string{"lsof", "-a", "-d", "cwd", "-Fpn", "-p", strings.Join(list, ",")}, nil)
+	r := p.lookup([]string{"lsof", "-a", "-d", "cwd", "-Fpn", "-p", strings.Join(list, ",")})
 	pid := 0
 	for _, line := range strings.Split(r.stdout, "\n") {
 		if strings.HasPrefix(line, "p") {
@@ -586,7 +624,11 @@ func (p *P) started(pid int) float64 {
 	if pid == 0 {
 		return 0
 	}
-	out := strings.TrimSpace(p.run([]string{"ps", "-o", "lstart=", "-p", strconv.Itoa(pid)}, nil, "LC_ALL=C").stdout)
+	r := p.lookup([]string{"ps", "-o", "lstart=", "-p", strconv.Itoa(pid)}, "LC_ALL=C")
+	if r.code != 0 {
+		return 0
+	}
+	out := strings.TrimSpace(r.stdout)
 	if out == "" {
 		return 0
 	}
