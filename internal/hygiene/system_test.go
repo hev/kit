@@ -118,6 +118,8 @@ type fakeDocker struct {
 	noDeadline  bool
 	reclaimed   string
 	failCommand string
+	running     string
+	listErr     error
 }
 
 func (f *fakeDocker) exec(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -138,6 +140,12 @@ func (f *fakeDocker) exec(ctx context.Context, name string, args ...string) ([]b
 		return []byte(f.api + "\n"), nil
 	case len(args) > 1 && args[0] == "system" && args[1] == "df":
 		return []byte(fakeDF), nil
+	case slices.Equal(args, []string{"ps", "--filter", "status=running", "--no-trunc", "--format", dockerRunningFormat}):
+		return []byte(f.running), f.listErr
+	case len(args) > 1 && args[0] == "rm" && args[1] == "-fv":
+		return nil, nil
+	case slices.Equal(args, []string{"network", "prune", "-f"}):
+		return nil, nil
 	case len(args) > 1 && args[1] == "prune":
 		if strings.Join(args, " ") == f.failCommand {
 			return nil, &exec.ExitError{}
@@ -198,13 +206,16 @@ func TestRunSystemDryRunExecutesNoPrune(t *testing.T) {
 		rep.Docker.Usage[2].ReclaimableBytes != 1_540_000_000_000 || rep.Docker.Usage[2].TotalCount != 900 {
 		t.Fatalf("unexpected usage: %+v", rep.Docker.Usage)
 	}
-	if len(rep.Docker.Actions) != 5 {
-		t.Fatalf("want 5 planned actions, got %+v", rep.Docker.Actions)
+	if len(rep.Docker.Actions) != 6 {
+		t.Fatalf("want 6 planned actions, got %+v", rep.Docker.Actions)
 	}
 	for _, a := range rep.Docker.Actions {
 		if a.Action != "planned" {
 			t.Fatalf("dry-run action not planned: %+v", a)
 		}
+	}
+	if rep.Docker.Actions[1].Command != "docker network prune -f" {
+		t.Fatalf("network prune missing from dry-run plan: %+v", rep.Docker.Actions)
 	}
 	if f.noDeadline {
 		t.Fatal("docker query ran without a deadline")
@@ -226,6 +237,7 @@ func TestRunSystemPrunePlanProtectsNamedVolumes(t *testing.T) {
 	}
 	want := []string{
 		"docker container prune -f --filter until=24h",
+		"docker network prune -f",
 		"docker volume prune -f",
 		"docker builder prune -af --filter until=24h",
 		"docker image prune -af --filter until=24h",
@@ -250,6 +262,7 @@ func TestRunSystemPrunePlanProtectsNamedVolumes(t *testing.T) {
 	}
 	want = []string{
 		"docker container prune -f --filter until=72h",
+		"docker network prune -f",
 		"docker volume prune -f",
 		"docker volume prune -af --filter label!=hev.persistent=true",
 		"docker builder prune -af --filter until=72h",
@@ -276,8 +289,8 @@ func TestRunSystemSkipsVolumePruneOnOldDocker(t *testing.T) {
 			t.Fatalf("old docker ran volume prune: %s", p)
 		}
 	}
-	if len(f.prunes()) != 3 {
-		t.Fatalf("old docker should still prune containers, cache and images: %v", f.prunes())
+	if len(f.prunes()) != 4 {
+		t.Fatalf("old docker should still prune containers, networks, cache and images: %v", f.prunes())
 	}
 	skipped := 0
 	for _, a := range rep.Docker.Actions {
@@ -291,7 +304,7 @@ func TestRunSystemSkipsVolumePruneOnOldDocker(t *testing.T) {
 }
 
 // Rule: a volume prune with -a/--all is refused unless it carries
-// --filter label!=hev.persistent=true; only the four prune subcommands pass.
+// --filter label!=hev.persistent=true; only the supported prune subcommands pass.
 func TestCheckDockerPruneBothSides(t *testing.T) {
 	for _, args := range DockerPrunePlan(Config{PruneUnlabeledNamedVolumes: true, PruneDockerAfter: "24h"}) {
 		if err := CheckDockerPrune(args); err != nil {
@@ -319,7 +332,7 @@ func TestCheckDockerPruneBothSides(t *testing.T) {
 		{"volume", "prune", "-af", "--filter", "label=hev.persistent=true"},
 		{"volume", "prune", "-af", "--filter"},
 		{"system", "prune", "-af"},
-		{"network", "prune", "-f"},
+		{"network", "rm", "bridge"},
 		{"volume", "rm", "data"},
 		{"volume"},
 	}
@@ -369,7 +382,7 @@ func TestRunSystemSkipsWithoutDocker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.prunes()) != 4 || len(rep.Errors) != 1 || !strings.Contains(rep.Errors[0], "builder prune") {
+	if len(f.prunes()) != 5 || len(rep.Errors) != 1 || !strings.Contains(rep.Errors[0], "builder prune") {
 		t.Fatalf("unexpected failure handling: prunes=%v errors=%v", f.prunes(), rep.Errors)
 	}
 }
@@ -708,5 +721,117 @@ func TestSystemUnitsSudoersParses(t *testing.T) {
 	}
 	if err != nil {
 		t.Skipf("visudo could not check the file here: %v", err)
+	}
+}
+
+// Rule: reaping must be explicitly scoped by literal Docker prefixes ending in
+// a hyphen and must have a positive age threshold.
+func TestValidateRunningPruneBothSides(t *testing.T) {
+	for _, age := range []string{"", "30m", "6h"} {
+		cfg := Config{PruneRunningPrefixes: []string{"labtest-", "ci.test_1-"}, PruneRunningAfter: age}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("positive or default age %q refused: %v", age, err)
+		}
+		if age == "" && cfg.PruneRunningAfter != "6h" {
+			t.Fatalf("default age = %q, want 6h", cfg.PruneRunningAfter)
+		}
+	}
+	for _, prefix := range []string{"", "-", "labtest", "labtest-*", "lab?test-", "lab[ab]-", "lab;test-", "lab$(test)-", " labtest-", "labtest-\n", "lab test-", "lab/test-"} {
+		cfg := Config{PruneRunningPrefixes: []string{"labtest-", prefix}}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "prune_running_prefixes") {
+			t.Errorf("invalid prefix %q was not refused: %v", prefix, err)
+		}
+	}
+	for _, age := range []string{"0s", "-1h", "tomorrow"} {
+		cfg := Config{PruneRunningPrefixes: []string{"labtest-"}, PruneRunningAfter: age}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "prune_running_after") {
+			t.Errorf("invalid age %q was not refused: %v", age, err)
+		}
+	}
+}
+
+// Rule: only an allowlisted primary name strictly older than the threshold
+// qualifies. Dry-run reports those same names and executes only queries.
+func TestRunSystemReapsOnlyStaleAllowlistedRunningContainers(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	id := func(ch string) string { return strings.Repeat(ch, 64) }
+	row := func(ch, name string, age time.Duration, zone *time.Location) string {
+		return id(ch) + "\t" + name + "\t" + now.Add(-age).In(zone).String() + "\n"
+	}
+	list := row("a", "labtest-old", 3*time.Hour, time.UTC) +
+		row("b", "labtest-young", time.Hour, time.UTC) +
+		row("c", "labtest-boundary", 2*time.Hour, time.UTC) +
+		row("d", "labtest", 3*time.Hour, time.UTC) +
+		row("e", "production,labtest-parent/alias", 3*time.Hour, time.UTC) +
+		row("f", "labtest-parent/alias,ci-old", 3*time.Hour, time.FixedZone("+0530", 19800))
+	cfg := Config{PruneRunningPrefixes: []string{"labtest-", "ci-"}, PruneRunningAfter: "2h"}
+	for _, tc := range []struct {
+		name string
+		dry  bool
+	}{{"run", false}, {"dry-run", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDocker{api: "1.47", running: list}
+			r := systemRunner(t, f)
+			r.Now = func() time.Time { return now }
+			rep, err := r.RunSystem(context.Background(), cfg, tc.dry)
+			if err != nil || len(rep.Errors) != 0 {
+				t.Fatalf("run: %v %v", err, rep.Errors)
+			}
+			if f.noDeadline {
+				t.Fatal("Docker ran without a deadline")
+			}
+			var mutations []string
+			for _, call := range f.calls {
+				if call[1] != "version" && call[1] != "system" && call[1] != "ps" {
+					mutations = append(mutations, strings.Join(call, " "))
+				}
+			}
+			var want []string
+			action := "planned"
+			if !tc.dry {
+				action = "ran"
+				want = []string{
+					"docker container prune -f --filter until=24h",
+					"docker rm -fv " + id("a") + " " + id("f"),
+					"docker network prune -f",
+					"docker volume prune -f",
+					"docker builder prune -af --filter until=24h",
+					"docker image prune -af --filter until=24h",
+				}
+			}
+			if !slices.Equal(mutations, want) {
+				t.Fatalf("mutations = %q, want %q", mutations, want)
+			}
+			if len(rep.Docker.Actions) < 3 {
+				t.Fatalf("missing cleanup actions: %+v", rep.Docker.Actions)
+			}
+			reap, network := rep.Docker.Actions[1], rep.Docker.Actions[2]
+			if reap.Command != "docker rm -fv" || reap.Action != action ||
+				!slices.Equal(reap.ContainerNames, []string{"labtest-old", "ci-old"}) ||
+				network.Command != "docker network prune -f" || network.Action != action {
+				t.Fatalf("unexpected Docker plan: %+v", rep.Docker.Actions)
+			}
+		})
+	}
+}
+
+// Rule: a broken listing fails closed for forced removal and still allows
+// network pruning. Warnings do not expose command output or error details.
+func TestRunSystemNetworkPrunesWhenRunningListFails(t *testing.T) {
+	for _, f := range []*fakeDocker{
+		{api: "1.47", listErr: errors.New("private /local/path")},
+		{api: "1.47", running: "private /local/path"},
+	} {
+		r := systemRunner(t, f)
+		rep, err := r.RunSystem(context.Background(), Config{PruneRunningPrefixes: []string{"labtest-"}}, false)
+		if err != nil || len(rep.Errors) != 1 || !strings.Contains(rep.Errors[0], "docker ps") ||
+			strings.Contains(rep.Errors[0], "/local/path") {
+			t.Fatalf("unexpected listing failure: %v %v", err, rep.Errors)
+		}
+		if !slices.Contains(f.prunes(), "docker network prune -f") || slices.ContainsFunc(f.calls, func(call []string) bool {
+			return call[1] == "rm"
+		}) {
+			t.Fatalf("unexpected Docker calls: %v", f.calls)
+		}
 	}
 }

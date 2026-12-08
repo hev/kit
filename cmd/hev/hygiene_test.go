@@ -133,7 +133,7 @@ func stubHygieneExec(t *testing.T, fn func(ctx context.Context, name string, arg
 
 // Rule: `run --system --dry-run` only queries docker; no prune runs.
 func TestHygieneCLISystemDryRun(t *testing.T) {
-	setupHygieneCLIHome(t, "[hygiene]\nmin_free_gb = 0\n")
+	setupHygieneCLIHome(t, "[hygiene]\nmin_free_gb = 0\nprune_running_prefixes = [\"labtest-\"]\nprune_running_after = \"2h\"\n")
 	var calls []string
 	stubHygieneExec(t, func(_ context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
@@ -142,6 +142,8 @@ func TestHygieneCLISystemDryRun(t *testing.T) {
 			return []byte("1.47\n"), nil
 		case name == "docker" && args[0] == "system":
 			return []byte(`{"Type":"Local Volumes","TotalCount":"9","Active":"1","Size":"2TB","Reclaimable":"1.5TB (75%)"}` + "\n"), nil
+		case name == "docker" && args[0] == "ps":
+			return []byte(strings.Repeat("a", 64) + "\tlabtest-old\t2020-01-01 12:00:00 +0000 UTC\n"), nil
 		}
 		return nil, errors.New("unexpected")
 	})
@@ -157,17 +159,22 @@ func TestHygieneCLISystemDryRun(t *testing.T) {
 		t.Fatalf("unexpected report: %s", out)
 	}
 	for _, c := range calls {
-		if strings.Contains(c, "prune") {
+		if strings.Contains(c, " prune ") || strings.HasPrefix(c, "docker rm ") {
 			t.Fatalf("dry-run executed %q", c)
 		}
 	}
 	text, err := runHygieneCLI("run", "--system", "--dry-run")
-	if err != nil || !strings.Contains(text, "planned: docker volume prune -f") || strings.Contains(text, "dispatch runs") {
+	if err != nil || !strings.Contains(text, "planned: docker network prune -f") ||
+		!strings.Contains(text, "planned: docker rm -fv (labtest-old)") || strings.Contains(text, "dispatch runs") {
 		t.Fatalf("text output (%v):\n%s", err, text)
 	}
+	calls = nil
 	status, err := runHygieneCLI("status", "--system")
 	if err != nil || !strings.Contains(status, "Local Volumes") {
 		t.Fatalf("status --system (%v):\n%s", err, status)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("status must only query usage and version: %v", calls)
 	}
 }
 
