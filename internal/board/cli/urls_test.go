@@ -47,7 +47,7 @@ func TestBoardURLsFollowActiveMode(t *testing.T) {
 			urlWithID := boardURL
 			forbidden := service
 			if hosted {
-				KitClient, KitServiceOrigin = kitapi.New(api.URL, ""), service
+				KitClient, KitServiceOrigin = kitapi.New(api.URL, "hk_test_fixture_123456789"), service
 				origin, boardURL = service, service+"/board"
 				thread, reply = boardURL+"#board/7", boardURL+"#board/7"
 				urlWithID = thread
