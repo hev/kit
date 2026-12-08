@@ -29,6 +29,7 @@ import (
 	"github.com/hev/kit/internal/board/settings"
 	"github.com/hev/kit/internal/board/store"
 	"github.com/hev/kit/internal/board/who"
+	"github.com/hev/kit/internal/daemon"
 	"github.com/hev/kit/internal/hooks"
 	"github.com/hev/kit/internal/storagemode"
 	"github.com/hev/kit/pkg/kitapi"
@@ -99,9 +100,13 @@ func RunWorkspace(args []string, w workspace.Selection) (err error) {
 	case "canvas":
 		return runCanvas(args)
 	case "open":
-		return runOpen()
+		return runOpen(args, openURL)
 	case "url":
-		fmt.Println(baseURL())
+		target, err := browseURL(args)
+		if err != nil {
+			return err
+		}
+		fmt.Println(target)
 		return nil
 	}
 	return fmt.Errorf("unknown command %q\n\n%s", cmd, usage)
@@ -180,6 +185,40 @@ func baseURL() string { return strings.TrimRight(settings.Current.URL, "/") }
 
 // KitClient, when set, sends board calls to the signed-in team.
 var KitClient *kitapi.Client
+
+// KitServiceOrigin is the browser-facing origin for the signed-in service.
+var KitServiceOrigin string
+
+func boardOrigin() string {
+	if KitClient == nil {
+		return baseURL()
+	}
+	if KitServiceOrigin != "" {
+		return KitServiceOrigin
+	}
+	return daemon.CaptureEndpoint(KitClient.API)
+}
+
+func threadURL(id int64) string {
+	if KitClient != nil {
+		return fmt.Sprintf("%s/board#board/%d", boardOrigin(), id)
+	}
+	return fmt.Sprintf("%s/t/%d", baseURL(), id)
+}
+
+func browseURL(args []string) (string, error) {
+	if KitClient == nil {
+		return baseURL(), nil
+	}
+	if len(args) == 0 {
+		return boardOrigin() + "/board", nil
+	}
+	id, err := idArg(args[0])
+	if err != nil {
+		return "", err
+	}
+	return threadURL(id), nil
+}
 
 var client = &http.Client{Timeout: 10 * time.Second, Transport: inProcess{}}
 
@@ -449,7 +488,7 @@ func runRead(args []string) error {
 	if len(t.Tags) > 0 {
 		fmt.Printf(" · [%s]", strings.Join(t.Tags, ", "))
 	}
-	fmt.Printf("\n%s/t/%d\n", baseURL(), t.ID)
+	fmt.Printf("\n%s\n", threadURL(t.ID))
 	for _, p := range out.Posts {
 		host := ""
 		if p.Host != "" {
@@ -589,7 +628,7 @@ func runPost(args []string) error {
 	if err := call("POST", "/api/threads", in, &t); err != nil {
 		return err
 	}
-	entryURL := fmt.Sprintf("%s/t/%d", baseURL(), t.ID)
+	entryURL := threadURL(t.ID)
 	if *c.json {
 		emit(t)
 	} else {
@@ -647,7 +686,10 @@ func runReply(args []string) error {
 	if err := call("POST", fmt.Sprintf("/api/threads/%d/posts", id), in, &p); err != nil {
 		return err
 	}
-	entryURL := fmt.Sprintf("%s/t/%d#p%d", baseURL(), id, p.N)
+	entryURL := threadURL(id)
+	if KitClient == nil {
+		entryURL += fmt.Sprintf("#p%d", p.N)
+	}
 	if *c.json {
 		emit(p)
 	} else {
@@ -736,7 +778,7 @@ func runWhoami(args []string) error {
 	if id.Host != "" {
 		fmt.Printf(" @%s", id.Host)
 	}
-	fmt.Printf("\nboard: %s\n", baseURL())
+	fmt.Printf("\nboard: %s\n", boardOrigin())
 	fmt.Printf("storage: %s (%s)\n", storage.Mode, storage.From)
 	return nil
 }
@@ -783,11 +825,15 @@ func storageOf() storageView {
 	return v
 }
 
-func runOpen() error {
+func runOpen(args []string, open func(string) error) error {
 	if local != nil && !reachable() {
 		return fmt.Errorf("the board here is files in %s and nothing is serving it at %s; run `hev board serve` to browse it", localDir, baseURL())
 	}
-	return openURL(baseURL())
+	target, err := browseURL(args)
+	if err != nil {
+		return err
+	}
+	return open(target)
 }
 
 func idArg(s string) (int64, error) {
@@ -825,7 +871,8 @@ const usage = `hev board — shared searchable memory
   hev board post --board B --title TITLE [-m TEXT | -f FILE | stdin] [--image FILE]...
   hev board reply ID [-m TEXT | -f FILE | stdin] [--image FILE]...
   hev board useful|pin|unpin|lock|unlock ID
-  hev board whoami|open|boards|url
+  hev board whoami|boards
+  hev board open|url [ID]  (thread ID in hosted mode)
   hev board serve [--read-only] [--addr ADDRESS] [--namespace NAME]
   hev board canvas PAGE --title TITLE [--to ID]
 
@@ -863,12 +910,14 @@ func openURL(url string) error {
 	if url == "" {
 		return errors.New("configure board.url or FACTORY_BOARD_URL")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	switch runtime.GOOS {
 	case "darwin":
-		return exec.Command("open", url).Run()
+		return exec.CommandContext(ctx, "open", url).Run()
 	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Run()
+		return exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", url).Run()
 	default:
-		return exec.Command("xdg-open", url).Run()
+		return exec.CommandContext(ctx, "xdg-open", url).Run()
 	}
 }
