@@ -55,6 +55,7 @@ type Request struct {
 	Order            string           `json:"order,omitempty"`
 	Meta             Meta             `json:"meta"`
 	Note             string           `json:"note,omitempty"`
+	ExpectedReply    string           `json:"expected_reply,omitempty"` // compare before writing an owner-close note
 	// Resolve names the open decision key a say answers with Note.
 	Resolve string `json:"resolve,omitempty"`
 	// SupersededBy is a close request's replacement run, [HOST/]NAME; Note
@@ -458,6 +459,9 @@ func Handle(q Request) (r Response, handleErr error) {
 	// The pull route: list pending owner notices, then acknowledge the ones
 	// delivered into the caller's inbox.
 	switch q.Action {
+	case "orchestrator-owners":
+		r.Rows, handleErr = orchestratorOwners(q.WorkspaceName)
+		return r, handleErr
 	case "orchestrator-notices":
 		n, e := PendingOrchestratorNotices(q.Name)
 		r.Notices = n
@@ -529,7 +533,7 @@ func Handle(q Request) (r Response, handleErr error) {
 		}
 		switch q.Action {
 		case "say", "peer-send":
-			id, e := SayOrchestratorReceipt(name, q.Note, q.Level, steerLabel(q.Caller))
+			id, e := sayOrchestratorReceipt(name, q.Note, q.Level, steerLabel(q.Caller), q.ExpectedReply)
 			if e == nil {
 				r.SteerID, r.Delivery = id, steer.TurnBoundary
 				e = LaunchOrchestrator(name)

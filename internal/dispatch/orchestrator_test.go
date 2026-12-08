@@ -530,3 +530,52 @@ func TestFollowOncePresetRetainsLegacyCadence(t *testing.T) {
 		t.Fatal(calls, waits)
 	}
 }
+
+func TestOrchestratorSessionCloseRefusesStaleOwner(t *testing.T) {
+	orchHome(t)
+	spec := applyOrch(t)
+	inbox := filepath.Join(OrchestratorDir(spec.Name), "inbox.md")
+	if _, err := sayOrchestratorReceipt(spec.Name, "old owner context", "", "owner", "previous-owner"); err == nil {
+		t.Fatal("stale owner handoff was accepted")
+	}
+	if raw, err := os.ReadFile(inbox); err == nil && strings.Contains(string(raw), "old owner context") {
+		t.Fatal("stale owner handoff was written")
+	}
+	if _, err := sayOrchestratorReceipt(spec.Name, "current owner context", "", "owner", spec.Reply); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(inbox); err != nil || !strings.Contains(string(raw), "current owner context") {
+		t.Fatal("current owner handoff was lost")
+	}
+}
+
+func TestOrchestratorOwnersKeepsOnlyLiveReplyTargets(t *testing.T) {
+	orchHome(t)
+	for _, item := range []struct{ name, reply, state string }{
+		{"keep", "macbook/foh-kit", "idle"},
+		{"paused", "foh-kit", "paused"},
+		{"complete", "foh-kit", "complete"},
+		{"retired", "foh-kit", "handed-off"},
+		{"stopped", "foh-kit", "stopped"},
+		{"unowned", "", "idle"},
+	} {
+		spec := strings.NewReplacer("name: release-train", "name: "+item.name, "reply: owner", "reply: "+item.reply).Replace(orchestratorExample)
+		if _, err := ApplyOrchestrator(spec, false); err != nil {
+			t.Fatal(err)
+		}
+		dir := OrchestratorDir(item.name)
+		st, err := orchestratorState(item.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.State = item.state
+		if err := WriteJSON(filepath.Join(dir, "state.json"), st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response, err := Handle(Request{Action: "orchestrator-owners"})
+	if err != nil || len(response.Rows) != 2 || response.Rows[0].Name != "o-keep" ||
+		response.Rows[0].Reply != "macbook/foh-kit" || response.Rows[1].Name != "o-paused" {
+		t.Fatalf("handoff inventory: %+v, %v", response.Rows, err)
+	}
+}

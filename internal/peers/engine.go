@@ -167,6 +167,7 @@ func command(ctx context.Context, name string, in io.Reader, args ...string) (st
 	}
 	c := exec.CommandContext(ctx, name, args...)
 	c.Stdin = in
+	c.WaitDelay = time.Second
 	c.Env = os.Environ()
 	if name == "ps" {
 		c.Env = append(c.Env, "LC_ALL=C")
@@ -243,7 +244,10 @@ func engineHarness(cmd string) string {
 	}
 	return ""
 }
-func (e *Engine) list(ctx context.Context, all bool) ([]Peer, error) {
+
+// A session filter skips inventory work that close does not need, including
+// state detection and inbox identity generation.
+func (e *Engine) listPanes(ctx context.Context, all bool, sessions map[string]bool) ([]Peer, error) {
 	peers := []Peer{}
 	if runtime.GOOS != "windows" {
 		fields := []string{"#{session_name}", "#{pane_id}", "#{pane_pid}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}", "#{@peers-inbox}"}
@@ -269,7 +273,7 @@ func (e *Engine) list(ctx context.Context, all bool) ([]Peer, error) {
 			procs = append(procs, proc{pid, ppid, strings.Join(f[2:], " ")})
 		}
 		for _, f := range panes {
-			if len(f) != 7 {
+			if len(f) != 7 || (sessions != nil && !sessions[f[0]]) {
 				continue
 			}
 			pid, _ := strconv.Atoi(f[2])
@@ -307,12 +311,24 @@ func (e *Engine) list(ctx context.Context, all bool) ([]Peer, error) {
 			if !all && agent == "" && !inbox {
 				continue
 			}
-			id, err := e.identity(ctx, f[0])
-			if err != nil {
-				return nil, err
+			var id, state string
+			if sessions == nil {
+				id, err = e.identity(ctx, f[0])
+				if err != nil {
+					return nil, err
+				}
+				state = e.paneState(ctx, f[1], agent, headless)
 			}
-			peers = append(peers, Peer{Address: e.Host + "/" + f[0], Session: f[0], Pane: f[1], Agent: agent, State: e.paneState(ctx, f[1], agent, headless), Cwd: f[4], Title: f[5], Inbox: inbox, Identity: id, PID: agentPID, PanePID: pid, Headless: headless})
+			peers = append(peers, Peer{Address: e.Host + "/" + f[0], Session: f[0], Pane: f[1], Agent: agent, State: state, Cwd: f[4], Title: f[5], Inbox: inbox, Identity: id, PID: agentPID, PanePID: pid, Headless: headless})
 		}
+	}
+	return peers, nil
+}
+
+func (e *Engine) list(ctx context.Context, all bool) ([]Peer, error) {
+	peers, err := e.listPanes(ctx, all, nil)
+	if err != nil {
+		return nil, err
 	}
 	// Dispatch metadata, rather than a transient pane name, defines run addresses.
 	dirs, err := os.ReadDir(dispatch.Root())
@@ -345,6 +361,7 @@ func (e *Engine) list(ctx context.Context, all bool) ([]Peer, error) {
 	}
 	return peers, nil
 }
+
 func find(ps []Peer, target string) (Peer, error) {
 	var found []Peer
 	for _, p := range ps {

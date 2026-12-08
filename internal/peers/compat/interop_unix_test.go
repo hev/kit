@@ -758,6 +758,13 @@ func TestInteropWaitPasteAndErrors(t *testing.T) {
 		t.Fatal("native peer help is missing")
 	}
 	goHelp += "\n"
+	const closeHelp = "  peers close SESSION... [--dry-run] [--json]\n" +
+		"                                   close local sessions and notify their orchestrators\n"
+	before, after, hasClose := strings.Cut(goHelp, closeHelp)
+	if !hasClose {
+		t.Fatal("peer close help is missing")
+	}
+	goHelp = before + after
 	goHelp = strings.Replace(goHelp, "  peers role [SESSION] [foh|local|boh|offline]  inspect/set participation\n", "  peers role [SESSION] [foh|boh|offline]  inspect/set local participation\n", 1)
 	if strings.Replace(goHelp, "  peers inbox-hook                 UserPromptSubmit hook: inject the bound inbox (peers-inbox-hook)\n  peers runtime codex|claude|pi [ARGS...]\n                                   launch a harness owning a receipt capability (peers-runtime)\n", "", 1) != py {
 		t.Fatalf("help drifted\npython: %s\ngo: %s", py, goHelp)
@@ -1254,7 +1261,7 @@ func TestRolesLocalAndOptInDiscovery(t *testing.T) {
 echo "fixture owner refused" >&2
 exit 1
 `), 0o755))
-	if _, errout, code := h.run(goImpl, "front", "", "send", "o-train", "hi"); code != 1 || !strings.Contains(errout, "fixture owner refused") {
+	if _, errout, code := h.run(goImpl, "front", "", "send", "o-train", "hi"); code != 1 || !strings.Contains(errout, "hev dispatch say o-train failed: fixture owner refused") {
 		t.Fatalf("send to orchestrator: %d %s", code, errout)
 	}
 
