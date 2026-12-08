@@ -22,8 +22,9 @@ const (
 	DefaultPruneTmpAfter = 24 * time.Hour
 	// DefaultPruneDockerAfter is the age below which Docker containers, build
 	// cache and images are kept by the system pass.
-	DefaultPruneDockerAfter = 24 * time.Hour
-	BytesPerGiB             = uint64(1 << 30)
+	DefaultPruneDockerAfter  = 24 * time.Hour
+	defaultPruneRunningAfter = "6h"
+	BytesPerGiB              = uint64(1 << 30)
 )
 
 // Config holds the [hygiene] section of ~/.hev/config.toml.
@@ -45,6 +46,10 @@ type Config struct {
 	// are not labeled hev.persistent=true.
 	PruneUnlabeledNamedVolumes bool `toml:"prune_unlabeled_named_volumes,omitempty" json:"prune_unlabeled_named_volumes"`
 
+	// PruneRunningPrefixes opts in to removing stale running containers by name.
+	PruneRunningPrefixes []string `toml:"prune_running_prefixes,omitempty" json:"prune_running_prefixes,omitempty"`
+	PruneRunningAfter    string   `toml:"prune_running_after,omitempty" json:"prune_running_after"`
+
 	every            time.Duration
 	compactAfter     time.Duration
 	pruneTmpAfter    time.Duration
@@ -55,6 +60,8 @@ type Config struct {
 // systemHelperPattern is the only character set a system_helper path may use:
 // no whitespace, quotes or shell metacharacters.
 var systemHelperPattern = regexp.MustCompile(`^/[A-Za-z0-9._+/-]+$`)
+
+var runningPrefixPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*-$`)
 
 // ValidateSystemHelper reports whether p is an acceptable system_helper path:
 // absolute, clean, free of ".." segments, whitespace and shell metacharacters.
@@ -83,6 +90,7 @@ func DefaultConfig() Config {
 		PruneTmpAfter:     "24h",
 		ThinAPFSSnapshots: &thin,
 		PruneDockerAfter:  "24h",
+		PruneRunningAfter: defaultPruneRunningAfter,
 		every:             DefaultEvery,
 		compactAfter:      DefaultCompactAfter,
 		pruneTmpAfter:     DefaultPruneTmpAfter,
@@ -177,6 +185,20 @@ func (c *Config) Validate() error {
 			return errors.New("hygiene.prune_docker_after must be a positive Go duration")
 		}
 		c.pruneDockerAfter = d
+	}
+
+	for _, prefix := range c.PruneRunningPrefixes {
+		if !runningPrefixPattern.MatchString(prefix) {
+			return errors.New("hygiene.prune_running_prefixes must contain only Docker name prefixes ending in a hyphen")
+		}
+	}
+	if c.PruneRunningAfter == "" {
+		c.PruneRunningAfter = defaultPruneRunningAfter
+	}
+	if len(c.PruneRunningPrefixes) > 0 {
+		if d, err := time.ParseDuration(c.PruneRunningAfter); err != nil || d <= 0 {
+			return errors.New("hygiene.prune_running_after must be a positive Go duration")
+		}
 	}
 
 	if c.SystemHelper != "" {

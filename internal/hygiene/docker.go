@@ -9,15 +9,17 @@ import (
 	"io"
 	"math"
 	"os/exec"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	// DefaultDockerTimeout bounds each read-only docker query (version, system df).
+	// DefaultDockerTimeout bounds each read-only docker query (version, system df, ps).
 	DefaultDockerTimeout = 30 * time.Second
-	// DefaultDockerPruneTimeout bounds each docker prune command.
+	// DefaultDockerPruneTimeout bounds each Docker cleanup step.
 	DefaultDockerPruneTimeout = 10 * time.Minute
 	// DefaultDockerRoot is where the Docker daemon keeps its data by default.
 	DefaultDockerRoot = "/var/lib/docker"
@@ -47,12 +49,13 @@ type DockerUsage struct {
 	ReclaimableBytes uint64 `json:"reclaimable_bytes"`
 }
 
-// DockerAction is one planned or executed docker prune command.
+// DockerAction is one planned or executed Docker cleanup command.
 type DockerAction struct {
-	Command        string `json:"command"`
-	Action         string `json:"action"` // "ran", "planned", "skipped", "refused", "failed"
-	ReclaimedBytes uint64 `json:"reclaimed_bytes,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	Command        string   `json:"command"`
+	Action         string   `json:"action"` // "ran", "planned", "skipped", "refused", "failed"
+	ReclaimedBytes uint64   `json:"reclaimed_bytes,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
+	ContainerNames []string `json:"container_names,omitempty"`
 }
 
 // DockerReport describes Docker disk usage and the system pass's prune actions.
@@ -144,6 +147,7 @@ func DockerPrunePlan(cfg Config) [][]string {
 	}
 	plan := [][]string{
 		{"container", "prune", "-f", "--filter", until},
+		{"network", "prune", "-f"},
 		{"volume", "prune", "-f"},
 	}
 	if cfg.PruneUnlabeledNamedVolumes {
@@ -164,7 +168,7 @@ func CheckDockerPrune(args []string) error {
 		return errors.New("not a docker prune command")
 	}
 	switch args[0] {
-	case "container", "volume", "builder", "image":
+	case "container", "network", "volume", "builder", "image":
 	default:
 		return errors.New("docker " + args[0] + " prune is not allowed")
 	}
@@ -366,6 +370,85 @@ func parseReclaimed(out []byte) uint64 {
 	return 0
 }
 
+const dockerRunningFormat = "{{.ID}}\t{{.Names}}\t{{.CreatedAt}}"
+
+var (
+	dockerFullID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	dockerName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+)
+
+func (r Runner) staleRunningContainers(ctx context.Context, cfg Config) (ids, names []string, err error) {
+	query, cancel := context.WithTimeout(ctx, r.dockerTimeout())
+	defer cancel()
+	out, err := r.systemExec(query, "docker", "ps", "--filter", "status=running", "--no-trunc", "--format", dockerRunningFormat)
+	if errors.Is(query.Err(), context.DeadlineExceeded) {
+		return nil, nil, errors.New("docker ps timed out")
+	}
+	if err != nil {
+		return nil, nil, errors.New("docker ps failed")
+	}
+	if len(out) >= maxSystemOutput {
+		return nil, nil, errors.New("docker ps output exceeded the size limit")
+	}
+
+	age, _ := time.ParseDuration(cfg.PruneRunningAfter) // validated by RunSystem
+	cutoff := r.now().Add(-age)
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.SplitN(strings.TrimSuffix(line, "\r"), "\t", 3)
+		if len(fields) != 3 || !dockerFullID.MatchString(fields[0]) {
+			return nil, nil, errors.New("docker ps returned unreadable container data")
+		}
+		// Full output also includes legacy link names, which contain a slash.
+		// Match the primary name as Docker does in its truncated output.
+		var name string
+		for candidate := range strings.SplitSeq(fields[1], ",") {
+			if dockerName.MatchString(candidate) {
+				name = candidate
+				break
+			}
+		}
+		// Use the numeric UTC offset and discard the display timezone name.
+		offsetEnd := strings.LastIndexByte(fields[2], ' ')
+		if offsetEnd < 0 {
+			return nil, nil, errors.New("docker ps returned an unreadable creation timestamp")
+		}
+		created, err := time.Parse("2006-01-02 15:04:05 -0700", fields[2][:offsetEnd])
+		if err != nil {
+			return nil, nil, errors.New("docker ps returned an unreadable creation timestamp")
+		}
+		if created.Before(cutoff) && slices.ContainsFunc(cfg.PruneRunningPrefixes, func(prefix string) bool {
+			return strings.HasPrefix(name, prefix)
+		}) {
+			ids = append(ids, fields[0])
+			names = append(names, name)
+		}
+	}
+	return ids, names, nil
+}
+
+func (r Runner) runDockerAction(ctx context.Context, args []string, dryRun bool, act DockerAction) DockerAction {
+	if dryRun {
+		act.Action = "planned"
+		return act
+	}
+	tctx, cancel := context.WithTimeout(ctx, r.dockerPruneTimeout())
+	defer cancel()
+	out, err := r.systemExec(tctx, "docker", args...)
+	if err != nil {
+		act.Action, act.Reason = "failed", "command failed"
+		if errors.Is(tctx.Err(), context.DeadlineExceeded) {
+			act.Reason = "timed out"
+		}
+		return act
+	}
+	act.Action = "ran"
+	act.ReclaimedBytes = parseReclaimed(out)
+	return act
+}
+
 // dockerPass reports Docker disk usage and, unless dryRun, runs the bounded
 // prune plan. It never returns an error: problems land in the report.
 func (r Runner) dockerPass(ctx context.Context, cfg Config, dryRun, prune bool) *DockerReport {
@@ -387,7 +470,38 @@ func (r Runner) dockerPass(ctx context.Context, cfg Config, dryRun, prune bool) 
 	}
 	volumesSafe := apiAtLeast(api, minAnonymousVolumePruneAPI)
 	var failures []string
+	record := func(act DockerAction) {
+		rep.Actions = append(rep.Actions, act)
+		if act.Action == "failed" {
+			failures = append(failures, act.Command+" "+act.Reason)
+		}
+		if act.ReclaimedBytes > math.MaxInt64-uint64(rep.BytesFreed) {
+			rep.BytesFreed = math.MaxInt64
+		} else {
+			rep.BytesFreed += int64(act.ReclaimedBytes)
+		}
+	}
+
 	for _, args := range DockerPrunePlan(cfg) {
+		if args[0] == "network" && len(cfg.PruneRunningPrefixes) > 0 {
+			ids, names, err := r.staleRunningContainers(ctx, cfg)
+			if err != nil {
+				failures = append(failures, err.Error())
+			}
+			// Bound the argument list and the time spent across all removals.
+			reapCtx, cancel := context.WithTimeout(ctx, r.dockerPruneTimeout())
+			for batch := range slices.Chunk(ids, 128) {
+				rm := append([]string{"rm", "-fv"}, batch...)
+				act := DockerAction{Command: "docker rm -fv", ContainerNames: names[:len(batch)]}
+				record(r.runDockerAction(reapCtx, rm, dryRun, act))
+				names = names[len(batch):]
+				if reapCtx.Err() != nil {
+					break
+				}
+			}
+			cancel()
+		}
+
 		act := DockerAction{Command: "docker " + strings.Join(args, " ")}
 		if err := CheckDockerPrune(args); err != nil {
 			act.Action, act.Reason = "refused", err.Error()
@@ -400,33 +514,7 @@ func (r Runner) dockerPass(ctx context.Context, cfg Config, dryRun, prune bool) 
 			rep.Actions = append(rep.Actions, act)
 			continue
 		}
-		if dryRun {
-			act.Action = "planned"
-			rep.Actions = append(rep.Actions, act)
-			continue
-		}
-		tctx, cancel := context.WithTimeout(ctx, r.dockerPruneTimeout())
-		out, err := r.systemExec(tctx, "docker", args...)
-		timedOut := errors.Is(tctx.Err(), context.DeadlineExceeded)
-		cancel()
-		if err != nil {
-			act.Action = "failed"
-			act.Reason = "command failed"
-			if timedOut {
-				act.Reason = "timed out"
-			}
-			failures = append(failures, act.Command+" "+act.Reason)
-			rep.Actions = append(rep.Actions, act)
-			continue
-		}
-		act.Action = "ran"
-		act.ReclaimedBytes = parseReclaimed(out)
-		if act.ReclaimedBytes > math.MaxInt64-uint64(max(rep.BytesFreed, 0)) {
-			rep.BytesFreed = math.MaxInt64
-		} else {
-			rep.BytesFreed += int64(act.ReclaimedBytes)
-		}
-		rep.Actions = append(rep.Actions, act)
+		record(r.runDockerAction(ctx, args, dryRun, act))
 	}
 	if len(failures) > 0 {
 		msg := strings.Join(failures, "; ")
