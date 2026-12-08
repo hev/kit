@@ -164,11 +164,29 @@ func TestOwnerPeerCLIEndToEnd(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	// Both sessions belong to a test-only server on TMUX_TMPDIR.
+	waitAgent := func(name, screen string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		target := "=" + name + ":"
+		pid := tmux("display-message", "-p", "-t", target, "#{pane_pid}")
+		for ctx.Err() == nil {
+			out, _ := exec.CommandContext(ctx, "ps", "-o", "args=", "-p", pid).Output()
+			if strings.HasPrefix(strings.TrimSpace(string(out)), "claude ") &&
+				strings.Contains(tmux("capture-pane", "-p", "-t", target), screen) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("test agent %s did not start", name)
+	}
+	// These sessions belong to a test-only server on TMUX_TMPDIR.
 	tmux("-f", "/dev/null", "new-session", "-d", "-s", "worker", "bash -c 'printf \"earlier pane line\\nowner pane marker\\n\"; exec -a claude sleep 120'")
 	t.Cleanup(func() { tmux("kill-session", "-t", "=worker:") })
 	tmux("new-session", "-d", "-s", "sender", "bash -c 'exec -a claude sleep 120'")
 	t.Cleanup(func() { tmux("kill-session", "-t", "=sender:") })
+	waitAgent("worker", "owner pane marker")
+	waitAgent("sender", "")
 	tmux("set-option", "-t", "=worker:", "@peers-inbox", "on")
 	client := []string{"HOME=" + t.TempDir(), "HEV_PEERS_STATE=" + t.TempDir(), "PEERS_SELF=caller", "PEERS_FROM=sender"}
 	bin := t.TempDir()
@@ -202,6 +220,7 @@ func TestOwnerPeerCLIEndToEnd(t *testing.T) {
 	ok("box/worker:", "wait", "box/worker", "--timeout", "2")
 	tmux("new-session", "-d", "-s", "working", "bash -c 'printf \"Esc to interrupt\\n\"; exec -a claude sleep 120'")
 	t.Cleanup(func() { tmux("kill-session", "-t", "=working:") })
+	waitAgent("working", "Esc to interrupt")
 	start := time.Now()
 	out, _, err := ownerPeerCLI(t, client, "wait", "box/working", "--timeout", "2")
 	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || !strings.Contains(out, "still working after 2s") || time.Since(start) > 6*time.Second {
