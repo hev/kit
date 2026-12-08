@@ -10,6 +10,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,7 +21,7 @@ import (
 )
 
 // Version identifies the scrubbing policy for upgrade migration bookkeeping.
-const Version = "gitleaks-8.24.3-kit-4"
+const Version = "gitleaks-8.24.3-kit-5"
 
 // Hosted and provider credential patterns shared by the full scrubber and
 // HideKitKeys. Capture group 1 isolates the credential so surrounding
@@ -144,6 +145,10 @@ func New(salt []byte) (*Scrubber, error) {
 		{id: "paseto-v4-public", re: publicToken},
 		{id: "pem", re: regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|CERTIFICATE)-----.*?-----END (?:[A-Z0-9 ]*PRIVATE KEY|CERTIFICATE)-----`)},
 		{id: "authorization", re: regexp.MustCompile(`(?i)\bauthorization["']?\s*:\s*["']?(?:[A-Za-z][A-Za-z0-9_-]*[ \t]+)?([^\r\n"'\x60]+)`), group: 1},
+		{id: "malformed-op-reference", re: opURIPattern},
+		{id: "op-service-account-assignment", re: regexp.MustCompile(`(?i)\bOP_SERVICE_ACCOUNT_TOKEN\s*=\s*["']?([^\s"'\x60;]+)`), group: 1},
+		{id: "op-service-account-token", re: regexp.MustCompile(`\bops_[A-Za-z0-9_+/-]{16,}={0,3}`)},
+		{id: "stripe-webhook-secret", re: regexp.MustCompile(`\bwhsec_[A-Za-z0-9_-]{16,}`)},
 		{id: "url-credentials", re: regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://([^\s/@]+:[^\s/@]+)@`), group: 1},
 		{id: "slack-token", re: regexp.MustCompile(`\bxox[a-z]-[A-Za-z0-9-]{10,}`)},
 		{id: "sk-token", re: skTokenPattern, group: 1},
@@ -164,6 +169,18 @@ func New(salt []byte) (*Scrubber, error) {
 type hit struct {
 	start, end, priority int
 	rule                 string
+}
+
+// Scan the whole URI before checking its shape, so a valid-looking path
+// followed by userinfo, a query or a fragment cannot pass as a reference.
+var (
+	opURIPattern       = regexp.MustCompile(`(?i)\bop://[^\s"'\x60<>]*`)
+	opReferencePattern = regexp.MustCompile(`(?i)^op://(?:(?:[a-z0-9_~-]|%20)(?:[a-z0-9_.~-]|%20)*/){2}(?:[a-z0-9_~-]|%20)(?:[a-z0-9_.~-]|%20)*$`)
+)
+
+func safeOPReference(uri string) bool {
+	// Common prose punctuation can follow a reference.
+	return opReferencePattern.MatchString(strings.TrimRight(uri, ".,;)]}"))
 }
 
 var marker = regexp.MustCompile(`\[REDACTED:[a-zA-Z0-9_-]+#[0-9a-f]{16}\]`)
@@ -209,6 +226,12 @@ func (s *Scrubber) Text(text string) (string, Counts) {
 	}
 	protected := marker.FindAllStringIndex(text, -1)
 	var hits []hit
+	var opReferences [][]int
+	for _, span := range opURIPattern.FindAllStringIndex(text, -1) {
+		if safeOPReference(text[span[0]:span[1]]) {
+			opReferences = append(opReferences, span)
+		}
+	}
 	lower := strings.ToLower(text)
 	for priority, r := range s.rules {
 		if len(r.keywords) > 0 {
@@ -238,7 +261,7 @@ func (s *Scrubber) Text(text string) (string, Counts) {
 				continue
 			}
 			start, end := m[group], m[group+1]
-			if start == end {
+			if start == end || r.re == opURIPattern && safeOPReference(text[start:end]) {
 				continue
 			}
 			if r.entropy > 0 && entropy(text[start:end]) < r.entropy {
@@ -247,7 +270,23 @@ func (s *Scrubber) Text(text string) (string, Counts) {
 			// Preserve only the marker itself. A marker embedded beside a new
 			// credential must not exempt the entire Authorization/PEM match.
 			pieces := [][2]int{{start, end}}
-			for _, p := range protected {
+			exempt := protected
+			var adjacentRefs [][]int
+			if r.id == "authorization" {
+				for _, ref := range opReferences {
+					// Match the header's first value even if it resembles a URI.
+					// An adjacent reference in free-form text can survive this
+					// line-wide rule. Every other rule still checks the URI.
+					if ref[0] > start && ref[1] <= end && strings.ContainsRune(" \t", rune(text[ref[0]-1])) &&
+						strings.TrimSpace(text[start:ref[0]]) != "" {
+						adjacentRefs = append(adjacentRefs, ref)
+					}
+				}
+			}
+			if len(adjacentRefs) > 0 {
+				exempt = slices.Concat(protected, adjacentRefs)
+			}
+			for _, p := range exempt {
 				var remaining [][2]int
 				for _, part := range pieces {
 					if part[0] >= p[1] || part[1] <= p[0] {
@@ -268,9 +307,20 @@ func (s *Scrubber) Text(text string) (string, Counts) {
 				value := text[part[0]:part[1]]
 				left := len(value) - len(strings.TrimLeft(value, " \t\r\n"))
 				right := len(strings.TrimRight(value, " \t\r\n"))
-				if left < right {
-					hits = append(hits, hit{part[0] + left, part[0] + right, priority, r.id})
+				if left >= right {
+					continue
 				}
+				start, end := part[0]+left, part[0]+right
+				// Replace a secret-bearing reference as a unit. A marker inside
+				// its path would leave an invalid URI for a second pass.
+				i := sort.Search(len(opReferences), func(i int) bool { return opReferences[i][1] > start })
+				for _, ref := range opReferences[i:] {
+					if ref[0] >= end {
+						break
+					}
+					start, end = min(start, ref[0]), max(end, ref[1])
+				}
+				hits = append(hits, hit{start, end, priority, r.id})
 			}
 		}
 	}
