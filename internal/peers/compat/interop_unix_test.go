@@ -623,7 +623,10 @@ func TestInteropRemoteSSH(t *testing.T) {
 		}
 	}
 	laptop.same("alpha", func(s string) string {
-		return regexp.MustCompile(`"at": [0-9.]+`).ReplaceAllString(s, `"at": T`)
+		s = regexp.MustCompile(`"at": [0-9.]+`).ReplaceAllString(s, `"at": T`)
+		// Go reports transport latency in addition to the reference fields.
+		return regexp.MustCompile(`,
+ +"elapsed_ms": [0-9]+`).ReplaceAllString(s, "")
 	}, "ls", "--json", "--everywhere")
 	laptop.same("alpha", normAgo, "ls", "--everywhere")
 	laptop.same("alpha", nil, "inbox", "--session", "mini/worker", "--peek", "--json")
