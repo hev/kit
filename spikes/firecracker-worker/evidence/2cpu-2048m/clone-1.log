@@ -1,0 +1,88 @@
+2026-12-09T16:38:49.751526433 [anonymous-instance:main] Running Firecracker v1.18.0
+2026-12-09T16:38:49.751762685 [anonymous-instance:main] Listening on API socket ("api.sock").
+2026-12-09T16:38:49.751867281 [anonymous-instance:fc_api] API server started.
+2026-12-09T16:38:49.758779694 [anonymous-instance:fc_api] The API server received a Put request on "/snapshot/load" with body "{\"snapshot_path\": \"<scratch>/golden.state\", \"mem_backend\": {\"backend_type\": \"File\", \"backend_path\": \"<scratch>/golden.mem\"}, \"enable_diff_snapshots\": false, \"resume_vm\": false}".
+2026-12-09T16:38:49.759005237 [anonymous-instance:main] Host CPU vendor ID: [65, 117, 116, 104, 101, 110, 116, 105, 99, 65, 77, 68]
+2026-12-09T16:38:49.759010577 [anonymous-instance:main] Snapshot CPU vendor ID: [65, 117, 116, 104, 101, 110, 116, 105, 99, 65, 77, 68]
+2026-12-09T16:38:49.762049522 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:38:49.762058569 [anonymous-instance:fc_api] 'load snapshot' API request took 3286 us.
+2026-12-09T16:38:49.762363420 [anonymous-instance:fc_api] The API server received a Patch request on "/vm" with body "{\"state\": \"Resumed\"}".
+2026-12-09T16:38:49.762373018 [anonymous-instance:main] Artificially kick devices
+2026-12-09T16:38:49.762377095 [anonymous-instance:main] [Block:rootfs] notifying queues
+2026-12-09T16:38:49.762380542 [anonymous-instance:main] [Vsock:vsock] signaling event queue
+2026-12-09T16:38:49.762384028 [anonymous-instance:main] [Vsock:vsock] notifying tx queue
+2026-12-09T16:38:49.762397173 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:38:49.762400900 [anonymous-instance:fc_vcpu 1] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:38:49.762407613 [anonymous-instance:main] 'resume vm' VMM action took 35 us.
+2026-12-09T16:38:49.762431267 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:38:49.762438090 [anonymous-instance:fc_api] 'resume vm' API request took 76 us.
+[    0.867702] random: crng reseeded due to virtual machine fork
+[    5.948253] python3 invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=-1000
+[    5.949100] CPU: 1 PID: 1 Comm: python3 Not tainted 6.1.155 #1
+[    5.949874] Call Trace:
+[    5.950075]  <TASK>
+[    5.950244]  show_stack+0x3d/0x43
+[    5.950575]  dump_stack_lvl+0x38/0x4d
+[    5.950866]  dump_stack+0x10/0x16
+[    5.951119]  dump_header+0x4c/0x22c
+[    5.951394]  oom_kill_process.cold+0xb/0x10
+[    5.951718]  out_of_memory+0xf4/0x2e0
+[    5.952025]  __alloc_pages_slowpath.constprop.0+0xad0/0xd50
+[    5.952458]  __alloc_pages+0x2c2/0x2e0
+[    5.952740]  alloc_pages+0x8f/0x150
+[    5.953014]  folio_alloc+0x16/0x50
+[    5.953273]  filemap_alloc_folio+0x28/0x30
+[    5.953586]  __filemap_get_folio+0x1c7/0x340
+[    5.953907]  filemap_fault+0x44c/0x710
+[    5.954189]  __do_fault+0x31/0xc0
+[    5.954456]  do_read_fault+0xee/0x1c0
+[    5.954734]  do_fault+0xc8/0x570
+[    5.954983]  handle_pte_fault+0xf8/0x240
+[    5.955276]  __handle_mm_fault+0x510/0x620
+[    5.955586]  ? kernel_wait4+0xb5/0x150
+[    5.955885]  handle_mm_fault+0xc8/0x2a0
+[    5.956173]  ? lock_mm_and_find_vma+0x3a/0x140
+[    5.956511]  do_user_addr_fault+0x160/0x4a0
+[    5.956832]  exc_page_fault+0x65/0xd0
+[    5.957109]  asm_exc_page_fault+0x27/0x30
+[    5.957422] RIP: 0033:0x7f3699f25b30
+[    5.957713] Code: Unable to access opcode bytes at 0x7f3699f25b06.
+[    5.958162] RSP: 002b:00007fffea24ce78 EFLAGS: 00010206
+[    5.958554] RAX: 00007f369a3a7010 RBX: 0000000000000002 RCX: 00007f3699ac9c40
+[    5.959070] RDX: 00000000000083c1 RSI: 0000000000000002 RDI: 00007f3699d90180
+[    5.959591] RBP: 00007f3699d90180 R08: 0000000000000002 R09: 0000000000000000
+[    5.960108] R10: 00007f369a4e27be R11: 0000000000000246 R12: 00007f3699df5388
+[    5.960635] R13: 00007f369a395508 R14: 0000000000000066 R15: 0000000000000002
+[    5.961153]  </TASK>
+[    5.961339] Mem-Info:
+[    5.961533] active_anon:15 inactive_anon:491636 isolated_anon:0
+[    5.961533]  active_file:31 inactive_file:17 isolated_file:0
+[    5.961533]  unevictable:1 dirty:0 writeback:0
+[    5.961533]  slab_reclaimable:308 slab_unreclaimable:1948
+[    5.961533]  mapped:163 shmem:236 pagetables:1033
+[    5.961533]  sec_pagetables:0 bounce:0
+[    5.961533]  kernel_misc_reclaimable:0
+[    5.961533]  free:13218 free_pcp:62 free_cma:0
+[    5.964177] Node 0 active_anon:60kB inactive_anon:1966544kB active_file:124kB inactive_file:68kB unevictable:4kB isolated(anon):0kB isolated(file):0kB mapped:652kB dirty:0kB writeback:0kB shmem:944kB shmem_thp: 0kB shmem_pmdmapped: 0kB anon_thp: 0kB writeback_tmp:0kB kernel_stack:1120kB pagetables:4132kB sec_pagetables:0kB all_unreclaimable? yes
+[    5.966336] Node 0 DMA free:8220kB boost:0kB min:340kB low:424kB high:508kB reserved_highatomic:0KB active_anon:0kB inactive_anon:7128kB active_file:0kB inactive_file:0kB unevictable:0kB writepending:0kB present:15992kB managed:15360kB mlocked:0kB bounce:0kB free_pcp:0kB local_pcp:0kB free_cma:0kB
+[    5.968179] lowmem_reserve[]: 0 1970 1970 1970 1970
+[    5.968556] Node 0 DMA32 free:44652kB boost:0kB min:44712kB low:55888kB high:67064kB reserved_highatomic:0KB active_anon:60kB inactive_anon:1959416kB active_file:176kB inactive_file:52kB unevictable:4kB writepending:0kB present:2080768kB managed:2024200kB mlocked:0kB bounce:0kB free_pcp:248kB local_pcp:0kB free_cma:0kB
+[    5.970536] lowmem_reserve[]: 0 0 0 0 0
+[    5.970824] Node 0 DMA: 1*4kB (U) 1*8kB (M) 1*16kB (U) 2*32kB (UM) 1*64kB (U) 1*128kB (U) 1*256kB (U) 1*512kB (U) 1*1024kB (M) 1*2048kB (M) 1*4096kB (M) = 8220kB
+[    5.971848] Node 0 DMA32: 83*4kB (U) 82*8kB (UME) 67*16kB (UME) 55*32kB (UME) 22*64kB (UME) 4*128kB (UM) 2*256kB (UM) 1*512kB (M) 1*1024kB (U) 2*2048kB (UE) 8*4096kB (M) = 44652kB
+[    5.973015] Node 0 hugepages_total=0 hugepages_free=0 hugepages_surp=0 hugepages_size=1048576kB
+[    5.973660] Node 0 hugepages_total=0 hugepages_free=0 hugepages_surp=0 hugepages_size=2048kB
+[    5.974266] 294 total pagecache pages
+[    5.974547] 0 pages in swap cache
+[    5.974803] Free swap  = 0kB
+[    5.975028] Total swap = 0kB
+[    5.975252] 524190 pages RAM
+[    5.975481] 0 pages HighMem/MovableOnly
+[    5.975768] 14300 pages reserved
+[    5.976015] Tasks state (memory values in pages):
+[    5.976362] [  pid  ]   uid  tgid total_vm      rss pgtables_bytes swapents oom_score_adj name
+[    5.977005] [    179]     0   179      278        1    28672        0             0 bpfilter_umh
+[    5.977641] [    273]     0   273   326016     5368   221184        0             0 hev
+[    5.978213] [    288]     0   288   494125   484403  3940352        0          1000 python3
+[    5.978813] oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/,task=python3,pid=288,uid=0
+[    5.979710] Out of memory: Killed process 288 (python3) total-vm:1976500kB, anon-rss:1937612kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:3848kB oom_score_adj:1000
