@@ -129,7 +129,7 @@ type OrchestratorDriver struct {
 }
 
 func DefaultOrchestratorDriver() OrchestratorDriver {
-	return OrchestratorDriver{Gather: GatherOrchestratorEvidence, Session: orchestratorSession, Now: time.Now, Tick: swarmSupervisorTick}
+	return OrchestratorDriver{Gather: GatherOrchestratorEvidence, Session: orchestratorSession, Now: time.Now, Tick: climbSupervisorTick}
 }
 func orchestratorSession(ctx context.Context, s OrchestratorSpec, dir string, p OrchestratorPacket) error {
 	mergeRule := "Do not write code or merge."
