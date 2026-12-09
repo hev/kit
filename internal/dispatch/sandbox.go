@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hev/kit/internal/harness"
@@ -60,7 +61,7 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	if e != nil {
 		return e
 	}
-	timeout := min(recipe.Timeout(), workerRemaining(m, r.Start))
+	timeout := min(30*time.Minute, workerRemaining(m, r.Start))
 	if timeout < time.Second {
 		return errors.New("sandbox: run deadline exceeded")
 	}
@@ -97,6 +98,15 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	if e != nil {
 		return e
 	}
+	activity := make(chan struct{}, 1)
+	touch := func() {
+		select {
+		case activity <- struct{}{}:
+		default:
+		}
+	}
+	var idleExpired atomic.Bool
+	go watchSandboxIdle(ctx, recipe.Timeout(), activity, func() { idleExpired.Store(true); cancel() })
 	defer func() {
 		if closeErr := v.Close(); closeErr != nil {
 			workerErr = closeErr
@@ -159,15 +169,16 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	argv := []string{"sh", "-c", setup, "sandbox", m.Branch, string(order), descriptor.Binary}
 	argv = append(argv, args...)
 	result, e := v.Run(ctx, sandbox.RunRequest{Argv: argv, Env: scoped, Input: string(data), OnFiles: func(files map[string]string) {
+		touch()
 		for name, text := range files {
 			if name == "status.md" || name == "report.md" {
 				os.WriteFile(filepath.Join(dir, name), []byte(sandbox.Redact(text, values...)), 0600)
 			}
 		}
-	}, Timeout: int(timeout.Seconds())}, func(b []byte) { output.Write(b) })
+	}, Timeout: int(timeout.Seconds())}, func(b []byte) { touch(); output.Write(b) })
 	if e != nil {
 		if ctx.Err() != nil {
-			r.Timeout = errors.Is(ctx.Err(), context.DeadlineExceeded)
+			r.Timeout = idleExpired.Load() || errors.Is(ctx.Err(), context.DeadlineExceeded)
 			r.Stopped = !r.Timeout
 		}
 		return e

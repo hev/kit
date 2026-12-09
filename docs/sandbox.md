@@ -21,7 +21,7 @@ hev sandbox prune
 
 ```toml
 size = "standard"        # small: 2 CPU/2 GiB; standard: 4/4; large: 8/16
-idle_timeout = "5m"       # positive, at most 30m; bounds warm/run lifetime
+idle_timeout = "5m"       # positive, at most 30m; renewed by run output/status activity
 network = "egress"        # or "none"
 warm_cmd = ""             # optional, executed offline from all credentials
 ```
@@ -50,8 +50,9 @@ Egress uses a guest loopback HTTP/HTTPS proxy over vsock and a bounded host
 forwarder. It resolves and pins public IPs and refuses private, loopback,
 link-local and metadata addresses. Ports 80, 443 and 9418 are allowed. Programs
 must honor HTTP_PROXY/HTTPS_PROXY. `network="none"` exposes no host network.
-There are at most 16 active VMs and 16 egress tunnels per VM. Every operation
-has a deadline. Completion, errors and timeouts kill and reap the owned VMM,
+There are at most 16 active VMs and 16 egress tunnels per VM. Dispatch activity renews the idle allowance; the order deadline and a 30-minute
+hard run ceiling still bound total lifetime. Warm commands use the recipe
+timeout as their hard build bound. Every operation has a deadline. Completion, errors and timeouts kill and reap the owned VMM,
 remove its socket directory and unregister it. `prune` also removes stale
 registrations left by an abruptly killed controller; Linux parent-death signals
 kill its Firecracker process. Never use a global process or tmux kill command.
