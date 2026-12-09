@@ -41,7 +41,11 @@ type Config struct {
 	SystemHelper string `toml:"system_helper,omitempty" json:"system_helper,omitempty"`
 	// PruneDockerAfter keeps Docker containers, build cache and images younger
 	// than this Go duration.
-	PruneDockerAfter string `toml:"prune_docker_after,omitempty" json:"prune_docker_after"`
+	PruneDockerAfter     string   `toml:"prune_docker_after,omitempty" json:"prune_docker_after"`
+	DockerDFTimeout      string   `toml:"docker_df_timeout,omitempty" json:"docker_df_timeout"`
+	PruneVolumePrefixes  []string `toml:"prune_volume_prefixes,omitempty" json:"prune_volume_prefixes,omitempty"`
+	RegistryGCContainers []string `toml:"registry_gc_containers,omitempty" json:"registry_gc_containers,omitempty"`
+
 	// PruneUnlabeledNamedVolumes opts in to pruning unused named volumes that
 	// are not labeled hev.persistent=true.
 	PruneUnlabeledNamedVolumes bool `toml:"prune_unlabeled_named_volumes,omitempty" json:"prune_unlabeled_named_volumes"`
@@ -90,6 +94,7 @@ func DefaultConfig() Config {
 		PruneTmpAfter:     "24h",
 		ThinAPFSSnapshots: &thin,
 		PruneDockerAfter:  "24h",
+		DockerDFTimeout:   "2m",
 		PruneRunningAfter: defaultPruneRunningAfter,
 		every:             DefaultEvery,
 		compactAfter:      DefaultCompactAfter,
@@ -187,6 +192,19 @@ func (c *Config) Validate() error {
 		c.pruneDockerAfter = d
 	}
 
+	if c.DockerDFTimeout == "" {
+		c.DockerDFTimeout = "2m"
+	}
+	if d, err := time.ParseDuration(c.DockerDFTimeout); err != nil || d < 10*time.Second || d > 10*time.Minute {
+		return errors.New("hygiene.docker_df_timeout must be a Go duration between 10s and 10m")
+	}
+	if !validDockerNames(c.PruneVolumePrefixes, 32) {
+		return errors.New("hygiene.prune_volume_prefixes must contain at most 32 valid Docker name prefixes")
+	}
+	if !validDockerNames(c.RegistryGCContainers, 8) {
+		return errors.New("hygiene.registry_gc_containers must contain at most 8 valid Docker container names")
+	}
+
 	for _, prefix := range c.PruneRunningPrefixes {
 		if !runningPrefixPattern.MatchString(prefix) {
 			return errors.New("hygiene.prune_running_prefixes must contain only Docker name prefixes ending in a hyphen")
@@ -277,4 +295,16 @@ func (c Config) ShouldThinAPFS(osName string) bool {
 		return true
 	}
 	return *c.ThinAPFSSnapshots
+}
+
+func validDockerNames(names []string, limit int) bool {
+	if len(names) > limit {
+		return false
+	}
+	for _, name := range names {
+		if !validDockerName(name) {
+			return false
+		}
+	}
+	return true
 }

@@ -135,3 +135,35 @@ func boundRoutingPrompt(text string) string {
 	}
 	return text[:end]
 }
+
+// launchConfirmation uses only the resolved target and routing flags. Diagnostic
+// provenance can contain private context and must never enter the receipt text.
+func launchConfirmation(name string, m Meta) string {
+	message := "started " + name
+	target := choose.Scrub(m.Harness, "")
+	if m.Model != "" {
+		if target != "" {
+			target += "/"
+		}
+		// Explicit models need not have passed choose's candidate validation.
+		// Refuse non-identifiers rather than echoing arbitrary configuration.
+		if _, _, ok := choose.Candidate(m.Harness + "/" + m.Model); !ok {
+			target += "[REDACTED]"
+		} else {
+			target += choose.Scrub(m.Model, "")
+		}
+	}
+	if m.ChoiceProvenance != nil {
+		if target != "" {
+			target += ", "
+		}
+		target += "auto"
+		if m.ChooseFallback {
+			target += " fallback"
+		}
+	}
+	if target != "" {
+		message += " (" + target + ")"
+	}
+	return message
+}

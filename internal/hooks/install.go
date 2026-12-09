@@ -355,7 +355,7 @@ func write(path, body string, mode os.FileMode) error {
 	}
 	// Creation mode is filtered by umask. Restore the original settings
 	// permissions before replacing the file, including on restricted hosts.
-	if err := os.Chmod(tmp, mode); err != nil {
+	if err := os.Chmod(tmp, mode.Perm()); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

@@ -1,0 +1,327 @@
+2026-12-09T16:41:09.092489555 [anonymous-instance:main] Running Firecracker v1.18.0
+2026-12-09T16:41:09.092865529 [anonymous-instance:main] Listening on API socket ("api.sock").
+2026-12-09T16:41:09.093008437 [anonymous-instance:fc_api] API server started.
+2026-12-09T16:41:09.097642330 [anonymous-instance:fc_api] The API server received a Put request on "/machine-config" with body "{\"vcpu_count\": 2, \"mem_size_mib\": 2048, \"track_dirty_pages\": true}".
+2026-12-09T16:41:09.097683077 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:09.097966267 [anonymous-instance:fc_api] The API server received a Put request on "/boot-source" with body "{\"kernel_image_path\": \"vmlinux\", \"boot_args\": \"console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init random.trust_cpu=on\"}".
+2026-12-09T16:41:09.098007465 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:09.098154139 [anonymous-instance:fc_api] The API server received a Put request on "/drives/rootfs" with body "{\"drive_id\": \"rootfs\", \"path_on_host\": \"rootfs.ext4\", \"is_root_device\": true, \"is_read_only\": true}".
+2026-12-09T16:41:09.098201438 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:09.098286818 [anonymous-instance:fc_api] The API server received a Put request on "/vsock" with body "{\"guest_cid\": 3, \"uds_path\": \"vsock.sock\"}".
+2026-12-09T16:41:09.098357240 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:09.098428213 [anonymous-instance:fc_api] The API server received a Put request on "/actions" with body "{\"action_type\": \"InstanceStart\"}".
+2026-12-09T16:41:09.108415849 [anonymous-instance:main] Artificially kick devices
+2026-12-09T16:41:09.108546814 [anonymous-instance:fc_vcpu 1] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:41:09.108553166 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:41:09.110671495 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:09.119538942 [anonymous-instance:fc_vcpu 0] vcpu: IO write @ 0xcf8:0x4 failed: Failed to find address range.
+2026-12-09T16:41:09.119569028 [anonymous-instance:fc_vcpu 0] vcpu: IO read @ 0xcfc:0x2 failed: Failed to find address range.
+[    0.000000] Linux version 6.1.155 (root@0e0250f7f2f2) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.2) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #1 SMP PREEMPT_DYNAMIC Tue Nov 18 09:27:27 UTC 2025
+[    0.000000] Command line: console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init random.trust_cpu=on pci=off root=/dev/vda ro virtio_mmio.device=4K@0xc0001000:5 virtio_mmio.device=4K@0xc0002000:6
+[    0.000000] KASLR disabled
+[    0.000000] [Firmware Bug]: TSC doesn't count with P0 frequency!
+[    0.000000] BIOS-provided physical RAM map:
+[    0.000000] BIOS-e820: [mem 0x0000000000000000-0x000000000009fbff] usable
+[    0.000000] BIOS-e820: [mem 0x000000000009fc00-0x00000000000fffff] reserved
+[    0.000000] BIOS-e820: [mem 0x0000000000100000-0x000000007fffffff] usable
+[    0.000000] BIOS-e820: [mem 0x00000000eec00000-0x00000000febfffff] reserved
+[    0.000000] NX (Execute Disable) protection: active
+[    0.000000] DMI not present or invalid.
+[    0.000000] Hypervisor detected: KVM
+[    0.000000] kvm-clock: Using msrs 4b564d01 and 4b564d00
+[    0.000002] kvm-clock: using sched offset of 21824346 cycles
+[    0.000014] clocksource: kvm-clock: mask: 0xffffffffffffffff max_cycles: 0x1cd42e4dffb, max_idle_ns: 881590591483 ns
+[    0.000048] tsc: Detected 2495.296 MHz processor
+[    0.000359] last_pfn = 0x80000 max_arch_pfn = 0x400000000
+[    0.000498] x86/PAT: Configuration [0-7]: WB  WC  UC- UC  WB  WP  UC- WT
+[    0.000557] Using GB pages for direct mapping
+[    0.000636] ACPI: Early table checksum verification disabled
+[    0.000696] ACPI: RSDP 0x00000000000E0000 000024 (v02 FIRECK)
+[    0.000716] ACPI: XSDT 0x00000000000A0151 00003C (v01 FIRECK FCMVXSDT 00000000 FCAT 20240119)
+[    0.000743] ACPI: FACP 0x000000000009FFB9 000114 (v06 FIRECK FCVMFADT 00000000 FCAT 20240119)
+[    0.000756] ACPI: DSDT 0x000000000009FD44 000275 (v02 FIRECK FCVMDSDT 00000000 FCAT 20240119)
+[    0.000761] ACPI: APIC 0x00000000000A00CD 000048 (v06 FIRECK FCVMMADT 00000000 FCAT 20240119)
+[    0.000763] ACPI: MCFG 0x00000000000A0115 00003C (v01 FIRECK FCMVMCFG 00000000 FCAT 20240119)
+[    0.000765] ACPI: Reserving FACP table memory at [mem 0x9ffb9-0xa00cc]
+[    0.000766] ACPI: Reserving DSDT table memory at [mem 0x9fd44-0x9ffb8]
+[    0.000772] ACPI: Reserving APIC table memory at [mem 0xa00cd-0xa0114]
+[    0.000773] ACPI: Reserving MCFG table memory at [mem 0xa0115-0xa0150]
+[    0.000940] No NUMA configuration found
+[    0.000942] Faking a node at [mem 0x0000000000000000-0x000000007fffffff]
+[    0.000951] NODE_DATA(0) allocated [mem 0x7ffd5000-0x7fffffff]
+[    0.001388] Zone ranges:
+[    0.001394]   DMA      [mem 0x0000000000001000-0x0000000000ffffff]
+[    0.001402]   DMA32    [mem 0x0000000001000000-0x000000007fffffff]
+[    0.001404]   Normal   empty
+[    0.001404]   Device   empty
+[    0.001405] Movable zone start for each node
+[    0.001406] Early memory node ranges
+[    0.001406]   node   0: [mem 0x0000000000001000-0x000000000009efff]
+[    0.001407]   node   0: [mem 0x0000000000100000-0x000000007fffffff]
+[    0.001413] Initmem setup node 0 [mem 0x0000000000001000-0x000000007fffffff]
+[    0.001442] On node 0, zone DMA: 1 pages in unavailable ranges
+[    0.001883] On node 0, zone DMA: 97 pages in unavailable ranges
+[    0.008967] IOAPIC[0]: apic_id 0, version 17, address 0xfec00000, GSI 0-23
+[    0.008979] ACPI: Using ACPI (MADT) for SMP configuration information
+[    0.008981] TSC deadline timer available
+[    0.008987] smpboot: Allowing 2 CPUs, 0 hotplug CPUs
+[    0.009041] kvm-guest: KVM setup pv remote TLB flush
+[    0.009049] kvm-guest: setup PV sched yield
+[    0.009084] PM: hibernation: Registered nosave memory: [mem 0x00000000-0x00000fff]
+[    0.009091] PM: hibernation: Registered nosave memory: [mem 0x0009f000-0x000fffff]
+[    0.009093] [mem 0x80000000-0xeebfffff] available for PCI devices
+[    0.009094] Booting paravirtualized kernel on KVM
+[    0.009101] clocksource: refined-jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645519600211568 ns
+[    0.009112] setup_percpu: NR_CPUS:64 nr_cpumask_bits:2 nr_cpu_ids:2 nr_node_ids:1
+[    0.012986] percpu: Embedded 44 pages/cpu s148456 r0 d31768 u1048576
+[    0.013072] kvm-guest: PV spinlocks enabled
+[    0.013084] PV qspinlock hash table entries: 256 (order: 0, 4096 bytes, linear)
+[    0.013094] Fallback order for Node 0: 0
+[    0.013104] Built 1 zonelists, mobility grouping on.  Total pages: 515840
+[    0.013106] Policy zone: DMA32
+[    0.013108] Kernel command line: console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init random.trust_cpu=on pci=off root=/dev/vda ro virtio_mmio.device=4K@0xc0001000:5 virtio_mmio.device=4K@0xc0002000:6
+[    0.013700] random: crng init done
+[    0.017704] Dentry cache hash table entries: 262144 (order: 9, 2097152 bytes, linear)
+[    0.019573] Inode-cache hash table entries: 131072 (order: 8, 1048576 bytes, linear)
+[    0.019637] mem auto-init: stack:off, heap alloc:off, heap free:off
+[    0.022171] Memory: 234192K/2096760K available (14338K kernel code, 1196K rwdata, 2336K rodata, 2676K init, 2136K bss, 63720K reserved, 0K cma-reserved)
+[    0.022500] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=2, Nodes=1
+[    0.023275] Dynamic Preempt: none
+[    0.023365] rcu: Preemptible hierarchical RCU implementation.
+[    0.023375] rcu: 	RCU restricting CPUs from NR_CPUS=64 to nr_cpu_ids=2.
+[    0.023382] 	Trampoline variant of Tasks RCU enabled.
+[    0.023383] 	Tracing variant of Tasks RCU enabled.
+[    0.023389] rcu: RCU calculated value of scheduler-enlistment delay is 25 jiffies.
+[    0.023391] rcu: Adjusting geometry for rcu_fanout_leaf=16, nr_cpu_ids=2
+[    0.023406] NR_IRQS: 4352, nr_irqs: 424, preallocated irqs: 0
+[    0.023494] rcu: srcu_init: Setting srcu_struct sizes based on contention.
+[    0.023756] Console: colour dummy device 80x25
+[    0.101761] printk: console [ttyS0] enabled
+[    0.102542] ACPI: Core revision 20220331
+[    0.103390] APIC: Switch to symmetric I/O mode setup
+[    0.104671] x2apic enabled
+[    0.105618] Switched APIC routing to physical x2apic.
+[    0.106486] kvm-guest: setup PV IPIs
+[    0.107262] clocksource: tsc-early: mask: 0xffffffffffffffff max_cycles: 0x23f7de20b48, max_idle_ns: 440795211417 ns
+[    0.108995] Calibrating delay loop (skipped) preset value.. 4990.59 BogoMIPS (lpj=9981184)
+[    0.110644] x86/cpu: User Mode Instruction Prevention (UMIP) activated
+[    0.111737] Last level iTLB entries: 4KB 64, 2MB 64, 4MB 32
+[    0.112667] Last level dTLB entries: 4KB 128, 2MB 128, 4MB 64, 1GB 0
+[    0.112987] Spectre V1 : Mitigation: usercopy/swapgs barriers and __user pointer sanitization
+[    0.112987] Spectre V2 : Mitigation: Enhanced / Automatic IBRS
+[    0.112987] Spectre V2 : mitigation: Enabling conditional Indirect Branch Prediction Barrier
+[    0.112987] Speculative Store Bypass: Mitigation: Speculative Store Bypass disabled via prctl
+[    0.112987] x86/fpu: Supporting XSAVE feature 0x001: 'x87 floating point registers'
+[    0.112987] x86/fpu: Supporting XSAVE feature 0x002: 'SSE registers'
+[    0.112987] x86/fpu: Supporting XSAVE feature 0x004: 'AVX registers'
+[    0.112987] x86/fpu: Supporting XSAVE feature 0x020: 'AVX-512 opmask'
+[    0.112987] x86/fpu: Supporting XSAVE feature 0x040: 'AVX-512 Hi256'
+[    0.112987] x86/fpu: Supporting XSAVE feature 0x080: 'AVX-512 ZMM_Hi256'
+[    0.112987] x86/fpu: Supporting XSAVE feature 0x200: 'Protection Keys User registers'
+[    0.112987] x86/fpu: xstate_offset[2]:  576, xstate_sizes[2]:  256
+[    0.112987] x86/fpu: xstate_offset[5]:  832, xstate_sizes[5]:   64
+[    0.112987] x86/fpu: xstate_offset[6]:  896, xstate_sizes[6]:  512
+[    0.112987] x86/fpu: xstate_offset[7]: 1408, xstate_sizes[7]: 1024
+[    0.112987] x86/fpu: xstate_offset[9]: 2432, xstate_sizes[9]:    8
+[    0.112987] x86/fpu: Enabled xstate features 0x2e7, context size is 2440 bytes, using 'compacted' format.
+[    0.112987] Freeing SMP alternatives memory: 40K
+[    0.112987] pid_max: default: 32768 minimum: 301
+[    0.112987] LSM: Security Framework initializing
+[    0.112987] SELinux:  Initializing.
+[    0.112987] SELinux: CONFIG_SECURITY_SELINUX_CHECKREQPROT_VALUE is non-zero.  This is deprecated and will be rejected in a future kernel release.
+[    0.112987] SELinux: https://github.com/SELinuxProject/selinux-kernel/wiki/DEPRECATE-checkreqprot
+[    0.112987] Mount-cache hash table entries: 4096 (order: 3, 32768 bytes, linear)
+[    0.112987] Mountpoint-cache hash table entries: 4096 (order: 3, 32768 bytes, linear)
+[    0.112987] smpboot: CPU0: AMD EPYC (family: 0x1a, model: 0x44, stepping: 0x0)
+[    0.112987] cblist_init_generic: Setting adjustable number of callback queues.
+[    0.112987] cblist_init_generic: Setting shift to 1 and lim to 1.
+[    0.112987] cblist_init_generic: Setting adjustable number of callback queues.
+[    0.112995] cblist_init_generic: Setting shift to 1 and lim to 1.
+[    0.113921] Performance Events: Fam17h+ core perfctr, AMD PMU driver.
+[    0.114900] ... version:                2
+[    0.115475] ... bit width:              48
+[    0.116057] ... generic registers:      6
+[    0.116635] ... value mask:             0000ffffffffffff
+[    0.116993] ... max period:             00007fffffffffff
+[    0.117753] ... fixed-purpose events:   0
+[    0.118321] ... event mask:             000000000000003f
+[    0.119239] signal: max sigframe size: 3376
+[    0.119903] rcu: Hierarchical SRCU implementation.
+[    0.120579] rcu: 	Max phase no-delay instances is 1000.
+[    0.121498] smp: Bringing up secondary CPUs ...
+[    0.122480] x86: Booting SMP configuration:
+2026-12-09T16:41:09.300391998 [anonymous-instance:fc_vcpu 0] vcpu: IO write @ 0x70:0x1 failed: Failed to find address range.
+2026-12-09T16:41:09.300411715 [anonymous-instance:fc_vcpu 0] vcpu: IO write @ 0x71:0x1 failed: Failed to find address range.
+2026-12-09T16:41:09.300889541 [anonymous-instance:fc_vcpu 0] vcpu: IO write @ 0x70:0x1 failed: Failed to find address range.
+2026-12-09T16:41:09.300900341 [anonymous-instance:fc_vcpu 0] vcpu: IO write @ 0x71:0x1 failed: Failed to find address range.
+[    0.123073] .... node  #0, CPUs:      #1
+[    0.123606] smp: Brought up 1 node, 2 CPUs
+[    0.123606] smpboot: Max logical packages: 1
+[    0.124995] smpboot: Total of 2 processors activated (9981.18 BogoMIPS)
+[    0.153843] node 0 deferred pages initialised in 28ms
+[    0.157348] devtmpfs: initialized
+[    0.157871] x86/mm: Memory block size: 128MB
+[    0.159144] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645041785100000 ns
+[    0.160998] futex hash table entries: 512 (order: 3, 32768 bytes, linear)
+[    0.162408] NET: Registered PF_NETLINK/PF_ROUTE protocol family
+[    0.163304] audit: initializing netlink subsys (disabled)
+[    0.164099] audit: type=2000 audit(1796834469.195:1): state=initialized audit_enabled=0 res=1
+[    0.164099] thermal_sys: Registered thermal governor 'fair_share'
+[    0.164999] thermal_sys: Registered thermal governor 'step_wise'
+[    0.165887] thermal_sys: Registered thermal governor 'user_space'
+[    0.166790] cpuidle: using governor ladder
+[    0.168263] cpuidle: using governor menu
+[    0.169049] PCI: Fatal: No config space access function found
+[    0.170874] HugeTLB: registered 1.00 GiB page size, pre-allocated 0 pages
+[    0.170874] HugeTLB: 16380 KiB vmemmap can be freed for a 1.00 GiB page
+[    0.172996] HugeTLB: registered 2.00 MiB page size, pre-allocated 0 pages
+[    0.173978] HugeTLB: 28 KiB vmemmap can be freed for a 2.00 MiB page
+[    0.174965] ACPI: Added _OSI(Module Device)
+[    0.174965] ACPI: Added _OSI(Processor Device)
+[    0.174965] ACPI: Added _OSI(Processor Aggregator Device)
+[    0.177042] ACPI: 1 ACPI AML tables successfully acquired and loaded
+[    0.178007] ACPI: Interpreter enabled
+[    0.178007] ACPI: PM: (supports S0)
+[    0.178091] ACPI: Using IOAPIC for interrupt routing
+[    0.178818] PCI: Using host bridge windows from ACPI; if necessary, use "pci=nocrs" and report a bug
+[    0.180993] PCI: Using E820 reservations for host bridge windows
+[    0.182194] iommu: Default domain type: Translated
+[    0.182893] iommu: DMA domain TLB invalidation policy: lazy mode
+[    0.183990] SCSI subsystem initialized
+[    0.184600] pps_core: LinuxPPS API ver. 1 registered
+[    0.184992] pps_core: Software ver. 5.3.6 - Copyright 2005-2007 Rodolfo Giometti <giometti@linux.it>
+[    0.186326] PTP clock support registered
+[    0.187078] NetLabel: Initializing
+[    0.187584] NetLabel:  domain hash size = 128
+[    0.188227] NetLabel:  protocols = UNLABELED CIPSOv4 CALIPSO
+[    0.189005] NetLabel:  unlabeled traffic allowed by default
+[    0.189844] PCI: Using ACPI for IRQ routing
+[    0.190470] PCI: System does not support PCI
+[    0.191123] vgaarb: loaded
+[    0.191123] clocksource: Switched to clocksource kvm-clock
+[    0.191123] VFS: Disk quotas dquot_6.6.0
+[    0.191123] VFS: Dquot-cache hash table entries: 512 (order 0, 4096 bytes)
+[    0.191635] pnp: PnP ACPI init
+[    0.192225] pnp: PnP ACPI: found 2 devices
+[    0.196078] NET: Registered PF_INET protocol family
+[    0.197273] IP idents hash table entries: 32768 (order: 6, 262144 bytes, linear)
+[    0.198629] tcp_listen_portaddr_hash hash table entries: 1024 (order: 2, 16384 bytes, linear)
+[    0.199843] Table-perturb hash table entries: 65536 (order: 6, 262144 bytes, linear)
+[    0.201030] TCP established hash table entries: 16384 (order: 5, 131072 bytes, linear)
+[    0.202597] TCP bind hash table entries: 16384 (order: 7, 524288 bytes, linear)
+[    0.204618] TCP: Hash tables configured (established 16384 bind 16384)
+[    0.206039] MPTCP token hash table entries: 2048 (order: 3, 49152 bytes, linear)
+[    0.207092] UDP hash table entries: 1024 (order: 3, 32768 bytes, linear)
+[    0.208089] UDP-Lite hash table entries: 1024 (order: 3, 32768 bytes, linear)
+[    0.209186] NET: Registered PF_UNIX/PF_LOCAL protocol family
+[    0.210366] RPC: Registered named UNIX socket transport module.
+[    0.211201] RPC: Registered udp transport module.
+[    0.211906] RPC: Registered tcp transport module.
+[    0.212612] RPC: Registered tcp NFSv4.1 backchannel transport module.
+[    0.213694] NET: Registered PF_XDP protocol family
+[    0.214498] PCI: CLS 0 bytes, default 64
+[    0.215379] clocksource: tsc: mask: 0xffffffffffffffff max_cycles: 0x23f7de20b48, max_idle_ns: 440795211417 ns
+[    0.216811] clocksource: Switched to clocksource tsc
+[    0.217576] platform rtc_cmos: registered platform RTC device (no PNP device found)
+2026-12-09T16:41:09.401646877 [anonymous-instance:fc_vcpu 0] vcpu: IO read @ 0x87:0x1 failed: Failed to find address range.
+[    0.219839] Initialise system trusted keyrings
+[    0.220468] Key type blacklist registered
+[    0.221499] workingset: timestamp_bits=36 max_order=19 bucket_order=0
+[    0.224559] zbud: loaded
+[    0.225523] squashfs: version 4.0 (2009/01/31) Phillip Lougher
+[    0.226727] NFS: Registering the id_resolver key type
+[    0.227455] Key type id_resolver registered
+[    0.228062] Key type id_legacy registered
+[    0.228667] nfs4filelayout_init: NFSv4 File Layout Driver Registering...
+[    0.229751] SGI XFS with ACLs, security attributes, quota, no debug enabled
+[    0.239366] Key type asymmetric registered
+[    0.240106] Asymmetric key parser 'x509' registered
+[    0.241090] Block layer SCSI generic (bsg) driver version 0.4 loaded (major 248)
+[    0.242477] io scheduler mq-deadline registered
+[    0.243233] io scheduler kyber registered
+[    0.243988] io scheduler bfq registered
+[    0.245763] Serial: 8250/16550 driver, 1 ports, IRQ sharing disabled
+[    0.247033] 00:00: ttyS0 at I/O 0x3f8 (irq = 28, base_baud = 115200) is a 16550A
+[    0.258074] loop: module loaded
+[    0.258786] virtio_blk virtio0: 1/0/0 default/read/poll queues
+[    0.260353] virtio_blk virtio0: [vda] 524288 512-byte logical blocks (268 MB/256 MiB)
+2026-12-09T16:41:09.444725602 [anonymous-instance:fc_vcpu 1] [Block:rootfs] notifying queues
+[    0.263215] Loading iSCSI transport class v2.0-870.
+[    0.264449] iscsi: registered transport (tcp)
+[    0.265409] i8042: PNP: PS/2 Controller [PNP0303:PS2] at 0x60,0x64 irq 29
+[    0.266585] i8042: PNP: PS/2 appears to have AUX port disabled, if this is incorrect please boot with i8042.nopnp
+[    0.268623] serio: i8042 KBD port at 0x60,0x64 irq 29
+[    0.269930] vmclock AMZNC10C:00: vmclock0: registered miscdev
+[    0.270947] hid: raw HID events driver (C) Jiri Kosina
+[    0.274356] Initializing XFRM netlink socket
+[    0.275125] NET: Registered PF_INET6 protocol family
+[    0.276534] Segment Routing with IPv6
+[    0.277093] In-situ OAM (IOAM) with IPv6
+[    0.281938] bpfilter: Loaded bpfilter_umh pid 182
+[    0.283078] NET: Registered PF_PACKET protocol family
+[    0.283917] Bridge firewalling registered
+[    0.284599] Key type dns_resolver registered
+[    0.285335] NET: Registered PF_VSOCK protocol family
+2026-12-09T16:41:09.469705541 [anonymous-instance:fc_vcpu 1] [Vsock:vsock] notifying queues
+[    0.289031] IPI shorthand broadcast: enabled
+[    0.289882] sched_clock: Marking stable (204351905, 85472050)->(352498859, -62674904)
+[    0.291330] registered taskstats version 1
+[    0.292155] Loading compiled-in X.509 certificates
+[    0.293081] zswap: loaded using pool lzo/zbud
+[    0.293966] Key type .fscrypt registered
+[    0.294542] Key type fscrypt-provisioning registered
+[    0.295680] Key type encrypted registered
+[    0.301807] clk: Disabling unused clocks
+[    0.777892] input: AT Raw Set 2 keyboard as /devices/platform/i8042/serio0/input/input0
+[    0.783205] EXT4-fs (vda): write access unavailable, skipping orphan cleanup
+[    0.783950] EXT4-fs (vda): mounted filesystem with ordered data mode. Quota mode: none.
+[    0.784796] VFS: Mounted root (ext4 filesystem) readonly on device 254:0.
+[    0.785627] devtmpfs: mounted
+[    0.786987] Freeing unused kernel image (initmem) memory: 2676K
+[    0.787599] Write protecting the kernel read-only data: 20480k
+[    0.791011] Freeing unused kernel image (text/rodata gap) memory: 2044K
+[    0.795470] Freeing unused kernel image (rodata/data gap) memory: 1760K
+[    0.796182] Run /init as init process
+mount: mounting devtmpfs on /dev failed: Resource busy
+INIT_READY
+2026-12-09T16:41:10.071284156 [anonymous-instance:fc_api] The API server received a Patch request on "/vm" with body "{\"state\": \"Paused\"}".
+2026-12-09T16:41:10.071336213 [anonymous-instance:main] 'pause vm' VMM action took 29 us.
+2026-12-09T16:41:10.071348917 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:10.071352694 [anonymous-instance:fc_api] 'pause vm' API request took 73 us.
+2026-12-09T16:41:10.071533232 [anonymous-instance:fc_api] The API server received a Put request on "/snapshot/create" with body "{\"snapshot_type\": \"Full\", \"snapshot_path\": \"<scratch>/golden.state\", \"mem_file_path\": \"<scratch>/golden.mem\"}".
+2026-12-09T16:41:10.949132025 [anonymous-instance:main] 'create full snapshot' VMM action took 877581 us.
+2026-12-09T16:41:10.950258185 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:10.950282410 [anonymous-instance:fc_api] 'create full snapshot' API request took 878752 us.
+2026-12-09T16:41:10.950961493 [anonymous-instance:fc_api] The API server received a Patch request on "/vm" with body "{\"state\": \"Resumed\"}".
+2026-12-09T16:41:10.951012919 [anonymous-instance:main] Artificially kick devices
+2026-12-09T16:41:10.951028989 [anonymous-instance:main] [Block:rootfs] notifying queues
+2026-12-09T16:41:10.951037175 [anonymous-instance:main] [Vsock:vsock] signaling event queue
+2026-12-09T16:41:10.951057373 [anonymous-instance:main] [Vsock:vsock] notifying tx queue
+2026-12-09T16:41:10.951126642 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:41:10.951438136 [anonymous-instance:fc_vcpu 1] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:41:10.951456921 [anonymous-instance:main] 'resume vm' VMM action took 445 us.
+2026-12-09T16:41:10.951483742 [anonymous-instance:main] Got a spurious notification from api thread
+2026-12-09T16:41:10.951486016 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:10.951492648 [anonymous-instance:fc_api] 'resume vm' API request took 537 us.
+2026-12-09T16:41:10.951496476 [anonymous-instance:main] Got a spurious notification from api thread
+2026-12-09T16:41:10.951938624 [anonymous-instance:fc_api] The API server received a Patch request on "/vm" with body "{\"state\": \"Paused\"}".
+2026-12-09T16:41:10.951997895 [anonymous-instance:main] 'pause vm' VMM action took 36 us.
+2026-12-09T16:41:10.952013254 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:10.952017322 [anonymous-instance:fc_api] 'pause vm' API request took 81 us.
+2026-12-09T16:41:10.952269043 [anonymous-instance:fc_api] The API server received a Put request on "/snapshot/create" with body "{\"snapshot_type\": \"Diff\", \"snapshot_path\": \"<scratch>/diff.state\", \"mem_file_path\": \"<scratch>/diff.mem\"}".
+2026-12-09T16:41:10.952293619 [anonymous-instance:main] [DevPreview] Virtual machine diff snapshots is in development preview.
+2026-12-09T16:41:10.954362216 [anonymous-instance:main] 'create diff snapshot' VMM action took 2051 us.
+2026-12-09T16:41:10.954384437 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:10.954402000 [anonymous-instance:fc_api] 'create diff snapshot' API request took 2138 us.
+2026-12-09T16:41:10.954775440 [anonymous-instance:fc_api] The API server received a Patch request on "/vm" with body "{\"state\": \"Resumed\"}".
+2026-12-09T16:41:10.954798593 [anonymous-instance:main] Artificially kick devices
+2026-12-09T16:41:10.954807099 [anonymous-instance:main] [Block:rootfs] notifying queues
+2026-12-09T16:41:10.954813221 [anonymous-instance:main] [Vsock:vsock] signaling event queue
+2026-12-09T16:41:10.954824852 [anonymous-instance:main] [Vsock:vsock] notifying tx queue
+2026-12-09T16:41:10.954853326 [anonymous-instance:fc_vcpu 1] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:41:10.955077396 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:41:10.955206257 [anonymous-instance:main] 'resume vm' VMM action took 409 us.
+2026-12-09T16:41:10.955222528 [anonymous-instance:main] Got a spurious notification from api thread
+2026-12-09T16:41:10.955226695 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:10.955233067 [anonymous-instance:main] Got a spurious notification from api thread
+2026-12-09T16:41:10.955236654 [anonymous-instance:fc_api] 'resume vm' API request took 463 us.

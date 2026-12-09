@@ -1,0 +1,21 @@
+2026-12-09T16:43:26.734530455 [anonymous-instance:main] Running Firecracker v1.18.0
+2026-12-09T16:43:26.734823744 [anonymous-instance:main] Listening on API socket ("api.sock").
+2026-12-09T16:43:26.735108508 [anonymous-instance:fc_api] API server started.
+2026-12-09T16:43:26.746131684 [anonymous-instance:fc_api] The API server received a Put request on "/snapshot/load" with body "{\"snapshot_path\": \"<scratch>/golden.state\", \"mem_backend\": {\"backend_type\": \"File\", \"backend_path\": \"<scratch>/golden.mem\"}, \"enable_diff_snapshots\": false, \"resume_vm\": false}".
+2026-12-09T16:43:26.746492230 [anonymous-instance:main] Host CPU vendor ID: [65, 117, 116, 104, 101, 110, 116, 105, 99, 65, 77, 68]
+2026-12-09T16:43:26.746500756 [anonymous-instance:main] Snapshot CPU vendor ID: [65, 117, 116, 104, 101, 110, 116, 105, 99, 65, 77, 68]
+2026-12-09T16:43:26.750237067 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:43:26.750243860 [anonymous-instance:fc_api] 'load snapshot' API request took 4128 us.
+2026-12-09T16:43:26.750721956 [anonymous-instance:fc_api] The API server received a Patch request on "/vm" with body "{\"state\": \"Resumed\"}".
+2026-12-09T16:43:26.750732956 [anonymous-instance:main] Artificially kick devices
+2026-12-09T16:43:26.750737795 [anonymous-instance:main] [Vsock:vsock] signaling event queue
+2026-12-09T16:43:26.750743165 [anonymous-instance:main] [Vsock:vsock] notifying tx queue
+2026-12-09T16:43:26.750745329 [anonymous-instance:main] [Block:rootfs] notifying queues
+2026-12-09T16:43:26.750762492 [anonymous-instance:fc_vcpu 1] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:43:26.750769425 [anonymous-instance:fc_vcpu 2] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:43:26.750773011 [anonymous-instance:fc_vcpu 3] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:43:26.750771779 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:43:26.750802837 [anonymous-instance:main] 'resume vm' VMM action took 69 us.
+2026-12-09T16:43:26.750820350 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:43:26.750822374 [anonymous-instance:fc_api] 'resume vm' API request took 102 us.
+[    1.020798] random: crng reseeded due to virtual machine fork
