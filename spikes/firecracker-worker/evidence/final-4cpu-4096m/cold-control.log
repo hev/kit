@@ -36,7 +36,7 @@
 [    0.000010] clocksource: kvm-clock: mask: 0xffffffffffffffff max_cycles: 0x1cd42e4dffb, max_idle_ns: 881590591483 ns
 [    0.000036] tsc: Detected 2495.296 MHz processor
 [    0.000302] last_pfn = 0x140000 max_arch_pfn = 0x400000000
-[    0.000421] x86/PAT: Configuration [0-7]: WB  WC  UC- UC  WB  WP  UC- WT  
+[    0.000421] x86/PAT: Configuration [0-7]: WB  WC  UC- UC  WB  WP  UC- WT
 [    0.000447] last_pfn = 0xc0000 max_arch_pfn = 0x400000000
 [    0.000470] Using GB pages for direct mapping
 [    0.000555] ACPI: Early table checksum verification disabled
@@ -82,7 +82,7 @@
 [    0.083087] percpu: Embedded 44 pages/cpu s148456 r0 d31768 u524288
 [    0.083154] kvm-guest: PV spinlocks enabled
 [    0.083163] PV qspinlock hash table entries: 256 (order: 0, 4096 bytes, linear)
-[    0.083173] Fallback order for Node 0: 0 
+[    0.083173] Fallback order for Node 0: 0
 [    0.083180] Built 1 zonelists, mobility grouping on.  Total pages: 1031936
 [    0.083182] Policy zone: Normal
 [    0.083182] Kernel command line: console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init random.trust_cpu=on pci=off root=/dev/vda ro virtio_mmio.device=4K@0xc0001000:5 virtio_mmio.device=4K@0xc0002000:6
@@ -197,8 +197,8 @@
 [    0.318776] ACPI: Using IOAPIC for interrupt routing
 [    0.318776] PCI: Using host bridge windows from ACPI; if necessary, use "pci=nocrs" and report a bug
 [    0.320770] PCI: Using E820 reservations for host bridge windows
-[    0.322009] iommu: Default domain type: Translated 
-[    0.322595] iommu: DMA domain TLB invalidation policy: lazy mode 
+[    0.322009] iommu: Default domain type: Translated
+[    0.322595] iommu: DMA domain TLB invalidation policy: lazy mode
 [    0.323486] SCSI subsystem initialized
 [    0.323971] pps_core: LinuxPPS API ver. 1 registered
 [    0.324571] pps_core: Software ver. 5.3.6 - Copyright 2005-2007 Rodolfo Giometti <giometti@linux.it>

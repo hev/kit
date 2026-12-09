@@ -183,6 +183,7 @@ def main():
             # Serial logs contain scratch paths in Firecracker errors; redact them.
             raw=(vm.path/'serial.log').read_text(errors='replace')
             raw=raw.replace(str(root),'<scratch>').replace(str(a.artifacts),'<artifacts>')
+            raw='\n'.join(line.rstrip() for line in raw.splitlines())+'\n'
             (a.evidence/(vm.path.name+'.log')).write_text(raw)
         shutil.rmtree(root)
         result['cleanup']={'scratch_removed':not root.exists(),'firecracker_pids':fc_pids(),'owned_processes_alive':sum(vm.proc.poll() is None for vm in live),'tap_devices_created':0}

@@ -80,7 +80,8 @@ subprocesses. No dropped-cache, UFFD restore, or durable-write benchmark is clai
 
 Raw trials, status payloads, identities, task output and cleanup:
 [2-vCPU JSON](evidence/final-2cpu-2048m/results.json),
-[4-vCPU JSON](evidence/final-4cpu-4096m/results.json), with serial logs beside each.
+[4-vCPU JSON](evidence/final-4cpu-4096m/results.json), with serial logs beside each. Serial logs redact scratch paths and normalize
+trailing whitespace; measurement JSON retains the recorded numeric values.
 Earlier exploratory and failed attempts are preserved separately, not mixed into
 these percentiles.
 
