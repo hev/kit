@@ -126,7 +126,10 @@ type Row struct {
 	Attention string `json:"attention,omitempty"`
 }
 type Response struct {
-	MirroredOrder *kitapi.MirroredOrder `json:"mirrored_order,omitempty"`
+	Harness          string                `json:"harness,omitempty"`
+	Model            string                `json:"model,omitempty"`
+	ChoiceProvenance *ChoiceProvenance     `json:"choice_provenance,omitempty"`
+	MirroredOrder    *kitapi.MirroredOrder `json:"mirrored_order,omitempty"`
 	// SteerID and Delivery answer a steer request.
 	SteerID         string                `json:"steer_id,omitempty"`
 	Delivery        string                `json:"delivery,omitempty"`
@@ -1289,7 +1292,8 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			return r, e
 		}
-		r.Message = "started " + q.Name
+		r.Message = launchConfirmation(q.Name, m)
+		r.Harness, r.Model, r.ChoiceProvenance = m.Harness, m.Model, m.ChoiceProvenance
 		return r, nil
 	}
 	if e = readJSON(filepath.Join(dir, "meta.json"), &m); e != nil {

@@ -121,7 +121,7 @@ func TestNeedsDecisionResolvedByKey(t *testing.T) {
 	}
 
 	r2, err := Handle(Request{Action: "say", Name: "pick-db", Note: "SQLite", Resolve: "db", Meta: Meta{Sender: "local:hev"}})
-	if err != nil || r2.Message != "started pick-db" || launched != 1 {
+	if err != nil || !strings.HasPrefix(r2.Message, "started pick-db") || launched != 1 {
 		t.Fatalf("%+v %v", r2, err)
 	}
 	order, _ := os.ReadFile(filepath.Join(dir, "order.md"))
