@@ -28,11 +28,14 @@ func sampleAgy(ctx context.Context, o Options, now time.Time) Harness {
 		env := []string{}
 		for _, v := range cmd.Env {
 			k, _, _ := strings.Cut(v, "=")
-			if k != "HOME" && k != "USERPROFILE" && k != "XDG_CONFIG_HOME" && k != "XDG_DATA_HOME" && k != "XDG_CACHE_HOME" && k != "HEV_AGY_DATA_DIR" {
+			switch strings.ToUpper(k) {
+			case "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "HEV_AGY_DATA_DIR", "GEMINI_CLI_HOME", "GEMINI_API_KEY", "GOOGLE_API_KEY":
+				// Profile sampling must not inherit another workspace's auth.
+			default:
 				env = append(env, v)
 			}
 		}
-		cmd.Env = append(env, "HOME="+o.AgyHome, "USERPROFILE="+o.AgyHome, "XDG_CONFIG_HOME="+filepath.Join(o.AgyHome, ".config"), "XDG_DATA_HOME="+filepath.Join(o.AgyHome, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(o.AgyHome, ".cache"), "HEV_AGY_DATA_DIR="+filepath.Join(o.AgyHome, ".gemini", "antigravity-cli"))
+		cmd.Env = append(env, "HOME="+o.AgyHome, "USERPROFILE="+o.AgyHome, "APPDATA="+filepath.Join(o.AgyHome, "AppData", "Roaming"), "LOCALAPPDATA="+filepath.Join(o.AgyHome, "AppData", "Local"), "XDG_CONFIG_HOME="+filepath.Join(o.AgyHome, ".config"), "XDG_DATA_HOME="+filepath.Join(o.AgyHome, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(o.AgyHome, ".cache"), "HEV_AGY_DATA_DIR="+filepath.Join(o.AgyHome, ".gemini", "antigravity-cli"))
 	}
 	var out cappedBuffer
 	cmd.Stdout = &out

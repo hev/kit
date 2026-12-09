@@ -231,8 +231,13 @@ func TestRuleProfileSelectionAndHarnessFailureIsolation(t *testing.T) {
 	home := t.TempDir()
 	profile := filepath.Join(home, "agy-profile")
 	t.Setenv("USAGE_PROFILE", profile)
+	t.Setenv("GEMINI_API_KEY", "another-workspace-key")
+	t.Setenv("GOOGLE_API_KEY", "another-workspace-key")
+	t.Setenv("APPDATA", "/another/workspace")
 	installAgy(t, `[ "$HOME" = "$USAGE_PROFILE" ] || exit 1
 [ "$1" = usage ] && [ "$2" = --json ] || exit 1
+[ -z "$GEMINI_API_KEY" ] && [ -z "$GOOGLE_API_KEY" ] || exit 1
+[ "$APPDATA" = "$HOME/AppData/Roaming" ] || exit 1
 printf '%s' '`+strings.ReplaceAll(agyJSON(), "2026-12-09", "2099-12-09")+`'`)
 	s, e := Sample(context.Background(), Options{Home: home, AgyHome: profile, Workspace: "test", Threshold: 20})
 	if e != nil || s.Harnesses[0].Status != "ok" {
