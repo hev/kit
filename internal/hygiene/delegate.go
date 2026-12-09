@@ -13,8 +13,9 @@ const (
 	// Pruning a large build cache can take minutes; the helper keeps its own
 	// per-command timeouts, so this only stops an unprivileged caller waiting forever.
 	DefaultHelperRunTimeout = 15 * time.Minute
-	// DefaultHelperStatusTimeout bounds a delegated `sudo -n system_helper status`.
-	DefaultHelperStatusTimeout = 30 * time.Second
+	// DefaultHelperStatusTimeout allows two maximum-duration df queries and
+	// the ancillary Docker queries when no fresh snapshot is available.
+	DefaultHelperStatusTimeout = 22 * time.Minute
 	maxHelperErrors            = 8
 	maxHelperErrorLen          = 200
 )
@@ -107,12 +108,21 @@ func (r Runner) mergeHelperRun(ctx context.Context, cfg Config, dryRun bool, rep
 // mergeHelperStatus asks the root helper for Docker usage through
 // `sudo -n system_helper status` and merges it into out.
 func (r Runner) mergeHelperStatus(ctx context.Context, cfg Config, out *StatusReport) {
+	snapshot := r.readSystemSnapshot()
+	if snapshot.fresh(r.now(), cfg) {
+		snapshot.apply(out, true)
+		return
+	}
 	timeout := r.HelperStatusTimeout
 	if timeout <= 0 {
 		timeout = DefaultHelperStatusTimeout
 	}
 	var hs StatusReport
 	if msg := r.callHelper(ctx, cfg, "status", false, timeout, &hs); msg != "" {
+		if snapshot != nil {
+			snapshot.apply(out, true)
+			return
+		}
 		out.Docker = &DockerReport{Delegated: true, Error: msg}
 		out.Errors = append(out.Errors, "system: "+msg)
 		return
@@ -123,6 +133,12 @@ func (r Runner) mergeHelperStatus(ctx context.Context, cfg Config, out *StatusRe
 		out.Errors = append(out.Errors, "system: "+msg)
 		return
 	}
+	if snapshot != nil && hs.Docker.usageUnavailable() && !hs.Cached {
+		snapshot.apply(out, true)
+		return
+	}
+	out.Cached, out.CachedAt = hs.Cached, hs.CachedAt
+	out.SystemFreeBytes = &hs.CurrentFreeBytes
 	d := *hs.Docker
 	d.Delegated = true
 	out.Docker = &d
