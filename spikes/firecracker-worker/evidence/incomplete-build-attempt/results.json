@@ -1,0 +1,24 @@
+{
+  "host": "oven",
+  "cpu": "",
+  "kernel": "7.0.0-44-generic",
+  "cpus": 2,
+  "ram_mib": 2048,
+  "restore_n": 5,
+  "cache": "warm host page cache; no drop_caches",
+  "baseline_firecracker_pids": [],
+  "host_before": {
+    "MemTotal_kib": 62378832,
+    "MemAvailable_kib": 51836068,
+    "SwapFree_kib": 6225032,
+    "oom_kill": 0
+  },
+  "success": false,
+  "failure": "[Errno 2] No such file or directory: '<artifacts>/firecracker'",
+  "cleanup": {
+    "scratch_removed": true,
+    "firecracker_pids": [],
+    "owned_processes_alive": 0,
+    "tap_devices_created": 0
+  }
+}

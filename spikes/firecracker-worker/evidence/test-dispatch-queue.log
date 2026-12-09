@@ -1,0 +1,5 @@
+NAME    HOST   SENDER     POSITION  KIND  ORCH  STATE    DECISION  VALIDATION  AGE  PR  TRACE  ROUNDS  LAST  NEXT  STEER  ERROR
+first   local  local:hev  -         run         running  -                     0s              0       -     -     -      
+second  local  local:hev  1         run         queued   -                     0s              0       -     -     -      
+third   local  local:hev  2         run         queued   -                     0s              0       -     -     -      
+PASS: FIFO completion, positions/list, killed-supervisor sweep, concurrent enqueue, cancel

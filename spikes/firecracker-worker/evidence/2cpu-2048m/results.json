@@ -1,0 +1,353 @@
+{
+  "host": "oven",
+  "cpu": "",
+  "kernel": "7.0.0-44-generic",
+  "cpus": 2,
+  "ram_mib": 2048,
+  "restore_n": 5,
+  "cache": "warm host page cache; no drop_caches",
+  "baseline_firecracker_pids": [],
+  "host_before": {
+    "MemTotal_kib": 62378832,
+    "MemAvailable_kib": 45217412,
+    "SwapFree_kib": 6227468,
+    "oom_kill": 0
+  },
+  "full_capture": {
+    "pause_capture_ms": 700.139756,
+    "state_bytes": 26684,
+    "memory_bytes": 2147483648,
+    "memory_allocated_bytes": 2147483648
+  },
+  "diff_capture": {
+    "pause_capture_ms": 2.100116,
+    "state_bytes": 26684,
+    "memory_bytes": 2147483648,
+    "memory_allocated_bytes": 450560
+  },
+  "cold": {
+    "init_ms": 945.144004,
+    "hevd_ready_ms": 1141.985611,
+    "worker": {
+      "identity": "worker-46eca9d73077465ab26f8ca9f2bf68e3",
+      "cluster": {
+        "self": "worker-46eca9d73077465ab26f8ca9f2bf68e3",
+        "counters_ready": true,
+        "rolling": {},
+        "enabled": true,
+        "running": true,
+        "bound": "127.0.0.1:7946",
+        "key_loaded": true,
+        "key_retry": "0001-01-01T00:00:00Z",
+        "seed_retry": "0001-01-01T00:00:00Z",
+        "seed_state": "no seeds configured",
+        "members": {
+          "alive": 1
+        },
+        "counters": {
+          "v": 1,
+          "counts": {},
+          "registers": {},
+          "meters": {}
+        }
+      },
+      "daemon_pid": 274,
+      "clock_reseeded": true,
+      "entropy_bits": 512
+    }
+  },
+  "restores": [
+    {
+      "load_resume_ms": 4.482559,
+      "reachable_ms": 13.669845,
+      "hevd_ready_ms": 218.670712,
+      "worker": {
+        "identity": "worker-4a4d98be4edc488eb5c2ef370b3682b1",
+        "cluster": {
+          "self": "worker-4a4d98be4edc488eb5c2ef370b3682b1",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512
+      }
+    },
+    {
+      "load_resume_ms": 5.715781,
+      "reachable_ms": 16.413567,
+      "hevd_ready_ms": 242.959356,
+      "worker": {
+        "identity": "worker-aa5965d9d63f47c6b6198fd7f3494ea7",
+        "cluster": {
+          "self": "worker-aa5965d9d63f47c6b6198fd7f3494ea7",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512
+      }
+    },
+    {
+      "load_resume_ms": 4.607334,
+      "reachable_ms": 13.831379,
+      "hevd_ready_ms": 168.365336,
+      "worker": {
+        "identity": "worker-be05ae53bfcb4830810905e7d5d22299",
+        "cluster": {
+          "self": "worker-be05ae53bfcb4830810905e7d5d22299",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512
+      }
+    },
+    {
+      "load_resume_ms": 4.619807,
+      "reachable_ms": 13.743083,
+      "hevd_ready_ms": 176.631646,
+      "worker": {
+        "identity": "worker-806ca4d758244275bd93ca21da356a55",
+        "cluster": {
+          "self": "worker-806ca4d758244275bd93ca21da356a55",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512
+      }
+    },
+    {
+      "load_resume_ms": 4.767303,
+      "reachable_ms": 15.097381,
+      "hevd_ready_ms": 229.779108,
+      "worker": {
+        "identity": "worker-8c9a3b4ccac64ed8ba803cd9ede690c6",
+        "cluster": {
+          "self": "worker-8c9a3b4ccac64ed8ba803cd9ede690c6",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512
+      }
+    }
+  ],
+  "percentiles_ms": {
+    "load_resume_ms": {
+      "p50": 4.619807,
+      "p95": 5.715781,
+      "max": 5.715781
+    },
+    "reachable_ms": {
+      "p50": 13.831379,
+      "p95": 16.413567,
+      "max": 16.413567
+    },
+    "hevd_ready_ms": {
+      "p50": 218.670712,
+      "p95": 242.959356,
+      "max": 242.959356
+    }
+  },
+  "concurrent_clones": [
+    {
+      "load_resume_ms": 4.116714,
+      "reachable_ms": 13.140253,
+      "hevd_ready_ms": 210.40844,
+      "worker": {
+        "identity": "worker-9339970dfea64a858603da6f4c7d725d",
+        "cluster": {
+          "self": "worker-9339970dfea64a858603da6f4c7d725d",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512
+      }
+    },
+    {
+      "load_resume_ms": 3.893146,
+      "reachable_ms": 13.786535,
+      "hevd_ready_ms": 160.947166,
+      "worker": {
+        "identity": "worker-58dedd1bbf8b4a4f9c341f2986eece42",
+        "cluster": {
+          "self": "worker-58dedd1bbf8b4a4f9c341f2986eece42",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512
+      }
+    }
+  ],
+  "task": {
+    "task": "complete",
+    "identity": "worker-9339970dfea64a858603da6f4c7d725d"
+  },
+  "task_stream": [
+    {
+      "event": "task-output",
+      "code": 0,
+      "output": "git version 2.49.1\n"
+    },
+    {
+      "event": "task-output",
+      "code": 0,
+      "output": "[{\"encoding\":1,\"name\":\"worker-9339970dfea64a858603da6f4c7d725d\",\"version\":\"dev\",\"channel\":\"edge\",\"os\":\"linux\",\"arch\":\"amd64\",\"started\":\"2026-12-09T16:38:49.90577645Z\",\"dispatch\":false,\"cap\":0,\"address\":\"127.0.0.1:7946\",\"state\":\"alive\",\"changed\":\"2026-12-09T16:38:49.90935325Z\",\"since\":\"104ms\",\"self\":true}]\n"
+    },
+    {
+      "event": "task-output",
+      "code": 0,
+      "output": "bounded-task-line-1\nbounded-task-line-2\nbounded-task-line-3\n"
+    }
+  ],
+  "host_before_oom": {
+    "MemTotal_kib": 62378832,
+    "MemAvailable_kib": 48969508,
+    "SwapFree_kib": 6227468,
+    "oom_kill": 0
+  },
+  "oom": {
+    "allocator_exit": -9,
+    "kernel_log": "Is\n[    0.102939] clocksource: tsc-early: mask: 0xffffffffffffffff max_cycles: 0x23f7de20b48, max_idle_ns: 440795211417 ns\n[    0.104433] Calibrating delay loop (skipped) preset value.. 4990.59 BogoMIPS (lpj=9981184)\n[    0.105829] x86/cpu: User Mode Instruction Prevention (UMIP) activated\n[    0.106766] Last level iTLB entries: 4KB 64, 2MB 64, 4MB 32\n[    0.107562] Last level dTLB entries: 4KB 128, 2MB 128, 4MB 64, 1GB 0\n[    0.108428] Spectre V1 : Mitigation: usercopy/swapgs barriers and __user pointer sanitization\n[    0.108428] Spectre V2 : Mitigation: Enhanced / Automatic IBRS\n[    0.108428] Spectre V2 : mitigation: Enabling conditional Indirect Branch Prediction Barrier\n[    0.108428] Speculative Store Bypass: Mitigation: Speculative Store Bypass disabled via prctl\n[    0.108428] x86/fpu: Supporting XSAVE feature 0x001: 'x87 floating point registers'\n[    0.108428] x86/fpu: Supporting XSAVE feature 0x002: 'SSE registers'\n[    0.108428] x86/fpu: Supporting XSAVE feature 0x004: 'AVX registers'\n[    0.108428] x86/fpu: Supporting XSAVE feature 0x020: 'AVX-512 opmask'\n[    0.108428] x86/fpu: Supporting XSAVE feature 0x040: 'AVX-512 Hi256'\n[    0.108428] x86/fpu: Supporting XSAVE feature 0x080: 'AVX-512 ZMM_Hi256'\n[    0.108428] x86/fpu: Supporting XSAVE feature 0x200: 'Protection Keys User registers'\n[    0.108428] x86/fpu: xstate_offset[2]:  576, xstate_sizes[2]:  256\n[    0.108428] x86/fpu: xstate_offset[5]:  832, xstate_sizes[5]:   64\n[    0.108428] x86/fpu: xstate_offset[6]:  896, xstate_sizes[6]:  512\n[    0.108428] x86/fpu: xstate_offset[7]: 1408, xstate_sizes[7]: 1024\n[    0.108428] x86/fpu: xstate_offset[9]: 2432, xstate_sizes[9]:    8\n[    0.108428] x86/fpu: Enabled xstate features 0x2e7, context size is 2440 bytes, using 'compacted' format.\n[    0.108428] Freeing SMP alternatives memory: 40K\n[    0.108428] pid_max: default: 32768 minimum: 301\n[    0.108428] LSM: Security Framework initializing\n[    0.108428] SELinux:  Initializing.\n[    0.108428] SELinux: CONFIG_SECURITY_SELINUX_CHECKREQPROT_VALUE is non-zero.  This is deprecated and will be rejected in a future kernel release.\n[    0.108428] SELinux: https://github.com/SELinuxProject/selinux-kernel/wiki/DEPRECATE-checkreqprot\n[    0.108428] Mount-cache hash table entries: 4096 (order: 3, 32768 bytes, linear)\n[    0.108428] Mountpoint-cache hash table entries: 4096 (order: 3, 32768 bytes, linear)\n[    0.108428] smpboot: CPU0: AMD EPYC (family: 0x1a, model: 0x44, stepping: 0x0)\n[    0.108428] cblist_init_generic: Setting adjustable number of callback queues.\n[    0.108428] cblist_init_generic: Setting shift to 1 and lim to 1.\n[    0.108428] cblist_init_generic: Setting adjustable number of callback queues.\n[    0.108433] cblist_init_generic: Setting shift to 1 and lim to 1.\n[    0.109317] Performance Events: Fam17h+ core perfctr, AMD PMU driver.\n[    0.110267] ... version:                2\n[    0.110825] ... bit width:              48\n[    0.111394] ... generic registers:      6\n[    0.111946] ... value mask:             0000ffffffffffff\n[    0.112432] ... max period:             00007fffffffffff\n[    0.113163] ... fixed-purpose events:   0\n[    0.113714] ... event mask:             000000000000003f\n[    0.114607] signal: max sigframe size: 3376\n[    0.115239] rcu: Hierarchical SRCU implementation.\n[    0.115894] rcu: \tMax phase no-delay instances is 1000.\n[    0.116918] smp: Bringing up secondary CPUs ...\n[    0.117870] x86: Booting SMP configuration:\n[    0.118461] .... node  #0, CPUs:      #1\n[    0.119009] smp: Brought up 1 node, 2 CPUs\n[    0.120437] smpboot: Max logical packages: 1\n[    0.121017] smpboot: Total of 2 processors activated (9981.18 BogoMIPS)\n[    0.151090] node 0 deferred pages initialised in 28ms\n[    0.152528] devtmpfs: initialized\n[    0.153005] x86/mm: Memory block size: 128MB\n[    0.153971] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645041785100000 ns\n[    0.153971] futex hash table entries: 512 (order: 3, 32768 bytes, linear)\n[    0.156886] NET: Registered PF_NETLINK/PF_ROUTE protocol family\n[    0.157731] audit: initializing netlink subsys (disabled)\n[    0.158530] audit: type=2000 audit(1796834325.400:1): state=initialized audit_enabled=0 res=1\n[    0.158530] thermal_sys: Registered thermal governor 'fair_share'\n[    0.158530] thermal_sys: Registered thermal governor 'step_wise'\n[    0.160436] thermal_sys: Registered thermal governor 'user_space'\n[    0.161287] cpuidle: using governor ladder\n[    0.162700] cpuidle: using governor menu\n[    0.163267] PCI: Fatal: No config space access function found\n[    0.165286] HugeTLB: registered 1.00 GiB page size, pre-allocated 0 pages\n[    0.165372] HugeTLB: 16380 KiB vmemmap can be freed for a 1.00 GiB page\n[    0.166276] HugeTLB: registered 2.00 MiB page size, pre-allocated 0 pages\n[    0.167211] HugeTLB: 28 KiB vmemmap can be freed for a 2.00 MiB page\n[    0.169379] ACPI: Added _OSI(Module Device)\n[    0.169379] ACPI: Added _OSI(Processor Device)\n[    0.169674] ACPI: Added _OSI(Processor Aggregator Device)\n[    0.170466] ACPI: 1 ACPI AML tables successfully acquired and loaded\n[    0.172473] ACPI: Interpreter enabled\n[    0.172988] ACPI: PM: (supports S0)\n[    0.173479] ACPI: Using IOAPIC for interrupt routing\n[    0.174183] PCI: Using host bridge windows from ACPI; if necessary, use \"pci=nocrs\" and report a bug\n[    0.175430] PCI: Using E820 reservations for host bridge windows\n[    0.176656] iommu: Default domain type: Translated \n[    0.177335] iommu: DMA domain TLB invalidation policy: lazy mode \n[    0.178335] SCSI subsystem initialized\n[    0.178894] pps_core: LinuxPPS API ver. 1 registered\n[    0.179583] pps_core: Software ver. 5.3.6 - Copyright 2005-2007 Rodolfo Giometti <giometti@linux.it>\n[    0.180436] PTP clock support registered\n[    0.181124] NetLabel: Initializing\n[    0.181600] NetLabel:  domain hash size = 128\n[    0.182210] NetLabel:  protocols = UNLABELED CIPSOv4 CALIPSO\n[    0.183003] NetLabel:  unlabeled traffic allowed by default\n[    0.183768] PCI: Using ACPI for IRQ routing\n[    0.184353] PCI: System does not support PCI\n[    0.184479] vgaarb: loaded\n[    0.184844] clocksource: Switched to clocksource kvm-clock\n[    0.185318] VFS: Disk quotas dquot_6.6.0\n[    0.185894] VFS: Dquot-cache hash table entries: 512 (order 0, 4096 bytes)\n[    0.186909] pnp: PnP ACPI init\n[    0.187435] pnp: PnP ACPI: found 2 devices\n[    0.191251] NET: Registered PF_INET protocol family\n[    0.192498] IP idents hash table entries: 32768 (order: 6, 262144 bytes, linear)\n[    0.194025] tcp_listen_portaddr_hash hash table entries: 1024 (order: 2, 16384 bytes, linear)\n[    0.195378] Table-perturb hash table entries: 65536 (order: 6, 262144 bytes, linear)\n[    0.196511] TCP established hash table entries: 16384 (order: 5, 131072 bytes, linear)\n[    0.198075] TCP bind hash table entries: 16384 (order: 7, 524288 bytes, linear)\n[    0.200070] TCP: Hash tables configured (established 16384 bind 16384)\n[    0.201411] MPTCP token hash table entries: 2048 (order: 3, 49152 bytes, linear)\n[    0.202453] UDP hash table entries: 1024 (order: 3, 32768 bytes, linear)\n[    0.203389] UDP-Lite hash table entries: 1024 (order: 3, 32768 bytes, linear)\n[    0.204424] NET: Registered PF_UNIX/PF_LOCAL protocol family\n[    0.205578] RPC: Registered named UNIX socket transport module.\n[    0.206411] RPC: Registered udp transport module.\n[    0.207075] RPC: Registered tcp transport module.\n[    0.207736] RPC: Registered tcp NFSv4.1 backchannel transport module.\n[    0.208641] NET: Registered PF_XDP protocol family\n[    0.209326] PCI: CLS 0 bytes, default 64\n[    0.210144] clocksource: tsc: mask: 0xffffffffffffffff max_cycles: 0x23f7de20b48, max_idle_ns: 440795211417 ns\n[    0.211601] clocksource: Switched to clocksource tsc\n[    0.212342] platform rtc_cmos: registered platform RTC device (no PNP device found)\n[    0.214902] Initialise system trusted keyrings\n[    0.215528] Key type blacklist registered\n[    0.216703] workingset: timestamp_bits=36 max_order=19 bucket_order=0\n[    0.219604] zbud: loaded\n[    0.220431] squashfs: version 4.0 (2009/01/31) Phillip Lougher\n[    0.221504] NFS: Registering the id_resolver key type\n[    0.222278] Key type id_resolver registered\n[    0.222869] Key type id_legacy registered\n[    0.223468] nfs4filelayout_init: NFSv4 File Layout Driver Registering...\n[    0.224502] SGI XFS with ACLs, security attributes, quota, no debug enabled\n[    0.233467] Key type asymmetric registered\n[    0.234054] Asymmetric key parser 'x509' registered\n[    0.234820] Block layer SCSI generic (bsg) driver version 0.4 loaded (major 248)\n[    0.235901] io scheduler mq-deadline registered\n[    0.236543] io scheduler kyber registered\n[    0.237141] io scheduler bfq registered\n[    0.238585] Serial: 8250/16550 driver, 1 ports, IRQ sharing disabled\n[    0.239595] 00:00: ttyS0 at I/O 0x3f8 (irq = 28, base_baud = 115200) is a 16550A\n[    0.249711] loop: module loaded\n[    0.250289] virtio_blk virtio0: 1/0/0 default/read/poll queues\n[    0.251593] virtio_blk virtio0: [vda] 524288 512-byte logical blocks (268 MB/256 MiB)\n[    0.253762] Loading iSCSI transport class v2.0-870.\n[    0.254655] iscsi: registered transport (tcp)\n[    0.255380] i8042: PNP: PS/2 Controller [PNP0303:PS2] at 0x60,0x64 irq 29\n[    0.256322] i8042: PNP: PS/2 appears to have AUX port disabled, if this is incorrect please boot with i8042.nopnp\n[    0.258018] serio: i8042 KBD port at 0x60,0x64 irq 29\n[    0.259150] vmclock AMZNC10C:00: vmclock0: registered miscdev\n[    0.260059] hid: raw HID events driver (C) Jiri Kosina\n[    0.262887] Initializing XFRM netlink socket\n[    0.263638] NET: Registered PF_INET6 protocol family\n[    0.265268] Segment Routing with IPv6\n[    0.265816] In-situ OAM (IOAM) with IPv6\n[    0.269745] bpfilter: Loaded bpfilter_umh pid 179\n[    0.270748] NET: Registered PF_PACKET protocol family\n[    0.271482] Bridge firewalling registered\n[    0.272151] Key type dns_resolver registered\n[    0.272881] NET: Registered PF_VSOCK protocol family\n[    0.276209] IPI shorthand broadcast: enabled\n[    0.276880] sched_clock: Marking stable (196368623, 80459761)->(330556500, -53728116)\n[    0.278181] registered taskstats version 1\n[    0.279118] Loading compiled-in X.509 certificates\n[    0.279963] zswap: loaded using pool lzo/zbud\n[    0.280859] Key type .fscrypt registered\n[    0.281445] Key type fscrypt-provisioning registered\n[    0.282454] Key type encrypted registered\n[    0.288575] clk: Disabling unused clocks\n[    0.773036] input: AT Raw Set 2 keyboard as /devices/platform/i8042/serio0/input/input0\n[    0.776412] EXT4-fs (vda): write access unavailable, skipping orphan cleanup\n[    0.777041] EXT4-fs (vda): mounted filesystem with ordered data mode. Quota mode: none.\n[    0.777719] VFS: Mounted root (ext4 filesystem) readonly on device 254:0.\n[    0.778365] devtmpfs: mounted\n[    0.779413] Freeing unused kernel image (initmem) memory: 2676K\n[    0.779922] Write protecting the kernel read-only data: 20480k\n[    0.782695] Freeing unused kernel image (text/rodata gap) memory: 2044K\n[    0.786384] Freeing unused kernel image (rodata/data gap) memory: 1760K\n[    0.786957] Run /init as init process\n[    0.787273]   with arguments:\n[    0.787274]     /init\n[    0.787275]   with environment:\n[    0.787275]     HOME=/\n[    0.787276]     TERM=linux\n[    0.867702] random: crng reseeded due to virtual machine fork\n[    5.948253] python3 invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=-1000\n[    5.949100] CPU: 1 PID: 1 Comm: python3 Not tainted 6.1.155 #1\n[    5.949874] Call Trace:\n[    5.950075]  <TASK>\n[    5.950244]  show_stack+0x3d/0x43\n[    5.950575]  dump_stack_lvl+0x38/0x4d\n[    5.950866]  dump_stack+0x10/0x16\n[    5.951119]  dump_header+0x4c/0x22c\n[    5.951394]  oom_kill_process.cold+0xb/0x10\n[    5.951718]  out_of_memory+0xf4/0x2e0\n[    5.952025]  __alloc_pages_slowpath.constprop.0+0xad0/0xd50\n[    5.952458]  __alloc_pages+0x2c2/0x2e0\n[    5.952740]  alloc_pages+0x8f/0x150\n[    5.953014]  folio_alloc+0x16/0x50\n[    5.953273]  filemap_alloc_folio+0x28/0x30\n[    5.953586]  __filemap_get_folio+0x1c7/0x340\n[    5.953907]  filemap_fault+0x44c/0x710\n[    5.954189]  __do_fault+0x31/0xc0\n[    5.954456]  do_read_fault+0xee/0x1c0\n[    5.954734]  do_fault+0xc8/0x570\n[    5.954983]  handle_pte_fault+0xf8/0x240\n[    5.955276]  __handle_mm_fault+0x510/0x620\n[    5.955586]  ? kernel_wait4+0xb5/0x150\n[    5.955885]  handle_mm_fault+0xc8/0x2a0\n[    5.956173]  ? lock_mm_and_find_vma+0x3a/0x140\n[    5.956511]  do_user_addr_fault+0x160/0x4a0\n[    5.956832]  exc_page_fault+0x65/0xd0\n[    5.957109]  asm_exc_page_fault+0x27/0x30\n[    5.957422] RIP: 0033:0x7f3699f25b30\n[    5.957713] Code: Unable to access opcode bytes at 0x7f3699f25b06.\n[    5.958162] RSP: 002b:00007fffea24ce78 EFLAGS: 00010206\n[    5.958554] RAX: 00007f369a3a7010 RBX: 0000000000000002 RCX: 00007f3699ac9c40\n[    5.959070] RDX: 00000000000083c1 RSI: 0000000000000002 RDI: 00007f3699d90180\n[    5.959591] RBP: 00007f3699d90180 R08: 0000000000000002 R09: 0000000000000000\n[    5.960108] R10: 00007f369a4e27be R11: 0000000000000246 R12: 00007f3699df5388\n[    5.960635] R13: 00007f369a395508 R14: 0000000000000066 R15: 0000000000000002\n[    5.961153]  </TASK>\n[    5.961339] Mem-Info:\n[    5.961533] active_anon:15 inactive_anon:491636 isolated_anon:0\n[    5.961533]  active_file:31 inactive_file:17 isolated_file:0\n[    5.961533]  unevictable:1 dirty:0 writeback:0\n[    5.961533]  slab_reclaimable:308 slab_unreclaimable:1948\n[    5.961533]  mapped:163 shmem:236 pagetables:1033\n[    5.961533]  sec_pagetables:0 bounce:0\n[    5.961533]  kernel_misc_reclaimable:0\n[    5.961533]  free:13218 free_pcp:62 free_cma:0\n[    5.964177] Node 0 active_anon:60kB inactive_anon:1966544kB active_file:124kB inactive_file:68kB unevictable:4kB isolated(anon):0kB isolated(file):0kB mapped:652kB dirty:0kB writeback:0kB shmem:944kB shmem_thp: 0kB shmem_pmdmapped: 0kB anon_thp: 0kB writeback_tmp:0kB kernel_stack:1120kB pagetables:4132kB sec_pagetables:0kB all_unreclaimable? yes\n[    5.966336] Node 0 DMA free:8220kB boost:0kB min:340kB low:424kB high:508kB reserved_highatomic:0KB active_anon:0kB inactive_anon:7128kB active_file:0kB inactive_file:0kB unevictable:0kB writepending:0kB present:15992kB managed:15360kB mlocked:0kB bounce:0kB free_pcp:0kB local_pcp:0kB free_cma:0kB\n[    5.968179] lowmem_reserve[]: 0 1970 1970 1970 1970\n[    5.968556] Node 0 DMA32 free:44652kB boost:0kB min:44712kB low:55888kB high:67064kB reserved_highatomic:0KB active_anon:60kB inactive_anon:1959416kB active_file:176kB inactive_file:52kB unevictable:4kB writepending:0kB present:2080768kB managed:2024200kB mlocked:0kB bounce:0kB free_pcp:248kB local_pcp:0kB free_cma:0kB\n[    5.970536] lowmem_reserve[]: 0 0 0 0 0\n[    5.970824] Node 0 DMA: 1*4kB (U) 1*8kB (M) 1*16kB (U) 2*32kB (UM) 1*64kB (U) 1*128kB (U) 1*256kB (U) 1*512kB (U) 1*1024kB (M) 1*2048kB (M) 1*4096kB (M) = 8220kB\n[    5.971848] Node 0 DMA32: 83*4kB (U) 82*8kB (UME) 67*16kB (UME) 55*32kB (UME) 22*64kB (UME) 4*128kB (UM) 2*256kB (UM) 1*512kB (M) 1*1024kB (U) 2*2048kB (UE) 8*4096kB (M) = 44652kB\n[    5.973015] Node 0 hugepages_total=0 hugepages_free=0 hugepages_surp=0 hugepages_size=1048576kB\n[    5.973660] Node 0 hugepages_total=0 hugepages_free=0 hugepages_surp=0 hugepages_size=2048kB\n[    5.974266] 294 total pagecache pages\n[    5.974547] 0 pages in swap cache\n[    5.974803] Free swap  = 0kB\n[    5.975028] Total swap = 0kB\n[    5.975252] 524190 pages RAM\n[    5.975481] 0 pages HighMem/MovableOnly\n[    5.975768] 14300 pages reserved\n[    5.976015] Tasks state (memory values in pages):\n[    5.976362] [  pid  ]   uid  tgid total_vm      rss pgtables_bytes swapents oom_score_adj name\n[    5.977005] [    179]     0   179      278        1    28672        0             0 bpfilter_umh\n[    5.977641] [    273]     0   273   326016     5368   221184        0             0 hev\n[    5.978213] [    288]     0   288   494125   484403  3940352        0          1000 python3\n[    5.978813] oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/,task=python3,pid=288,uid=0\n[    5.979710] Out of memory: Killed process 288 (python3) total-vm:1976500kB, anon-rss:1937612kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:3848kB oom_score_adj:1000\n",
+    "alive": true
+  },
+  "host_after_oom": {
+    "MemTotal_kib": 62378832,
+    "MemAvailable_kib": 49099996,
+    "SwapFree_kib": 6227468,
+    "oom_kill": 0
+  },
+  "after_oom_ping": {
+    "ready": true,
+    "identity": "worker-9339970dfea64a858603da6f4c7d725d"
+  },
+  "success": true,
+  "cleanup": {
+    "scratch_removed": true,
+    "firecracker_pids": [],
+    "owned_processes_alive": 0,
+    "tap_devices_created": 0
+  }
+}

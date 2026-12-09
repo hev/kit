@@ -1,0 +1,26 @@
+{
+  "rootfs_build_ms": 32180.456898,
+  "source_head": "2e6169278e9b82a7295f249b7c1c6cf78ac1d566",
+  "artifacts": {
+    "hev": {
+      "bytes": 41177248,
+      "allocated_bytes": 41181184,
+      "sha256": "c1b3fe7f9a53b7398e4a4b536ef07aa21d7262ab82c870131f7a930609b2e98d"
+    },
+    "rootfs.ext4": {
+      "bytes": 268435456,
+      "allocated_bytes": 109662208,
+      "sha256": "55e9ec535dc725e82108245b91c078863bcb7a08cbf8b36e2a7b7a59cbf8a440"
+    },
+    "vmlinux": {
+      "bytes": 44278288,
+      "allocated_bytes": 44281856,
+      "sha256": "e41c7048bd2475e7e788153823fcb9166a7e0b78c4c443bd6446d015fa735f53"
+    },
+    "firecracker": {
+      "bytes": 3921872,
+      "allocated_bytes": 3923968,
+      "sha256": "b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba"
+    }
+  }
+}

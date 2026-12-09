@@ -1,0 +1,464 @@
+{
+  "host": "oven",
+  "cpu": "",
+  "kernel": "7.0.0-44-generic",
+  "cpus": 2,
+  "ram_mib": 2048,
+  "restore_n": 5,
+  "cache": "warm host page cache; no drop_caches",
+  "baseline_firecracker_pids": [],
+  "host_before": {
+    "MemTotal_kib": 62378832,
+    "MemAvailable_kib": 53755508,
+    "SwapFree_kib": 6227652,
+    "oom_kill": 0
+  },
+  "full_capture": {
+    "pause_capture_ms": 610.42433,
+    "state_bytes": 26684,
+    "memory_bytes": 2147483648,
+    "memory_allocated_bytes": 2147483648
+  },
+  "diff_capture": {
+    "pause_capture_ms": 1.473331,
+    "state_bytes": 26683,
+    "memory_bytes": 2147483648,
+    "memory_allocated_bytes": 253952
+  },
+  "cold": {
+    "init_ms": 1001.028665,
+    "hevd_ready_ms": 1369.120844,
+    "worker": {
+      "identity": "worker-3e18e8496792435dae643f416d8f3ea8",
+      "cluster": {
+        "self": "worker-3e18e8496792435dae643f416d8f3ea8",
+        "counters_ready": true,
+        "rolling": {},
+        "enabled": true,
+        "running": true,
+        "bound": "127.0.0.1:7946",
+        "key_loaded": true,
+        "key_retry": "0001-01-01T00:00:00Z",
+        "seed_retry": "0001-01-01T00:00:00Z",
+        "seed_state": "no seeds configured",
+        "members": {
+          "alive": 1
+        },
+        "counters": {
+          "v": 1,
+          "counts": {},
+          "registers": {},
+          "meters": {}
+        }
+      },
+      "daemon_pid": 274,
+      "clock_reseeded": true,
+      "entropy_bits": 512,
+      "dispatch_capacity": 1,
+      "members": [
+        {
+          "encoding": 1,
+          "name": "worker-3e18e8496792435dae643f416d8f3ea8",
+          "version": "dev",
+          "channel": "edge",
+          "os": "linux",
+          "arch": "amd64",
+          "started": "2026-12-09T16:40:02.079514215Z",
+          "dispatch": true,
+          "cap": 1,
+          "address": "127.0.0.1:7946",
+          "state": "alive",
+          "changed": "2026-12-09T16:40:02.081833409Z",
+          "since": "195ms",
+          "self": true
+        }
+      ]
+    }
+  },
+  "restores": [
+    {
+      "load_resume_ms": 4.112596,
+      "reachable_ms": 22.367424,
+      "hevd_ready_ms": 456.058878,
+      "worker": {
+        "identity": "worker-d70b74262c1e4960bcf0c4158931eb96",
+        "cluster": {
+          "self": "worker-d70b74262c1e4960bcf0c4158931eb96",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512,
+        "dispatch_capacity": 1,
+        "members": [
+          {
+            "encoding": 1,
+            "name": "worker-d70b74262c1e4960bcf0c4158931eb96",
+            "version": "dev",
+            "channel": "edge",
+            "os": "linux",
+            "arch": "amd64",
+            "started": "2026-12-09T16:40:02.565149558Z",
+            "dispatch": true,
+            "cap": 1,
+            "address": "127.0.0.1:7946",
+            "state": "alive",
+            "changed": "2026-12-09T16:40:02.56843015Z",
+            "since": "199ms",
+            "self": true
+          }
+        ]
+      }
+    },
+    {
+      "load_resume_ms": 3.664977,
+      "reachable_ms": 17.943574,
+      "hevd_ready_ms": 332.905985,
+      "worker": {
+        "identity": "worker-b254c0d5bd4640c6a966064c7e132922",
+        "cluster": {
+          "self": "worker-b254c0d5bd4640c6a966064c7e132922",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512,
+        "dispatch_capacity": 1,
+        "members": [
+          {
+            "encoding": 1,
+            "name": "worker-b254c0d5bd4640c6a966064c7e132922",
+            "version": "dev",
+            "channel": "edge",
+            "os": "linux",
+            "arch": "amd64",
+            "started": "2026-12-09T16:40:03.008611785Z",
+            "dispatch": true,
+            "cap": 1,
+            "address": "127.0.0.1:7946",
+            "state": "alive",
+            "changed": "2026-12-09T16:40:03.014291321Z",
+            "since": "120ms",
+            "self": true
+          }
+        ]
+      }
+    },
+    {
+      "load_resume_ms": 5.455633,
+      "reachable_ms": 19.783933,
+      "hevd_ready_ms": 379.689251,
+      "worker": {
+        "identity": "worker-00c15fcf2e2941409956cdb542de656c",
+        "cluster": {
+          "self": "worker-00c15fcf2e2941409956cdb542de656c",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512,
+        "dispatch_capacity": 1,
+        "members": [
+          {
+            "encoding": 1,
+            "name": "worker-00c15fcf2e2941409956cdb542de656c",
+            "version": "dev",
+            "channel": "edge",
+            "os": "linux",
+            "arch": "amd64",
+            "started": "2026-12-09T16:40:03.403836983Z",
+            "dispatch": true,
+            "cap": 1,
+            "address": "127.0.0.1:7946",
+            "state": "alive",
+            "changed": "2026-12-09T16:40:03.407870222Z",
+            "since": "145ms",
+            "self": true
+          }
+        ]
+      }
+    },
+    {
+      "load_resume_ms": 3.875923,
+      "reachable_ms": 17.025423,
+      "hevd_ready_ms": 440.646307,
+      "worker": {
+        "identity": "worker-366e0894e38a4e65a8c927df763612f5",
+        "cluster": {
+          "self": "worker-366e0894e38a4e65a8c927df763612f5",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512,
+        "dispatch_capacity": 1,
+        "members": [
+          {
+            "encoding": 1,
+            "name": "worker-366e0894e38a4e65a8c927df763612f5",
+            "version": "dev",
+            "channel": "edge",
+            "os": "linux",
+            "arch": "amd64",
+            "started": "2026-12-09T16:40:03.834848205Z",
+            "dispatch": true,
+            "cap": 1,
+            "address": "127.0.0.1:7946",
+            "state": "alive",
+            "changed": "2026-12-09T16:40:03.840088585Z",
+            "since": "191ms",
+            "self": true
+          }
+        ]
+      }
+    },
+    {
+      "load_resume_ms": 5.03775,
+      "reachable_ms": 23.314088,
+      "hevd_ready_ms": 317.45911,
+      "worker": {
+        "identity": "worker-a7e09e60ca144014bed994b9026da804",
+        "cluster": {
+          "self": "worker-a7e09e60ca144014bed994b9026da804",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512,
+        "dispatch_capacity": 1,
+        "members": [
+          {
+            "encoding": 1,
+            "name": "worker-a7e09e60ca144014bed994b9026da804",
+            "version": "dev",
+            "channel": "edge",
+            "os": "linux",
+            "arch": "amd64",
+            "started": "2026-12-09T16:40:04.248173634Z",
+            "dispatch": true,
+            "cap": 1,
+            "address": "127.0.0.1:7946",
+            "state": "alive",
+            "changed": "2026-12-09T16:40:04.251342907Z",
+            "since": "132ms",
+            "self": true
+          }
+        ]
+      }
+    }
+  ],
+  "percentiles_ms": {
+    "load_resume_ms": {
+      "p50": 4.112596,
+      "p95": 5.455633,
+      "max": 5.455633
+    },
+    "reachable_ms": {
+      "p50": 19.783933,
+      "p95": 23.314088,
+      "max": 23.314088
+    },
+    "hevd_ready_ms": {
+      "p50": 379.689251,
+      "p95": 456.058878,
+      "max": 456.058878
+    }
+  },
+  "concurrent_clones": [
+    {
+      "load_resume_ms": 5.766356,
+      "reachable_ms": 15.083234,
+      "hevd_ready_ms": 230.503796,
+      "worker": {
+        "identity": "worker-7e5117ab9f18411686f749d1411b0380",
+        "cluster": {
+          "self": "worker-7e5117ab9f18411686f749d1411b0380",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512,
+        "dispatch_capacity": 1,
+        "members": [
+          {
+            "encoding": 1,
+            "name": "worker-7e5117ab9f18411686f749d1411b0380",
+            "version": "dev",
+            "channel": "edge",
+            "os": "linux",
+            "arch": "amd64",
+            "started": "2026-12-09T16:40:04.572685703Z",
+            "dispatch": true,
+            "cap": 1,
+            "address": "127.0.0.1:7946",
+            "state": "alive",
+            "changed": "2026-12-09T16:40:04.575658246Z",
+            "since": "81ms",
+            "self": true
+          }
+        ]
+      }
+    },
+    {
+      "load_resume_ms": 3.757401,
+      "reachable_ms": 13.015659,
+      "hevd_ready_ms": 213.634044,
+      "worker": {
+        "identity": "worker-099182e08cbd45babfd59d79c6c49d7d",
+        "cluster": {
+          "self": "worker-099182e08cbd45babfd59d79c6c49d7d",
+          "counters_ready": true,
+          "rolling": {},
+          "enabled": true,
+          "running": true,
+          "bound": "127.0.0.1:7946",
+          "key_loaded": true,
+          "key_retry": "0001-01-01T00:00:00Z",
+          "seed_retry": "0001-01-01T00:00:00Z",
+          "seed_state": "no seeds configured",
+          "members": {
+            "alive": 1
+          },
+          "counters": {
+            "v": 1,
+            "counts": {},
+            "registers": {},
+            "meters": {}
+          }
+        },
+        "daemon_pid": 273,
+        "clock_reseeded": true,
+        "entropy_bits": 512,
+        "dispatch_capacity": 1,
+        "members": [
+          {
+            "encoding": 1,
+            "name": "worker-099182e08cbd45babfd59d79c6c49d7d",
+            "version": "dev",
+            "channel": "edge",
+            "os": "linux",
+            "arch": "amd64",
+            "started": "2026-12-09T16:40:04.576473636Z",
+            "dispatch": true,
+            "cap": 1,
+            "address": "127.0.0.1:7946",
+            "state": "alive",
+            "changed": "2026-12-09T16:40:04.579852684Z",
+            "since": "62ms",
+            "self": true
+          }
+        ]
+      }
+    }
+  ],
+  "success": false,
+  "failure": "'PATH'",
+  "cleanup": {
+    "scratch_removed": true,
+    "firecracker_pids": [],
+    "owned_processes_alive": 0,
+    "tap_devices_created": 0
+  }
+}

@@ -1,0 +1,19 @@
+2026-12-09T16:41:12.674023009 [anonymous-instance:main] Running Firecracker v1.18.0
+2026-12-09T16:41:12.674604899 [anonymous-instance:main] Listening on API socket ("api.sock").
+2026-12-09T16:41:12.674838156 [anonymous-instance:fc_api] API server started.
+2026-12-09T16:41:12.679354950 [anonymous-instance:fc_api] The API server received a Put request on "/snapshot/load" with body "{\"snapshot_path\": \"<scratch>/golden.state\", \"mem_backend\": {\"backend_type\": \"File\", \"backend_path\": \"<scratch>/golden.mem\"}, \"enable_diff_snapshots\": false, \"resume_vm\": false}".
+2026-12-09T16:41:12.679727629 [anonymous-instance:main] Host CPU vendor ID: [65, 117, 116, 104, 101, 110, 116, 105, 99, 65, 77, 68]
+2026-12-09T16:41:12.679740733 [anonymous-instance:main] Snapshot CPU vendor ID: [65, 117, 116, 104, 101, 110, 116, 105, 99, 65, 77, 68]
+2026-12-09T16:41:12.682459748 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:12.682479606 [anonymous-instance:fc_api] 'load snapshot' API request took 3133 us.
+2026-12-09T16:41:12.682989050 [anonymous-instance:fc_api] The API server received a Patch request on "/vm" with body "{\"state\": \"Resumed\"}".
+2026-12-09T16:41:12.683020790 [anonymous-instance:main] Artificially kick devices
+2026-12-09T16:41:12.683028674 [anonymous-instance:main] [Vsock:vsock] signaling event queue
+2026-12-09T16:41:12.683041899 [anonymous-instance:main] [Vsock:vsock] notifying tx queue
+2026-12-09T16:41:12.683044825 [anonymous-instance:main] [Block:rootfs] notifying queues
+2026-12-09T16:41:12.683055114 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:41:12.683075703 [anonymous-instance:fc_vcpu 1] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding
+2026-12-09T16:41:12.683087725 [anonymous-instance:main] 'resume vm' VMM action took 68 us.
+2026-12-09T16:41:12.683124163 [anonymous-instance:fc_api] The request was executed successfully. Status code: 204 No Content.
+2026-12-09T16:41:12.683131237 [anonymous-instance:fc_api] 'resume vm' API request took 148 us.
+[    0.892931] random: crng reseeded due to virtual machine fork
