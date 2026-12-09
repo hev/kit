@@ -617,10 +617,13 @@ func startDispatch(cmd *cobra.Command, c dispatch.Config, h dispatch.Host, o dis
 	out := cmd.OutOrStdout()
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON && cmd.Name() == "dispatch" {
 		receipt := struct {
-			Name    string `json:"name"`
-			Host    string `json:"host"`
-			Message string `json:"message"`
-		}{o.Name, o.Host, r.Message}
+			Name             string                     `json:"name"`
+			Host             string                     `json:"host"`
+			Message          string                     `json:"message"`
+			Harness          string                     `json:"harness,omitempty"`
+			Model            string                     `json:"model,omitempty"`
+			ChoiceProvenance *dispatch.ChoiceProvenance `json:"choice_provenance,omitempty"`
+		}{o.Name, o.Host, r.Message, r.Harness, r.Model, r.ChoiceProvenance}
 		if err := json.NewEncoder(out).Encode(receipt); err != nil {
 			return err
 		}

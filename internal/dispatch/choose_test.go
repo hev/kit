@@ -55,10 +55,30 @@ func TestDispatchAutoRoutesBeforeLaunchAndRecordsProvenance(t *testing.T) {
 		{"auto-model", "codex", "auto", "codex", "", "codex", true},
 		{"explicit", "claude", "opus", "claude", "opus", "", false},
 	} {
-		if err := h.start(order(tc.name, tc.harness, tc.model)); err != nil {
+		text := order(tc.name, tc.harness, tc.model)
+		o, err := Parse(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := Handle(Request{Action: "start", Name: o.Name, Order: text, Meta: Meta{Order: o}, Workspace: h.workspace})
+		if err != nil {
 			t.Fatal(err)
 		}
 		m := runMeta(t, tc.name)
+		want := "started " + tc.name + " (" + tc.wantHarness
+		if tc.wantModel != "" {
+			want += "/" + tc.wantModel
+		}
+		if tc.choice != "" {
+			want += ", auto"
+			if tc.fallback {
+				want += " fallback"
+			}
+		}
+		want += ")"
+		if r.Message != want || r.Harness != m.Harness || r.Model != m.Model {
+			t.Fatalf("launch receipt: %+v; want %q", r, want)
+		}
 		if m.Harness != tc.wantHarness || m.Model != tc.wantModel {
 			t.Fatalf("unexpected concrete target: %s/%s", m.Harness, m.Model)
 		}
