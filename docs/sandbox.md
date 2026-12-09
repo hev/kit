@@ -1,7 +1,7 @@
 # Firecracker workers (v1)
 
 Linux amd64 hosts need read/write `/dev/kvm`, local Docker (including rootless
-Docker), Python 3, curl, tar and e2fsprogs. No sudo, TAP interface, host mount,
+Docker), Python 3, curl, tar, e2fsprogs and util-linux `prlimit`. No sudo, TAP interface, host mount,
 SSH agent or operator configuration is used by a guest. Use a static release
 binary; development builds use `CGO_ENABLED=0 go build -trimpath -o hev ./cmd/hev`.
 The image pins Alpine, direct packages, Codex 0.170.0, Firecracker 1.18.0 and
@@ -73,7 +73,11 @@ provider/GitHub credential environment variables after activation. Host HOME,
 SSH sockets, cloud credentials and local configuration stay outside the VM.
 The admitted source revision is sent even when a warm cache exists. Logs and
 status/report updates stream back; commits return as a bounded Git bundle and
-must fast-forward the admitted worktree. Receipts include sandbox ID and restore
+must fast-forward the admitted worktree. Results are first validated in a
+private bare repository with bounded object counts, expanded history and
+materialized checkout sizes. Runtime credential values are refused. Host hooks,
+filters, fsmonitor and submodule recursion are disabled during import; Linux Git
+children have memory/CPU/file limits and owned process-group cancellation. Receipts include sandbox ID and restore
 milliseconds. v1 includes Codex in the image; host wrappers, namespace mounts,
 host shelf skills, context recipes, validators and recurring schedules are refused.
 

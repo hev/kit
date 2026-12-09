@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -57,6 +58,18 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	if m.ContextBundle != nil || m.ContextDigest != "" || m.Parent != "" || m.Every != "" || len(m.ShelfSkills) > 0 || m.Namespace != "" || len(m.HarnessWrapper) > 0 {
 		return errors.New("sandbox: context recipes, validators, schedules, host skills, namespaces and wrappers are not supported")
 	}
+	if runtime.GOOS == "linux" {
+		if _, e := exec.LookPath("prlimit"); e != nil {
+			return errors.New("sandbox: prlimit is required for bounded result import")
+		}
+	}
+	var redactionValues []string
+	defer func() {
+		if workerErr != nil {
+			workerErr = errors.New(sandbox.Redact(workerErr.Error(), redactionValues...))
+			r.ExitCode = 1
+		}
+	}()
 	recipe, e := sandbox.LoadRecipe(wt)
 	if e != nil {
 		return e
@@ -98,6 +111,8 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	if e != nil {
 		return e
 	}
+	idleCtx, stopIdle := context.WithCancel(ctx)
+	defer stopIdle()
 	activity := make(chan struct{}, 1)
 	touch := func() {
 		select {
@@ -106,10 +121,11 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 		}
 	}
 	var idleExpired atomic.Bool
-	go watchSandboxIdle(ctx, recipe.Timeout(), activity, func() { idleExpired.Store(true); cancel() })
+	go watchSandboxIdle(idleCtx, recipe.Timeout(), activity, func() { idleExpired.Store(true); cancel() })
 	defer func() {
 		if closeErr := v.Close(); closeErr != nil {
 			workerErr = closeErr
+			r.ExitCode = 1
 		}
 	}()
 	if e = WriteJSON(filepath.Join(dir, "sandbox.json"), sandboxReceipt{ID: v.ID, RestoreMS: lat.Milliseconds()}); e != nil {
@@ -160,9 +176,13 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	if e != nil {
 		return e
 	}
+	redactionValues = values
 	scoped := sandboxEnvironment(env)
+	var credentialValues []string
 	for _, v := range scoped {
 		values = append(values, v)
+		credentialValues = append(credentialValues, v)
+		redactionValues = append(redactionValues, v)
 	}
 	output := &sandbox.Output{Writer: log, Values: values}
 	defer output.Flush()
@@ -176,6 +196,7 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 			}
 		}
 	}, Timeout: int(timeout.Seconds())}, func(b []byte) { touch(); output.Write(b) })
+	stopIdle()
 	if e != nil {
 		if ctx.Err() != nil {
 			r.Timeout = idleExpired.Load() || errors.Is(ctx.Err(), context.DeadlineExceeded)
@@ -183,7 +204,9 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 		}
 		return e
 	}
-	r.ExitCode = result.Code
+	if e := v.Close(); e != nil {
+		return e
+	}
 	for name, b := range result.Files {
 		if name != "status.md" && name != "report.md" && name != "review-notes.json" {
 			continue
@@ -192,26 +215,25 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 			return e
 		}
 	}
+	if result.Bundle == "" {
+		return errors.New("sandbox: worker did not return a bounded commit bundle")
+	}
 	if result.Bundle != "" {
 		b, e := base64.StdEncoding.DecodeString(result.Bundle)
 		if e != nil || len(b) > 48<<20 {
 			return errors.New("sandbox: invalid result bundle")
 		}
 		path := filepath.Join(dir, "sandbox-result.bundle")
+		defer os.Remove(path)
 		if e = os.WriteFile(path, b, 0600); e != nil {
 			return e
 		}
-		defer os.Remove(path)
-		cmd := exec.CommandContext(ctx, "git", "-C", wt, "fetch", path, "refs/heads/"+m.Branch)
-		if cmd.Run() != nil {
-			return errors.New("sandbox: cannot import worker commits")
-		}
-		cmd = exec.CommandContext(ctx, "git", "-C", wt, "merge", "--ff-only", "FETCH_HEAD")
-		if cmd.Run() != nil {
-			return errors.New("sandbox: worker history is not a fast forward")
+		if e := importSandboxResult(ctx, wt, path, m.Branch, credentialValues...); e != nil {
+			return e
 		}
 	}
-	return v.Close()
+	r.ExitCode = result.Code
+	return nil
 }
 
 func sandboxRepo(wt, raw string) (string, error) {
