@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -45,4 +46,23 @@ func TestRuleSandboxStopDoesNotBecomeIdleTimeout(t *testing.T) {
 			t.Fatal("stopped sandbox became an idle timeout")
 		}
 	})
+}
+
+type pendingSandboxDeadline struct{ context.Context }
+
+func (pendingSandboxDeadline) Deadline() (time.Time, bool) {
+	return time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), true
+}
+func TestRuleSandboxSocketDeadlineIsTimeoutBeforeContextTimer(t *testing.T) {
+	if !sandboxTimedOut(pendingSandboxDeadline{context.Background()}, errors.New("guest connection ended"), false) {
+		t.Fatal("expired socket misclassified before context.Err became visible")
+	}
+	if sandboxTimedOut(context.Background(), errors.New("unexpected guest EOF"), false) {
+		t.Fatal("unexpected disconnect disguised as timeout")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if sandboxTimedOut(ctx, context.Canceled, false) {
+		t.Fatal("manual stop disguised as timeout")
+	}
 }

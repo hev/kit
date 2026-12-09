@@ -292,5 +292,7 @@ while True:
             stream.write((json.dumps({'result':result})+'\n').encode());stream.flush()
             # Drop request buffers (including credentials) before another request.
             req=None;result=None;line=None
+        except (TimeoutError, subprocess.TimeoutExpired):
+            stream.write(b'{"error":"timeout"}\n');stream.flush()
         except Exception:
             stream.write((json.dumps({"error":phase})+"\n").encode());stream.flush()

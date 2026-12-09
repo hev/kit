@@ -92,3 +92,9 @@ Run CLI rules with `python3 scripts/test-sandbox.py ./hev`. On a KVM host,
 store, warms a fixture, restores concurrent clones, verifies identity and host
 status counts, runs a bounded task, refuses an overlong task and verifies zero
 active VMs. Use `--store PATH` only with an already built disposable store.
+
+For a real committed-result return and immutable-memory check, run
+`HEV_SANDBOX_KVM_STORE=PATH go test ./internal/dispatch -run TestSandboxKVMCommitReturn`
+with a temporary HOME and private tmux environment. It uses a shell task and a
+fake runtime credential, verifies redacted output and returned commits, and
+compares the snapshot memory digest before and after activation.

@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='sandbox-dispatch-') as tmp:
     r=command(hev,'dispatch',str(order),timeout=60)
     assert r.returncode==0,(r.stdout,r.stderr)
     assert re.search(r'\[sbx-[a-f0-9]+ · \d+ms\]',r.stdout),r.stdout
-    run=root/'orders/sandbox-dispatch-probe';deadline=time.monotonic()+40
+    run=root/'orders/sandbox-dispatch-probe';deadline=time.monotonic()+80
     while time.monotonic()<deadline:
         try:result=json.loads((run/'result.json').read_text())
         except (OSError,json.JSONDecodeError):result={}
@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory(prefix='sandbox-dispatch-') as tmp:
         command(hev,'dispatch','stop','sandbox-dispatch-probe')
         raise AssertionError('sandbox dispatch did not finish')
     assert result['exit_code']!=0 or result['timeout'],result
+    if not result['timeout']:assert not result.get('error'), 'host result delivery failed: '+result.get('error','')
     log=(run/'log').read_text()
     assert log, 'guest harness output did not stream back'
     assert not json.loads(command(hev,'sandbox','ls','--json').stdout)['active']

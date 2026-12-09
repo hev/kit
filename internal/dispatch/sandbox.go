@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -112,7 +113,8 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 		return e
 	}
 	idleCtx, stopIdle := context.WithCancel(ctx)
-	defer stopIdle()
+	idleDone := make(chan struct{})
+	defer func() { stopIdle(); <-idleDone }()
 	activity := make(chan struct{}, 1)
 	touch := func() {
 		select {
@@ -121,7 +123,10 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 		}
 	}
 	var idleExpired atomic.Bool
-	go watchSandboxIdle(idleCtx, recipe.Timeout(), activity, func() { idleExpired.Store(true); cancel() })
+	go func() {
+		defer close(idleDone)
+		watchSandboxIdle(idleCtx, recipe.Timeout(), activity, func() { idleExpired.Store(true); cancel() })
+	}()
 	defer func() {
 		if closeErr := v.Close(); closeErr != nil {
 			workerErr = closeErr
@@ -195,13 +200,15 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 				os.WriteFile(filepath.Join(dir, name), []byte(sandbox.Redact(text, values...)), 0600)
 			}
 		}
-	}, Timeout: int(timeout.Seconds())}, func(b []byte) { touch(); output.Write(b) })
+	}, Timeout: int(math.Ceil(timeout.Seconds()))}, func(b []byte) { touch(); output.Write(b) })
 	stopIdle()
+	<-idleDone
+	if e == nil && ctx.Err() != nil {
+		e = ctx.Err()
+	}
 	if e != nil {
-		if ctx.Err() != nil {
-			r.Timeout = idleExpired.Load() || errors.Is(ctx.Err(), context.DeadlineExceeded)
-			r.Stopped = !r.Timeout
-		}
+		r.Timeout = sandboxTimedOut(ctx, e, idleExpired.Load())
+		r.Stopped = !r.Timeout && ctx.Err() != nil
 		return e
 	}
 	if e := v.Close(); e != nil {

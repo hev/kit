@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -27,4 +28,14 @@ func watchSandboxIdle(ctx context.Context, idle time.Duration, activity <-chan s
 			return
 		}
 	}
+}
+
+func sandboxTimedOut(ctx context.Context, err error, idle bool) bool {
+	if idle || errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return true
+	}
+	// Socket deadlines can wake the reader before context's timer goroutine has
+	// published Err. The shared deadline is authoritative in that narrow race.
+	end, ok := ctx.Deadline()
+	return ok && !time.Now().Before(end)
 }

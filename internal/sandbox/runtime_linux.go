@@ -119,6 +119,9 @@ func (v *VM) rpc(ctx context.Context, req any, event func([]byte)) (json.RawMess
 		if json.Unmarshal(scan.Bytes(), &msg) != nil {
 			return nil, errors.New("sandbox: invalid guest response")
 		}
+		if msg.Error == "timeout" {
+			return nil, context.DeadlineExceeded
+		}
 		if msg.Error != "" {
 			phase := "request"
 			switch msg.Error {
@@ -136,6 +139,16 @@ func (v *VM) rpc(ctx context.Context, req any, event func([]byte)) (json.RawMess
 		if event != nil && msg.Output != "" {
 			event([]byte(msg.Output))
 		}
+	}
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	if end, ok := ctx.Deadline(); ok && !time.Now().Before(end) {
+		return nil, context.DeadlineExceeded
+	}
+	var timeout net.Error
+	if errors.As(scan.Err(), &timeout) && timeout.Timeout() {
+		return nil, context.DeadlineExceeded
 	}
 	return nil, errors.New("sandbox: guest connection ended")
 }
