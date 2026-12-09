@@ -9,6 +9,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/hev/kit/internal/usage"
 )
 
 const EndpointEnv = "HEV_CLUSTER_ENDPOINT"
@@ -29,16 +31,18 @@ type lockedListener struct {
 func (l *lockedListener) Close() error { e := l.Listener.Close(); l.once.Do(l.release); return e }
 
 type Request struct {
+	Workspace string     `json:"workspace,omitempty"`
 	CronKey   string     `json:"cron_key,omitempty"`
 	CronUntil *time.Time `json:"cron_until,omitempty"`
 	Action    string     `json:"action"`
 	Address   string     `json:"address,omitempty"`
 }
 type Response struct {
-	CronCooling bool     `json:"cron_cooling,omitempty"`
-	Status      *Status  `json:"status,omitempty"`
-	Members     []Member `json:"members,omitempty"`
-	Error       string   `json:"error,omitempty"`
+	Usage       *usage.Snapshot `json:"usage,omitempty"`
+	CronCooling bool            `json:"cron_cooling,omitempty"`
+	Status      *Status         `json:"status,omitempty"`
+	Members     []Member        `json:"members,omitempty"`
+	Error       string          `json:"error,omitempty"`
 }
 
 func Serve(ctx context.Context, s *Service) (func(), error) {
@@ -84,7 +88,10 @@ func serveConn(ctx context.Context, s *Service, c net.Conn) {
 	r := Response{}
 	var e error
 	switch q.Action {
+	case "usage":
+		r.Usage = cachedUsage(q.Workspace)
 	case "status":
+		r.Usage = cachedUsage(q.Workspace)
 		st := s.Status()
 		r.Status = &st
 		r.Members = s.Members()
@@ -140,4 +147,20 @@ func Query(ctx context.Context, q Request) (Response, error) {
 		return r, errors.New(r.Error)
 	}
 	return r, nil
+}
+
+// cachedUsage is local-only: IPC status polling never samples subscriptions.
+func cachedUsage(workspace string) *usage.Snapshot {
+	if workspace == "" {
+		workspace = "hev"
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	snapshot, err := usage.ReadCached(home, workspace, 20, time.Now())
+	if err != nil {
+		return nil
+	}
+	return &snapshot
 }
