@@ -3,7 +3,11 @@
 package sandbox
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -83,5 +87,52 @@ func TestRuleEgressPublicBoundary(t *testing.T) {
 		if publicIP(net.ParseIP(bad)) {
 			t.Fatal("private endpoint accepted", bad)
 		}
+	}
+}
+
+func TestRuleZeroValueTaskEnvironmentHasEmptyWireObject(t *testing.T) {
+	dir := t.TempDir()
+	listener, e := net.Listen("unix", filepath.Join(dir, "vsock.sock"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer listener.Close()
+	observed := make(chan bool, 1)
+	go func() {
+		c, e := listener.Accept()
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		reader := bufio.NewReader(c)
+		if _, e = reader.ReadString('\n'); e != nil {
+			return
+		}
+		io.WriteString(c, "OK 3\n")
+		var request struct {
+			Request struct {
+				Env map[string]string `json:"env"`
+			} `json:"request"`
+		}
+		if json.NewDecoder(reader).Decode(&request) != nil {
+			return
+		}
+		observed <- request.Request.Env != nil && len(request.Request.Env) == 0
+		io.WriteString(c, "{\"result\":{\"code\":0}}\n")
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	v := VM{Dir: dir}
+	_, e = v.Run(ctx, RunRequest{Argv: []string{"true"}, Timeout: 1}, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case good := <-observed:
+		if !good {
+			t.Fatal("nil Go env became JSON null instead of the credential-free empty environment")
+		}
+	case <-ctx.Done():
+		t.Fatal("wire observation deadline")
 	}
 }

@@ -701,6 +701,9 @@ func (v *VM) Run(ctx context.Context, q RunRequest, output func([]byte)) (RunRes
 	if q.Timeout <= 0 || q.Timeout > 1800 {
 		return r, errors.New("sandbox: task timeout must be 1..1800 seconds")
 	}
+	if q.Env == nil {
+		q.Env = map[string]string{}
+	}
 	b, e := v.rpc(ctx, map[string]any{"op": "run", "request": q}, output)
 	if e == nil && json.Unmarshal(b, &r) != nil {
 		e = errors.New("sandbox: invalid task result")
