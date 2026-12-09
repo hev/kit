@@ -81,6 +81,9 @@ jobs:
       - name: Workspace CLI acceptance
         run: python3 scripts/test-workspaces.py "$RUNNER_TEMP/hev"
 
+      - name: Subscription quota CLI acceptance (temporary HOME, fake agy)
+        run: python3 scripts/test-usage.py "$RUNNER_TEMP/hev"
+
       - name: Stats compact frontend path (no browser)
         run: node scripts/test-stats-path.cjs
 

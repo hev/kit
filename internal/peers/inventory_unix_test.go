@@ -82,6 +82,12 @@ func TestInventoryIsolatesHungPane(t *testing.T) {
 		t.Skip("ps unavailable")
 	}
 	dir := t.TempDir()
+	// compat prepends $HOME/.local/bin and host package-manager directories.
+	// Put every fake there so Homebrew's real tmux cannot outrank the fixture.
+	bin := filepath.Join(dir, ".local", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
 	repo := filepath.Join(dir, "fast")
 	t.Setenv("HOME", dir)
 	t.Setenv("PEERS_NO_SELF", "1")
@@ -96,7 +102,7 @@ func TestInventoryIsolatesHungPane(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, realGit, "init", "-b", "inventory/healthy", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
-	inventoryScript(t, dir, "tmux", `
+	inventoryScript(t, bin, "tmux", `
 case "$2" in
   list-panes)
     printf '%%1\037slow\0370\0370\03710001\037%s\037slow\0370\0370\037local\03742:$1:123\n' "$TEST_PEERS_SLOW_REPO"
@@ -104,8 +110,8 @@ case "$2" in
     ;;
 esac
 `)
-	inventoryScript(t, dir, "ps", "exit 0\n")
-	inventoryScript(t, dir, "git", `
+	inventoryScript(t, bin, "ps", "exit 0\n")
+	inventoryScript(t, bin, "git", `
 case "$2" in
   "$TEST_PEERS_SLOW_REPO")
     sleep 30 &
@@ -120,7 +126,7 @@ case "$2" in
     ;;
 esac
 `)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	t.Setenv("TEST_PEERS_INVENTORY_HELPER", "1")
 	exe, err := os.Executable()
@@ -128,7 +134,7 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("TEST_PEERS_TEST_EXE", exe)
-	inventoryExecutable(t, inventoryScript(t, dir, "hev", `exec "$TEST_PEERS_TEST_EXE" -test.run '^TestInventoryListingHelper$'`+"\n"))
+	inventoryExecutable(t, inventoryScript(t, bin, "hev", `exec "$TEST_PEERS_TEST_EXE" -test.run '^TestInventoryListingHelper$'`+"\n"))
 
 	start := time.Now()
 	w := postInventory(New().Handler(testListener), testListener, `{"label":"mini","all":true}`)

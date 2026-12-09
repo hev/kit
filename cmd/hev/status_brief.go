@@ -17,12 +17,13 @@ import (
 // statusBrief is what hev s --brief prints, gathered once so it can be
 // written (and tested) without a live daemon.
 type statusBrief struct {
-	running   bool
-	status    daemon.Status
-	statusErr error
-	storage   string // writeStorage's lines
-	disk      diskUsage
-	skills    []skillState
+	running       bool
+	status        daemon.Status
+	statusErr     error
+	storage       string // writeStorage's lines
+	disk          diskUsage
+	usageWarnings []string
+	skills        []skillState
 }
 
 // skillsSummary is the one skills line: how many bundled skills are current
@@ -74,6 +75,9 @@ func writeStatusBrief(w io.Writer, b statusBrief) {
 	} else {
 		o.WriteString("Last run: never (no daemon status yet)\n")
 	}
+	if len(b.usageWarnings) > 0 {
+		fmt.Fprintf(&o, "LowQuota: %s\n", strings.Join(b.usageWarnings, ", "))
+	}
 	o.WriteString(b.storage)
 	bound := ""
 	if b.disk.Partial {
@@ -94,7 +98,7 @@ func runStatusBrief(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	b := statusBrief{running: len(findDaemonPIDs()) > 0, skills: states}
+	b := statusBrief{running: len(findDaemonPIDs()) > 0, skills: states, usageWarnings: cachedUsageWarnings()}
 	b.status, b.statusErr = daemon.ReadStatus()
 	if cfg, err := daemon.LoadConfig(); err == nil {
 		st, stErr := daemon.RunningStorage()
