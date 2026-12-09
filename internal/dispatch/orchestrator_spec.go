@@ -225,7 +225,7 @@ func (s OrchestratorSpec) Validate() error {
 	if s.Mode != "once" && s.Mode != "loop" {
 		return fmt.Errorf("mode must be once or loop")
 	}
-	if _, ok := harness.DispatchFor(s.Harness); !ok {
+	if _, ok := harness.DispatchFor(s.Harness); !ok && s.Harness != "auto" {
 		return fmt.Errorf("invalid harness")
 	}
 	if e := checkEffort(s.Effort); e != nil {

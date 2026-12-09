@@ -1003,6 +1003,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			// Launch settings are resolved on this host; never persist sender-supplied values.
 			m.LaunchEnv, m.LaunchResolved = nil, false
+			m.ChoiceProvenance = nil
 			// So is the context bundle, including the base commit it pins.
 			m.ContextBundle, m.ContextDigest, m.ContextRecipeSHA256 = nil, "", ""
 			if m.Parent != "" {
@@ -1091,6 +1092,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if pro {
 				m.WorkspaceCap = policy.Cap
 			}
+			resolveOrderChoice(&m, q.Order)
 			resolveLaunch(&m, cfg)
 			repoRoot := q.Workspace
 			if repoRoot == "" {
@@ -1242,6 +1244,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			unlock()
 			locked = false
+			resolveOrderChoice(&m, revised)
 		}
 		// Serialize cancellation with the final launch handoff.
 		unlockLaunch, err := lockRoot()

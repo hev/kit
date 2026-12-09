@@ -23,6 +23,7 @@ import (
 )
 
 type Meta struct {
+	*ChoiceProvenance
 	WorkspaceName   string          `json:"workspace,omitempty"`
 	Compacted       bool            `json:"compacted,omitempty"`
 	HeadSHA         string          `json:"head_sha,omitempty"`

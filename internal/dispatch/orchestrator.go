@@ -817,7 +817,16 @@ func runOrchestratorCandidates(ctx context.Context, s OrchestratorSpec, round st
 	started := time.Now()
 	st.Attempts = nil
 	var failure error
-	for i, target := range append(FallbackChain{{s.Harness, s.Model, s.Effort}}, s.Fallbacks...) {
+	primary := FallbackTarget{s.Harness, s.Model, s.Effort}
+	routed := automaticChoice(primary.Harness, primary.Model)
+	if routed {
+		var provenance *ChoiceProvenance
+		primary, provenance = resolveChoice(ctx, primary, DefaultOrchestratorHarness, boundRoutingPrompt(s.Name+"\n"+s.Goal))
+		if err := WriteJSON(filepath.Join(round, "routing.json"), provenance); err != nil {
+			return err
+		}
+	}
+	for i, target := range append(FallbackChain{primary}, s.Fallbacks...) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -848,7 +857,7 @@ func runOrchestratorCandidates(ctx context.Context, s OrchestratorSpec, round st
 		if err := persist(); err != nil {
 			return err
 		}
-		if i > 0 {
+		if routed || i > 0 {
 			p.Spec = s
 			if err := WriteJSON(filepath.Join(round, "packet.json"), p); err != nil {
 				return err

@@ -254,6 +254,8 @@ func receiveAmend(q Request, live map[string]bool) (r Response, retErr error) {
 	}
 	next.WorktreeCreated = false
 	next.BranchCreated = true
+	next.ChoiceProvenance = nil
+	resolveOrderChoice(&next, q.Order)
 	resolveLaunch(&next, cfg)
 	if err = WriteJSON(filepath.Join(dir, "meta.json"), next); err != nil {
 		return r, err
