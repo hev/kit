@@ -13,6 +13,8 @@ import (
 )
 
 type Host struct {
+	Driver         string   `toml:"driver"`
+	Mode           string   `toml:"mode"`
 	Workspace      string   `toml:"workspace"`
 	HarnessWrapper []string `toml:"harness_wrapper"`
 	ConfigPath     string   `toml:"config_path"`
@@ -226,6 +228,11 @@ func loadConfig(path, host string, target bool) (Config, error) {
 	for class, n := range c.Classes {
 		if !ValidLabel(class) || n < 1 {
 			return c, fmt.Errorf("classes.%s must name a valid class with a cap of at least 1", class)
+		}
+	}
+	for _, host := range c.Hosts {
+		if (host.Driver != "" && host.Driver != "sandbox") || (host.Mode != "" && host.Mode != "sandbox") {
+			return c, fmt.Errorf("dispatch host driver and mode must be sandbox when set")
 		}
 	}
 	if err := checkHarnesses(c.Harnesses); err != nil {
