@@ -164,10 +164,16 @@ func printDockerReport(out io.Writer, d *hygiene.DockerReport, dryRun bool) {
 		fmt.Fprintf(out, "  %-14s total=%d active=%d size=%s reclaimable=%s\n",
 			u.Type, u.TotalCount, u.Active, formatBytes(u.SizeBytes), formatBytes(u.ReclaimableBytes))
 	}
+	for _, v := range d.TopVolumes {
+		fmt.Fprintf(out, "  volume %s size=%s links=%d persistent=%t\n", v.Name, v.Size, v.Links, v.Persistent)
+	}
 	for _, a := range d.Actions {
 		line := fmt.Sprintf("  %s: %s", a.Action, a.Command)
 		if len(a.ContainerNames) > 0 {
 			line += " (" + strings.Join(a.ContainerNames, ", ") + ")"
+		}
+		if a.VolumeCount > 0 {
+			line += fmt.Sprintf(" (%d volumes)", a.VolumeCount)
 		}
 		if a.ReclaimedBytes > 0 {
 			line += " (reclaimed " + formatBytes(a.ReclaimedBytes) + ")"
@@ -199,6 +205,12 @@ func printHygieneSystemUnits(out io.Writer, user string) error {
 	fmt.Fprintln(out, "#   visudo -cf /etc/sudoers.d/hev-hygiene-system")
 	fmt.Fprintln(out, "#   systemctl daemon-reload && systemctl enable --now hev-hygiene-system.timer")
 	fmt.Fprintf(out, "# and set [hygiene] system_helper = %q in %s's hev config.\n", hygiene.SystemHelperPath, user)
+	fmt.Fprintln(out, "# Configure Docker hygiene in /root/.hev/config.toml:")
+	fmt.Fprintln(out, "#   [hygiene]")
+	fmt.Fprintln(out, `#   docker_df_timeout = "2m"`)
+	fmt.Fprintln(out, `#   prune_volume_prefixes = ["buildx_buildkit_"]`)
+	fmt.Fprintln(out, "#   Enable registry GC only while all writers to the registry storage are disabled.")
+	fmt.Fprintln(out, `#   registry_gc_containers = ["layer-build-cache"]`)
 	for _, f := range files {
 		fmt.Fprintf(out, "\n# ==> %s (root:root %s) <==\n", f.Path, f.Mode)
 		fmt.Fprint(out, f.Content)
@@ -233,7 +245,7 @@ func runHygieneStatus(ctx context.Context, out io.Writer, asJSON, system bool) e
 		fmt.Fprintf(out, "Docker data free: %s (under pressure: %t)\n", formatBytes(st.CurrentFreeBytes), st.UnderPressure)
 		fmt.Fprintf(out, "Prune docker after: %s  Prune unlabeled named volumes: %t\n",
 			st.Config.PruneDockerAfter, st.Config.PruneUnlabeledNamedVolumes)
-		printDockerReport(out, st.Docker, true)
+		printDockerReport(out, st.Docker, false)
 		return nil
 	}
 	fmt.Fprintf(out, "Enabled: %t  Every: %s  Min free: %d GiB\n",
@@ -262,7 +274,7 @@ func runHygieneStatus(ctx context.Context, out io.Writer, asJSON, system bool) e
 	if st.Config.SystemHelper != "" {
 		fmt.Fprintf(out, "System helper: %s\n", st.Config.SystemHelper)
 	}
-	printDockerReport(out, st.Docker, true)
+	printDockerReport(out, st.Docker, false)
 	if len(st.Errors) > 0 {
 		fmt.Fprintf(out, "Warnings: %s\n", strings.Join(st.Errors, "; "))
 	}

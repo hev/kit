@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	// DefaultDockerTimeout bounds each read-only docker query (version, system df, ps).
+	// DefaultDockerTimeout bounds each read-only Docker query other than system df.
 	DefaultDockerTimeout = 30 * time.Second
+	// DefaultDockerDFTimeout allows extra time for Docker to scan filesystem usage.
+	DefaultDockerDFTimeout = 2 * time.Minute
 	// DefaultDockerPruneTimeout bounds each Docker cleanup step.
 	DefaultDockerPruneTimeout = 10 * time.Minute
 	// DefaultDockerRoot is where the Docker daemon keeps its data by default.
@@ -55,19 +57,21 @@ type DockerAction struct {
 	Action         string   `json:"action"` // "ran", "planned", "skipped", "refused", "failed"
 	ReclaimedBytes uint64   `json:"reclaimed_bytes,omitempty"`
 	Reason         string   `json:"reason,omitempty"`
+	VolumeCount    int      `json:"volume_count,omitempty"`
 	ContainerNames []string `json:"container_names,omitempty"`
 }
 
 // DockerReport describes Docker disk usage and the system pass's prune actions.
 type DockerReport struct {
 	// Delegated is true when the report came from the root system helper.
-	Delegated     bool           `json:"delegated,omitempty"`
-	APIVersion    string         `json:"api_version,omitempty"`
-	Usage         []DockerUsage  `json:"usage,omitempty"`
-	Actions       []DockerAction `json:"actions,omitempty"`
-	BytesFreed    int64          `json:"bytes_freed"`
-	SkippedReason string         `json:"skipped_reason,omitempty"`
-	Error         string         `json:"error,omitempty"`
+	Delegated     bool                `json:"delegated,omitempty"`
+	APIVersion    string              `json:"api_version,omitempty"`
+	Usage         []DockerUsage       `json:"usage,omitempty"`
+	TopVolumes    []DockerVolumeUsage `json:"top_volumes,omitempty"`
+	Actions       []DockerAction      `json:"actions,omitempty"`
+	BytesFreed    int64               `json:"bytes_freed"`
+	SkippedReason string              `json:"skipped_reason,omitempty"`
+	Error         string              `json:"error,omitempty"`
 }
 
 // TotalReclaimableBytes sums the reclaimable bytes across all usage rows.
@@ -148,7 +152,7 @@ func DockerPrunePlan(cfg Config) [][]string {
 	plan := [][]string{
 		{"container", "prune", "-f", "--filter", until},
 		{"network", "prune", "-f"},
-		{"volume", "prune", "-f"},
+		{"volume", "prune", "-f", "--filter", persistentVolumeFilter},
 	}
 	if cfg.PruneUnlabeledNamedVolumes {
 		plan = append(plan, []string{"volume", "prune", "-af", "--filter", persistentVolumeFilter})
@@ -160,9 +164,8 @@ func DockerPrunePlan(cfg Config) [][]string {
 	return plan
 }
 
-// CheckDockerPrune refuses a docker prune argv that could remove protected
-// data: any volume prune with -a/--all must carry the hev.persistent label
-// filter. Only the prune subcommands the system pass uses are allowed.
+// CheckDockerPrune allows only the prune subcommands the system pass uses
+// and requires the persistent-label exclusion on every volume prune.
 func CheckDockerPrune(args []string) error {
 	if len(args) < 2 || args[1] != "prune" {
 		return errors.New("not a docker prune command")
@@ -170,33 +173,18 @@ func CheckDockerPrune(args []string) error {
 	switch args[0] {
 	case "container", "network", "volume", "builder", "image":
 	default:
-		return errors.New("docker " + args[0] + " prune is not allowed")
+		return errors.New("docker prune subcommand is not allowed")
 	}
 	if args[0] != "volume" {
 		return nil
 	}
-	all := false
-	protected := false
 	for i := 2; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--all" || strings.HasPrefix(a, "--all="):
-			all = true
-		case a == "--filter" && i+1 < len(args):
-			if args[i+1] == persistentVolumeFilter {
-				protected = true
-			}
-			i++
-		case a == "--filter="+persistentVolumeFilter:
-			protected = true
-		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a, 'a'):
-			all = true
+		if args[i] == "--filter="+persistentVolumeFilter ||
+			(args[i] == "--filter" && i+1 < len(args) && args[i+1] == persistentVolumeFilter) {
+			return nil
 		}
 	}
-	if all && !protected {
-		return errors.New("refusing docker volume prune --all without --filter " + persistentVolumeFilter)
-	}
-	return nil
+	return errors.New("refusing docker volume prune without --filter " + persistentVolumeFilter)
 }
 
 // dockerAvailable returns the daemon API version, or a skip reason when docker
@@ -243,14 +231,15 @@ func apiAtLeast(v, min string) bool {
 
 // dockerDiskUsage runs the read-only `docker system df` query.
 func (r Runner) dockerDiskUsage(ctx context.Context) ([]DockerUsage, error) {
-	tctx, cancel := context.WithTimeout(ctx, r.dockerTimeout())
-	defer cancel()
-	out, err := r.systemExec(tctx, "docker", "system", "df", "--format", "{{json .}}")
+	out, err := r.systemExec(ctx, "docker", "system", "df", "--format", "{{json .}}")
 	if err != nil {
-		if errors.Is(tctx.Err(), context.DeadlineExceeded) {
-			return nil, errors.New("docker system df timed out")
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, errDockerDFTimeout
 		}
 		return nil, errors.New("docker system df failed")
+	}
+	if len(out) >= maxSystemOutput {
+		return nil, errors.New("docker system df output exceeded the size limit")
 	}
 	usage, err := ParseDockerSystemDF(out)
 	if err != nil {
@@ -283,12 +272,12 @@ func ParseDockerSystemDF(out []byte) ([]DockerUsage, error) {
 			break
 		}
 		rows = append(rows, DockerUsage{
-			Type:             truncate(raw.Type, 32),
+			Type:             safeDockerUsageType(raw.Type),
 			TotalCount:       anyInt(raw.TotalCount),
 			Active:           anyInt(raw.Active),
-			Size:             truncate(raw.Size, 32),
+			Size:             safeDockerSize(raw.Size),
 			SizeBytes:        parseDockerSize(raw.Size),
-			Reclaimable:      truncate(raw.Reclaimable, 32),
+			Reclaimable:      safeDockerSize(raw.Reclaimable),
 			ReclaimableBytes: parseDockerSize(raw.Reclaimable),
 		})
 	}
@@ -405,7 +394,7 @@ func (r Runner) staleRunningContainers(ctx context.Context, cfg Config) (ids, na
 		// Match the primary name as Docker does in its truncated output.
 		var name string
 		for candidate := range strings.SplitSeq(fields[1], ",") {
-			if dockerName.MatchString(candidate) {
+			if validDockerName(candidate) {
 				name = candidate
 				break
 			}
@@ -419,9 +408,7 @@ func (r Runner) staleRunningContainers(ctx context.Context, cfg Config) (ids, na
 		if err != nil {
 			return nil, nil, errors.New("docker ps returned an unreadable creation timestamp")
 		}
-		if created.Before(cutoff) && slices.ContainsFunc(cfg.PruneRunningPrefixes, func(prefix string) bool {
-			return strings.HasPrefix(name, prefix)
-		}) {
+		if len(ids) < maxDockerRemovalCandidates && created.Before(cutoff) && hasDockerPrefix(name, cfg.PruneRunningPrefixes) {
 			ids = append(ids, fields[0])
 			names = append(names, name)
 		}
@@ -445,7 +432,9 @@ func (r Runner) runDockerAction(ctx context.Context, args []string, dryRun bool,
 		return act
 	}
 	act.Action = "ran"
-	act.ReclaimedBytes = parseReclaimed(out)
+	if len(args) > 1 && args[1] == "prune" {
+		act.ReclaimedBytes = parseReclaimed(out)
+	}
 	return act
 }
 
@@ -459,11 +448,18 @@ func (r Runner) dockerPass(ctx context.Context, cfg Config, dryRun, prune bool) 
 		return rep
 	}
 	rep.APIVersion = api
-	usage, err := r.dockerDiskUsage(ctx)
+	dfTimeout := r.dockerDFTimeout(cfg)
+	dfCtx, cancel := context.WithTimeout(ctx, dfTimeout)
+	usage, err := r.dockerDiskUsage(dfCtx)
+	cancel()
 	if err != nil {
 		rep.Error = err.Error()
 	} else {
 		rep.Usage = usage
+		rep.TopVolumes, err = r.topDockerVolumes(ctx, dfTimeout)
+		if err != nil {
+			rep.Error = err.Error()
+		}
 	}
 	if !prune {
 		return rep
@@ -482,6 +478,8 @@ func (r Runner) dockerPass(ctx context.Context, cfg Config, dryRun, prune bool) 
 		}
 	}
 
+	r.prunePrefixedVolumes(ctx, cfg, dryRun, record)
+	r.collectRegistries(ctx, cfg, dryRun, record)
 	for _, args := range DockerPrunePlan(cfg) {
 		if args[0] == "network" && len(cfg.PruneRunningPrefixes) > 0 {
 			ids, names, err := r.staleRunningContainers(ctx, cfg)
@@ -491,8 +489,9 @@ func (r Runner) dockerPass(ctx context.Context, cfg Config, dryRun, prune bool) 
 			// Bound the argument list and the time spent across all removals.
 			reapCtx, cancel := context.WithTimeout(ctx, r.dockerPruneTimeout())
 			for batch := range slices.Chunk(ids, 128) {
-				rm := append([]string{"rm", "-fv"}, batch...)
-				act := DockerAction{Command: "docker rm -fv", ContainerNames: names[:len(batch)]}
+				// Leave anonymous volumes to the label-filtered volume prune.
+				rm := append([]string{"rm", "-f"}, batch...)
+				act := DockerAction{Command: "docker rm -f", ContainerNames: names[:len(batch)]}
 				record(r.runDockerAction(reapCtx, rm, dryRun, act))
 				names = names[len(batch):]
 				if reapCtx.Err() != nil {
@@ -581,8 +580,20 @@ func (r Runner) RunSystem(ctx context.Context, cfg Config, dryRun bool) (Report,
 			rep.FreeBytesAfter = after
 		}
 	}
-	if end := r.now(); end.After(start) {
+	end := r.now()
+	if end.After(start) {
 		rep.DurationMS = end.Sub(start).Milliseconds()
+	}
+	if !dryRun {
+		snapshot := systemSnapshot{
+			Timestamp:     end,
+			FreeBytes:     rep.FreeBytesAfter,
+			UnderPressure: diskErr == nil && minBytes > 0 && rep.FreeBytesAfter < minBytes,
+			Docker:        rep.Docker,
+		}
+		if !r.writeSystemSnapshot(snapshot) {
+			rep.Errors = append(rep.Errors, "could not write system hygiene status snapshot")
+		}
 	}
 	return rep, nil
 }
@@ -593,6 +604,11 @@ func (r Runner) SystemStatus(ctx context.Context, cfg Config) (StatusReport, err
 		return StatusReport{}, err
 	}
 	out := StatusReport{Config: cfg, System: true}
+	snapshot := r.readSystemSnapshot()
+	if snapshot.fresh(r.now(), cfg) {
+		snapshot.apply(&out, false)
+		return out, nil
+	}
 	free, err := r.diskFree(r.dockerRoot())
 	if err != nil {
 		free, err = r.diskFree("/")
@@ -603,6 +619,9 @@ func (r Runner) SystemStatus(ctx context.Context, cfg Config) (StatusReport, err
 		out.UnderPressure = minBytes > 0 && free < minBytes
 	}
 	out.Docker = r.dockerPass(ctx, cfg, true, false)
+	if snapshot != nil && out.Docker.usageUnavailable() {
+		snapshot.apply(&out, false)
+	}
 	return out, nil
 }
 

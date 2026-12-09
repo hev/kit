@@ -83,6 +83,7 @@ const sudoersTemplate = `# /etc/sudoers.d/hev-hygiene-system
 `
 
 const serviceTemplate = `# /etc/systemd/system/hev-hygiene-system.service
+# System hygiene reads [hygiene] from /root/.hev/config.toml.
 [Unit]
 Description=hev system/Docker hygiene pass (root)
 After=docker.service
@@ -92,6 +93,8 @@ ConditionPathExists=` + SystemHevBinary + `
 Type=oneshot
 User=root
 Environment=HOME=/root
+StateDirectory=hev
+StateDirectoryMode=0755
 ExecStart=` + SystemHevBinary + ` hygiene run --system
 TimeoutStartSec=1h
 Nice=10
