@@ -603,6 +603,9 @@ func (s Store) Warm(ctx context.Context, repo, base, profile, dir string) error 
 	}
 	ctx, cancel := bounded(ctx, r.Timeout())
 	defer cancel()
+	if e := auditRepo(ctx, dir, base); e != nil {
+		return e
+	}
 	bundle, e := Bundle(ctx, dir, base)
 	if e != nil {
 		return e

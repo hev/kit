@@ -88,6 +88,15 @@ with tempfile.TemporaryDirectory(prefix='hev-sandbox-accept-') as root:
         (repo/'.hev/sandbox.toml').write_text('size="small"\nnetwork="none"\nwarm_cmd="exit 42"\n')
         run('sandbox','warm','--repo','acceptance/test','--base','main','--dir',str(repo),timeout=60,ok=False)
         assert os.readlink(pointer)==prior_target, 'failed warm replaced current'
+        # Removed secrets still exist in Git history and must never be captured.
+        (repo/'.hev/sandbox.toml').write_text('size="small"\nnetwork="none"\n')
+        fake_secret='sk-abcdefghijklmnopqrstuv'
+        (repo/'secret.txt').write_text(fake_secret)
+        git('add','secret.txt');git('-c','user.name=Acceptance','-c','user.email=acceptance@example.invalid','commit','-m','fixture credential')
+        git('rm','secret.txt');git('-c','user.name=Acceptance','-c','user.email=acceptance@example.invalid','commit','-m','remove credential')
+        refused=run('sandbox','warm','--repo','acceptance/test','--base','main','--dir',str(repo),timeout=60,ok=False)
+        assert 'history contains credentials' in refused.stderr and fake_secret not in refused.stderr
+        assert os.readlink(pointer)==prior_target, 'credential rejection replaced current'
         token=os.urandom(32).hex()
         with socket.socket() as listener:
             listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]

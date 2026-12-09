@@ -37,8 +37,10 @@ leave the previous pointer intact. Restores lease their generation; prune keeps
 current generations, leased generations and a one-hour grace period.
 
 Build and warm receive no operator credentials. Warm transfers a Git bundle
-(maximum 48 MiB), not a host checkout/config directory. Use repositories whose
-tracked history contains no secrets; Git history is intentionally retained.
+(maximum 48 MiB), not a host checkout/config directory. Git history is intentionally retained. Warm audits all reachable objects,
+including removed files, and refuses credential patterns, SSH/private config
+paths, blobs over 5 MiB, over 32768 objects or over 256 MiB expanded history.
+Token-like fixtures are refused as well; use credential-free source history.
 Warm commands run before identity activation. No activated VM can be captured
 through the public API. The guest root is read-only; HOME, worktree, state and
 temporary files are private tmpfs. Each restore receives a new `sbx-` hostname,
