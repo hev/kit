@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/hev/kit/internal/hevpaths"
+	"github.com/hev/kit/internal/sandbox"
 	"io"
 	"os"
 	"os/exec"
@@ -604,7 +605,11 @@ func (e *Engine) Run(ctx context.Context, args []string, in io.Reader, out, erro
 				visible = append(visible, p)
 			}
 		}
-		inventory := map[string]any{"version": 1, "host": e.Host, "at": now(), "panes": visible}
+		sandboxes, err := sandbox.DefaultStore().List()
+		if err != nil {
+			return err
+		}
+		inventory := map[string]any{"version": 1, "host": e.Host, "at": now(), "panes": visible, "sandboxes_running": len(sandboxes.Active), "sandboxes": sandboxes.Active}
 		if !*asJSON {
 			for _, p := range visible {
 				fmt.Fprintf(out, "%s\t%s\t%s\t%s\tinbox=%t\n", p.Address, p.Agent, p.State, p.Cwd, p.Inbox)

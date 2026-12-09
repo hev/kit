@@ -36,6 +36,10 @@ func HandleAs(q Request, sender string) (Response, error) {
 	}
 	r, e := Handle(q)
 	if q.Action == "list" {
+		// A grant cannot inspect other owners' sandbox inventory.
+		r.Sandboxes = nil
+		r.SandboxSummary = nil
+		r.SandboxesRunning = 0
 		rows := r.Rows[:0]
 		names := []string{}
 		for _, row := range r.Rows {
@@ -101,7 +105,7 @@ func authorizeSender(q *Request, sender string) error {
 		}
 		// The teammate's trace context is provenance, not launch authority.
 		trace := q.Meta
-		q.Meta = Meta{Order: Order{Name: q.Name, Host: host}, Sender: sender, RequestedBy: sender, TraceID: trace.TraceID, ParentSpanID: trace.ParentSpanID, Asks: trace.Asks, Untraced: trace.Untraced}
+		q.Meta = Meta{Order: Order{Name: q.Name, Host: host}, SandboxRequested: trace.SandboxRequested, Sender: sender, RequestedBy: sender, TraceID: trace.TraceID, ParentSpanID: trace.ParentSpanID, Asks: trace.Asks, Untraced: trace.Untraced}
 		q.Workspace = ""
 		return nil
 	case "list":

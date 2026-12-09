@@ -38,6 +38,8 @@ func launchEnvironment(dir string) ([]string, error) {
 }
 
 func resolveLaunch(m *Meta, cfg Config) {
+	host := cfg.Hosts[m.Host]
+	m.Sandbox = m.SandboxRequested || host.Driver == "sandbox" || host.Mode == "sandbox"
 	if m.Fallbacks == nil {
 		m.Fallbacks = cfg.Fallbacks
 	}

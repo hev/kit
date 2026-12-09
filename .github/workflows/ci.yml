@@ -69,6 +69,9 @@ jobs:
       - name: Skill source CLI acceptance in temporary HOME
         run: python3 scripts/test-skill-sources.py "$RUNNER_TEMP/hev"
 
+      - name: Sandbox CLI rules (isolated store, no KVM)
+        run: python3 scripts/test-sandbox.py "$RUNNER_TEMP/hev"
+
       - name: Dispatch FIFO CLI acceptance
         run: python3 scripts/test-dispatch-queue.py "$RUNNER_TEMP/hev"
 
