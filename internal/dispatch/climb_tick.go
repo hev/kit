@@ -208,6 +208,8 @@ func climbFits(s ClimbSpec, st ClimbState, r int, now time.Time) string {
 	return ""
 }
 func ClimbTick(ctx context.Context, name string, ops ClimbOps, now time.Time) error {
+	tickStarted := time.Now()
+	clockNow := func() time.Time { return now.Add(time.Since(tickStarted)) }
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	u, e := lockClimb(name)
@@ -324,7 +326,7 @@ func ClimbTick(ctx context.Context, name string, ops ClimbOps, now time.Time) er
 			return saveClimb(&st)
 		}
 	}
-	if !now.Before(st.Started.Add(time.Duration(s.StopRules.TimeoutMin) * time.Minute)) {
+	if !clockNow().Before(st.Started.Add(time.Duration(s.StopRules.TimeoutMin) * time.Minute)) {
 		halt("deadline reached")
 		return saveClimb(&st)
 	}
@@ -344,7 +346,7 @@ func ClimbTick(ctx context.Context, name string, ops ClimbOps, now time.Time) er
 				halt("final rung ceiling reached")
 				return saveClimb(&st)
 			}
-			if why := climbFits(s, st, st.Rung+1, now); why != "" {
+			if why := climbFits(s, st, st.Rung+1, clockNow()); why != "" {
 				halt("next rung refused: " + why)
 				return saveClimb(&st)
 			}
@@ -375,7 +377,7 @@ func ClimbTick(ctx context.Context, name string, ops ClimbOps, now time.Time) er
 		}
 	}
 	for slot := 0; slot < s.Width; slot++ {
-		if why := climbFits(s, st, st.Rung, now); why != "" {
+		if why := climbFits(s, st, st.Rung, clockNow()); why != "" {
 			if slot == 0 {
 				halt(why)
 			}

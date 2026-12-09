@@ -46,13 +46,14 @@ func climbHome(t *testing.T, text string) {
 }
 
 type fakeClimb struct {
-	rows     map[string]Row
-	started  []string
-	score    ClimbMeasurement
-	dq       bool
-	err      error
-	startErr error
-	stops    int
+	evaluateDelay time.Duration
+	rows          map[string]Row
+	started       []string
+	score         ClimbMeasurement
+	dq            bool
+	err           error
+	startErr      error
+	stops         int
 }
 
 func newFakeClimb() *fakeClimb {
@@ -82,6 +83,7 @@ func (f *fakeClimb) Stop(_ context.Context, n string) error {
 	return nil
 }
 func (f *fakeClimb) Evaluate(context.Context, ClimbSpec, ClimbCandidate) (ClimbMeasurement, bool, error) {
+	time.Sleep(f.evaluateDelay)
 	return f.score, f.dq, f.err
 }
 func (f *fakeClimb) finish() {
@@ -327,5 +329,33 @@ func TestClimbErrorGateNeverPromotesFailedCandidate(t *testing.T) {
 	}
 	if _, e := ClimbPromote("ascent", st.Candidates[0].Run); e == nil {
 		t.Fatal("failed gate promoted")
+	}
+}
+
+func TestClimbProjectionIncludesScoringElapsedTime(t *testing.T) {
+	text := strings.Replace(climbExample, "timeout_min: 10", "timeout_min: 1", 1)
+	text = strings.Replace(text, "timeout_min: 120", "timeout_min: 2", 1)
+	text = strings.Replace(text, "---\nOptimize", "rungs: [{name: small}, {name: large}]\n---\nOptimize", 1)
+	climbHome(t, text)
+	f := newFakeClimb()
+	// The first reservation fits with a small margin. Scoring consumes it.
+	_, st, e := loadClimb("ascent")
+	if e != nil {
+		t.Fatal(e)
+	}
+	st.Started = time.Now().Add(200 * time.Millisecond)
+	if e = saveClimb(&st); e != nil {
+		t.Fatal(e)
+	}
+	climbTestTick(t, f)
+	if len(f.started) != 1 {
+		t.Fatal("first reservation did not fit")
+	}
+	f.evaluateDelay = 250 * time.Millisecond
+	f.finish()
+	climbTestTick(t, f)
+	st = climbTestState(t)
+	if !st.Stopped || len(f.started) != 1 || !strings.Contains(st.Reason, "timeout projection") {
+		t.Fatal(st)
 	}
 }
