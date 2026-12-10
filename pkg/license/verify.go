@@ -2,7 +2,10 @@
 // entitlement.
 //
 // A license is a PASETO v4.public token: an Ed25519 signature over a JSON
-// claims payload, with a JSON footer naming the signing key id ("kid"). Use
+// claims payload, with a JSON footer naming the signing key id ("kid"). Kit
+// and hev layer share one license ceremony key, "hl-2026a", so a single
+// token can carry both products. A token grants Kit Pro when "kit" is one of
+// its claimed features; the "product" claim is not consulted. Use
 // [Verify] or [VerifyAt] to check a token against the production trust set,
 // or build a [KeySet] with [NewKeySet] to verify against other keys, such as
 // ephemeral keys in tests.
@@ -20,6 +23,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -27,16 +31,25 @@ import (
 const header = "v4.public."
 const maxTokenSize = 64 << 10
 
-// Errors returned by verification. Match them with [errors.Is]. A token
-// signed with a hev layer key id returns a [*WrongProductKidError] instead.
+// KitFeature is the claimed feature that grants Kit Pro.
+const KitFeature = "kit"
+
+// Errors returned by verification. Match them with [errors.Is].
+//
+// [ErrMissingKitFeature] means the token is genuine and well formed but does
+// not grant Kit, such as a hev layer only license. [ErrWrongProduct] is the
+// same error under its earlier name, so callers matching either still work.
 var (
-	ErrMissingToken     = errors.New("missing Kit license token")
-	ErrInvalidToken     = errors.New("invalid Kit license token")
-	ErrUntrustedKey     = errors.New("untrusted Kit license key id")
-	ErrInvalidSignature = errors.New("invalid Kit license signature")
-	ErrInvalidClaims    = errors.New("invalid Kit license claims")
-	ErrWrongProduct     = errors.New("license product must be kit")
-	ErrExpired          = errors.New("Kit license has expired")
+	ErrMissingToken      = errors.New("missing Kit license token")
+	ErrInvalidToken      = errors.New("invalid Kit license token")
+	ErrUntrustedKey      = errors.New("untrusted Kit license key id")
+	ErrInvalidSignature  = errors.New("invalid Kit license signature")
+	ErrInvalidClaims     = errors.New("invalid Kit license claims")
+	ErrMissingKitFeature = errors.New("license does not include the kit feature")
+	ErrExpired           = errors.New("Kit license has expired")
+
+	// Deprecated: use [ErrMissingKitFeature]. It is the same error value.
+	ErrWrongProduct = ErrMissingKitFeature
 )
 
 // KeySet is the set of trusted Ed25519 public keys, indexed by key id. The
@@ -51,15 +64,17 @@ func NewKeySet(keys map[string][ed25519.PublicKeySize]byte) KeySet {
 	return KeySet{keys: maps.Clone(keys)}
 }
 
-// Production returns the keys hev kit trusts for released licenses.
+// Production returns the keys hev kit trusts for released licenses: the
+// shared hev layer and kit ceremony key "hl-2026a".
 func Production() KeySet {
 	return KeySet{keys: map[string][32]byte{
-		"hk-2026a": {0x9a, 0x2b, 0x06, 0x97, 0xfe, 0xcf, 0x69, 0x12, 0xb7, 0x22, 0xa8, 0x0f, 0x17, 0x66, 0x7b, 0xbe, 0x19, 0xfb, 0xcd, 0xf2, 0x26, 0x73, 0x05, 0x88, 0x0f, 0x66, 0xfb, 0x9e, 0x58, 0xf7, 0x85, 0x0d},
+		"hl-2026a": {0x5a, 0x05, 0x06, 0xc7, 0x1f, 0x54, 0x85, 0x56, 0xab, 0xe8, 0x88, 0x59, 0x26, 0xd2, 0xda, 0x80, 0x2b, 0x89, 0xb6, 0x06, 0xd0, 0xe0, 0x03, 0x83, 0x8e, 0x50, 0x29, 0x40, 0x95, 0xa3, 0x96, 0x55},
 	}}
 }
 
 // Development returns the production keys plus the public development key
-// "hk-test-dev". HEV_LICENSE_TEST_PUBLIC_KEY_B64, a standard base64 Ed25519
+// "test-dev", the same key id hev layer uses for test licenses.
+// HEV_LICENSE_TEST_PUBLIC_KEY_B64, a standard base64 Ed25519
 // public key, replaces the development key; it never changes production keys.
 func Development() KeySet {
 	set := Production()
@@ -71,13 +86,14 @@ func Development() KeySet {
 		}
 		copy(key[:], data)
 	}
-	set.keys["hk-test-dev"] = key
+	set.keys["test-dev"] = key
 	return set
 }
 
-// Claims is the verified payload of a hev kit license.
+// Claims is the verified payload of a hev kit license. Product is optional
+// and informational; [Claims.HasFeature] with [KitFeature] decides Kit Pro.
 type Claims struct {
-	Product  string            `json:"product"`
+	Product  string            `json:"product,omitempty"`
 	Subject  string            `json:"sub"`
 	Tier     string            `json:"tier"`
 	JTI      string            `json:"jti,omitempty"`
@@ -87,12 +103,9 @@ type Claims struct {
 	Expires  time.Time         `json:"exp"`
 }
 
-// WrongProductKidError reports a token signed with a hev layer key id
-// ("hl-*"), which hev kit does not accept.
-type WrongProductKidError struct{}
-
-func (*WrongProductKidError) Error() string {
-	return "license token uses hev layer key id hl-*; hev kit pro requires a hev kit license (HEV_LICENSE)"
+// HasFeature reports whether the claims grant the named feature.
+func (c Claims) HasFeature(name string) bool {
+	return slices.Contains(c.Features, name)
 }
 
 func pae(pieces ...[]byte) []byte {
@@ -105,7 +118,7 @@ func pae(pieces ...[]byte) []byte {
 }
 
 // Verify returns the claims of token when the token is well formed, signed by
-// a key in production trust, and names product "kit". It does not check
+// a key in production trust, and grants the "kit" feature. It does not check
 // expiry; see [VerifyAt].
 func Verify(token string) (Claims, error) {
 	return Production().Verify(token)
@@ -131,7 +144,8 @@ func (set KeySet) VerifyAt(token string, now time.Time) (Claims, error) {
 }
 
 // Verify returns the claims of token when the token is well formed, signed by
-// a key in set, and names product "kit". It does not check expiry, so the
+// a key in set, and grants the "kit" feature ([ErrMissingKitFeature]
+// otherwise). It does not check expiry, so the
 // caller can apply a grace period with [Evaluate].
 func (set KeySet) Verify(token string) (Claims, error) {
 	invalid := ErrInvalidToken
@@ -157,9 +171,6 @@ func (set KeySet) Verify(token string) (Claims, error) {
 	if err != nil || json.Unmarshal(footer, &keyID) != nil || keyID.Kid == "" {
 		return Claims{}, invalid
 	}
-	if strings.HasPrefix(keyID.Kid, "hl-") {
-		return Claims{}, &WrongProductKidError{}
-	}
 	key, trusted := set.keys[keyID.Kid]
 	if !trusted {
 		return Claims{}, ErrUntrustedKey
@@ -172,8 +183,8 @@ func (set KeySet) Verify(token string) (Claims, error) {
 	if json.Unmarshal(payload, &claims) != nil || claims.Expires.IsZero() || claims.IssuedAt.IsZero() || claims.Tier == "" || claims.Subject == "" {
 		return Claims{}, ErrInvalidClaims
 	}
-	if claims.Product != "kit" {
-		return Claims{}, ErrWrongProduct
+	if !claims.HasFeature(KitFeature) {
+		return Claims{}, ErrMissingKitFeature
 	}
 	return claims, nil
 }
