@@ -14,12 +14,13 @@ import (
 
 type Store struct{ Dir string }
 type Manifest struct {
-	Version int       `json:"version"`
-	Profile string    `json:"profile"`
-	Repo    string    `json:"repo,omitempty"`
-	Base    string    `json:"base,omitempty"`
-	Size    string    `json:"size"`
-	Created time.Time `json:"created"`
+	Version int                   `json:"version"`
+	Files   map[string]FileDigest `json:"files,omitempty"`
+	Profile string                `json:"profile"`
+	Repo    string                `json:"repo,omitempty"`
+	Base    string                `json:"base,omitempty"`
+	Size    string                `json:"size"`
+	Created time.Time             `json:"created"`
 }
 type Snapshot struct {
 	Manifest

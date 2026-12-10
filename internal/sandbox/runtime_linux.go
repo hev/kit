@@ -548,12 +548,32 @@ func (s Store) Restore(ctx context.Context, repo, base, profile string, r Recipe
 	if e := r.Validate(); e != nil {
 		return nil, 0, e
 	}
+	remote, err := s.RemoteSync()
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.restoreWithSync(ctx, repo, base, profile, r, remote)
+}
+
+// restoreWithSync is the same restore path with an explicit remote, allowing
+// protocol tests to exercise pull-on-miss without AWS or KVM.
+func (s Store) restoreWithSync(ctx context.Context, repo, base, profile string, r Recipe, remote Sync) (*VM, time.Duration, error) {
+	if e := r.Validate(); e != nil {
+		return nil, 0, e
+	}
+	// Download outside the prune lock: each snapshot has its own bounded file
+	// lock and a second existence check after acquiring it.
+	if _, err := remote.ResolveSnapshot(ctx, SnapshotRef{Repo: repo, Base: base, Profile: profile, Size: r.Size}); err != nil {
+		return nil, 0, err
+	}
 	unlock, err := s.lock(ctx, ".prune.lock")
 	if err != nil {
 		return nil, 0, err
 	}
 	defer unlock()
-	p, e := s.resolveSize(repo, base, profile, r.Size)
+	local := remote
+	local.Config.Bucket = ""
+	p, e := local.ResolveSnapshot(ctx, SnapshotRef{Repo: repo, Base: base, Profile: profile, Size: r.Size})
 	if e != nil {
 		return nil, 0, e
 	}

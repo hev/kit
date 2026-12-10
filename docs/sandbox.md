@@ -98,3 +98,59 @@ For a real committed-result return and immutable-memory check, run
 with a temporary HOME and private tmux environment. It uses a shell task and a
 fake runtime credential, verifies redacted output and returned commits, and
 compares the snapshot memory digest before and after activation.
+
+## S3 golden snapshot sync
+
+Configure an optional remote in `~/.hev/config.toml`:
+
+```toml
+[sandbox]
+s3_bucket = "my-golden-snapshots" # empty disables all remote requests
+s3_prefix = "sandboxes/"         # normalized, relative, traversal forbidden
+s3_region = "us-west-2"          # optional
+```
+
+`HEV_SANDBOX_S3_BUCKET`, `HEV_SANDBOX_S3_PREFIX` and
+`HEV_SANDBOX_S3_REGION` override these settings, including an empty bucket to
+disable sync. Region falls back to `AWS_REGION`, `AWS_DEFAULT_REGION`, the
+selected AWS config profile, then S3 bucket region discovery. Credentials come
+from the standard AWS environment, shared AWS profile or IAM role provider
+(including EKS web identity); they never enter a snapshot manifest.
+
+```sh
+hev sandbox push --profile default --size standard
+hev sandbox pull --profile default --size small
+hev sandbox push --repo hev/kit --base v0.8 --size small
+hev sandbox pull --repo hev/kit --base v0.8 --size small
+```
+
+Only the five immutable golden artifacts (`memory`, `state`, `rootfs.ext4`,
+`vmlinux`, `firecracker`) and `manifest.json` participate. Other files, runtime
+directories, host config and credentials are excluded; symlink artifacts are
+refused. SHA-256 and byte counts are checked before upload and after reading
+back each uploaded object. A matching remote payload is verified and skipped.
+The remote holds digest-addressed payloads under
+`<prefix>base/<profile>/<size>/objects/<sha256>` or
+`<prefix>repos/<repo-key>/<base>/<profile>/<size>/objects/<sha256>`.
+The corresponding `manifest.json` is uploaded last. An interrupted push cannot
+alter payloads referenced by the previously published manifest. Remote garbage
+collection is separate from these commands; retain referenced payloads when
+applying bucket retention.
+
+Pull stages a fresh generation, checks every required artifact's digest and
+size, syncs files, then swaps the local size's `current` pointer. Any missing,
+truncated or corrupt artifact leaves the previous pointer intact and removes
+staging files. The Firecracker executable retains execute permission. Manifests
+are capped at 64 KiB, individual artifacts at 32 GiB, and bundles at 64 GiB.
+Transfers stream with bounded memory, a 10-minute object deadline and a
+20-minute total operation deadline; IAM HTTP calls have a 10-second timeout.
+Errors omit provider diagnostics, URLs, credentials and host paths.
+
+Restore checks the requested repo snapshot first, pulling it only when absent
+locally and the remote is enabled. A remote `NoSuchKey` falls back to the base
+snapshot for the requested profile and size; corrupt or inaccessible remote
+snapshots fail without hiding the error behind a fallback. Each snapshot uses
+a bounded, cross-process file lock and checks local availability again after
+locking, so concurrent callers share one successful download. With no bucket,
+restore uses only local snapshots. Local push/pull do not require KVM; actual
+VM restoration still requires a Linux KVM host.
