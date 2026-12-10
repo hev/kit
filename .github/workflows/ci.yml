@@ -66,6 +66,9 @@ jobs:
       - name: Orchestrator CLI acceptance (fake harness and source, private tmux)
         run: python3 scripts/test-orchestrators.py "$RUNNER_TEMP/hev"
 
+      - name: Climb CLI acceptance (fake workers, real scorer, private tmux)
+        run: python3 scripts/test-climbs.py "$RUNNER_TEMP/hev"
+
       - name: Skill source CLI acceptance in temporary HOME
         run: python3 scripts/test-skill-sources.py "$RUNNER_TEMP/hev"
 

@@ -353,8 +353,10 @@ func write(path, body string, mode os.FileMode) error {
 	if err := os.WriteFile(tmp, []byte(body+"\n"), mode); err != nil {
 		return err
 	}
-	// Replacement must preserve the original mode even under a restrictive umask.
+	// Creation mode is filtered by umask. Restore the original settings
+	// permissions before replacing the file, including on restricted hosts.
 	if err := os.Chmod(tmp, mode.Perm()); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, path)

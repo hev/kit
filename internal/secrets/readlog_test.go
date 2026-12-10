@@ -133,9 +133,10 @@ func TestTokenFileServesWhenEnvironmentHasNone(t *testing.T) {
 	c, f, _ := shellFake(t)
 	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "")
 	tok := filepath.Join(t.TempDir(), "token")
-	os.WriteFile(tok, []byte("fake-file-token\n"), 0o644)
-	// Explicitly create the unsafe mode: restrictive runner umasks must not
-	// turn this rejection fixture into a private, valid token file.
+	if err := os.WriteFile(tok, []byte("fake-file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// chmod, unlike creation mode, is not filtered by the caller's umask.
 	if err := os.Chmod(tok, 0o644); err != nil {
 		t.Fatal(err)
 	}

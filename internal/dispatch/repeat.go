@@ -340,6 +340,9 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 			tickEvery = sw.reconcileEvery()
 		}
 	}
+	if d.Tick != nil && IsClimb(name) {
+		tickEvery = 30 * time.Second
+	}
 	if d.Wait == nil {
 		watcher, e := fsnotify.NewWatcher()
 		if e != nil {
@@ -522,6 +525,24 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 			}
 			tickDue = d.Now().Add(tickEvery)
 			flushOrchestratorNotices(s, noticeSender(d))
+		}
+		// Climb is entirely code-driven; it never needs a model round.
+		if IsClimb(name) {
+			cs, e := ClimbStatus(name)
+			if e != nil {
+				return e
+			}
+			if cs.Stopped || cs.Down {
+				st.State = "complete"
+				st.Next = time.Time{}
+				notice(cs.Reason, "climb-complete")
+				return persist()
+			}
+			st.Next = time.Time{}
+			if err = d.Wait(ctx); err != nil {
+				return err
+			}
+			continue
 		}
 		wake := exists(filepath.Join(dir, "wake"))
 		if !wake && !st.Next.IsZero() && now.Before(st.Next) {
