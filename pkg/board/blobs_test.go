@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -149,6 +150,31 @@ func TestPublicBlobStoreKeepsImagesAndRefusesInvalidWrites(t *testing.T) {
 	blobs.putErr = errors.New("private-token /private/blob")
 	if w := do(h, "POST", "/api/blobs", b.Bytes()); w.Code != 500 || strings.Contains(w.Body.String(), "private") {
 		t.Fatalf("storage error exposed: %d %s", w.Code, w.Body)
+	}
+	// Multipart forms must also hide errors from a hosted adapter.
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	for k, v := range map[string]string{"board": "tooling", "title": "form capture", "body": "image", "author": "test"} {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := mw.CreateFormFile("images", "capture.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(b.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/new", bytes.NewReader(form.Bytes()))
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	fw := httptest.NewRecorder()
+	h.ServeHTTP(fw, r)
+	if fw.Code != 400 || strings.Contains(fw.Body.String(), "private") {
+		t.Fatalf("form error exposed: %d %s", fw.Code, fw.Body)
 	}
 	blobs.getErr = errors.New("private-token /private/blob")
 	if w := do(h, "GET", "/blobs/"+blobs.meta.SHA256, nil); w.Code != 500 || strings.Contains(w.Body.String(), "private") {

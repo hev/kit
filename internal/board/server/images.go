@@ -155,7 +155,7 @@ func (s *Server) formImages(r *http.Request) ([]store.Image, error) {
 	for i, b := range datas {
 		m, _, err := s.blobs.PutReader(bytes.NewReader(b))
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", files[i].Filename, err)
+			return nil, errors.New("image upload failed")
 		}
 		out = append(out, store.Image{SHA256: m.SHA256, Name: store.CleanName(files[i].Filename), Type: m.Type, Size: m.Size, Width: m.Width, Height: m.Height})
 	}
