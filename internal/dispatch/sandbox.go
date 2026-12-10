@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,13 +13,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/hev/kit/internal/harness"
 	"github.com/hev/kit/internal/sandbox"
 	"github.com/hev/kit/internal/secrets"
+	"github.com/hev/kit/internal/weave"
+	"github.com/hev/kit/internal/workspace"
 )
 
 type sandboxReceipt struct {
@@ -35,6 +40,9 @@ func awaitSandboxReceipt(dir string) (sandboxReceipt, error) {
 		}
 		var r Result
 		if readJSON(filepath.Join(dir, "result.json"), &r) == nil && !r.End.IsZero() {
+			if r.Error != "" {
+				return receipt, errors.New(sandbox.Redact(r.Error))
+			}
 			return receipt, errors.New("sandbox: worker ended before activation")
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -56,8 +64,8 @@ func sandboxEnvironment(env []string) map[string]string {
 	return out
 }
 func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer, signals <-chan os.Signal) (workerErr error) {
-	if m.ContextBundle != nil || m.ContextDigest != "" || m.Parent != "" || m.Every != "" || len(m.ShelfSkills) > 0 || m.Namespace != "" || len(m.HarnessWrapper) > 0 {
-		return errors.New("sandbox: context recipes, validators, schedules, host skills, namespaces and wrappers are not supported")
+	if err := sandboxAdmission(m); err != nil {
+		return err
 	}
 	if runtime.GOOS == "linux" {
 		if _, e := exec.LookPath("prlimit"); e != nil {
@@ -171,8 +179,12 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	if e != nil {
 		return e
 	}
-	// Setup files are supplied on stdin to a bounded shell, never host mounts.
-	setup := "mkdir -p /run/home; git config --global user.name 'Sandbox worker'; git config --global user.email 'sandbox@hev.invalid'; git checkout -B \"$1\"; printf '%s' \"$2\" > /run/order.md; shift 2; exec \"$@\""
+	// Setup files travel in the private runtime request, never host mounts.
+	instructionSetup, e := sandboxInstructions(dir, m)
+	if e != nil {
+		return e
+	}
+	setup := instructionSetup + "mkdir -p /run/home; git config --global user.name 'Sandbox worker'; git config --global user.email 'sandbox@hev.invalid'; git checkout -B \"$1\"; printf '%s' \"$2\" > /run/order.md; shift 2; exec \"$@\""
 	env, e := launchEnvironment(dir)
 	if e != nil {
 		return e
@@ -183,15 +195,25 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	}
 	redactionValues = values
 	scoped := sandboxEnvironment(env)
-	var credentialValues []string
+	kitConfig, kitKey, e := sandboxKitConfig(m.WorkspaceName)
+	if e != nil {
+		return e
+	}
+	if kitKey != "" {
+		values = append(values, kitKey)
+		redactionValues = append(redactionValues, kitKey)
+		scoped["HEV_CONFIG"] = "/run/home/.hev/config.toml"
+	}
+	credentialValues := []string{kitKey}
 	for _, v := range scoped {
 		values = append(values, v)
 		credentialValues = append(credentialValues, v)
 		redactionValues = append(redactionValues, v)
 	}
+	setup = sandboxKitSetup + setup
 	output := &sandbox.Output{Writer: log, Values: values}
 	defer output.Flush()
-	argv := []string{"sh", "-c", setup, "sandbox", m.Branch, string(order), descriptor.Binary}
+	argv := []string{"sh", "-c", setup, "sandbox", kitConfig, m.Branch, string(order), descriptor.Binary}
 	argv = append(argv, args...)
 	result, e := v.Run(ctx, sandbox.RunRequest{Argv: argv, Env: scoped, Input: string(data), OnFiles: func(files map[string]string) {
 		touch()
@@ -265,3 +287,97 @@ func sandboxRepo(wt, raw string) (string, error) {
 	}
 	return "", errors.New("sandbox: cannot determine owner/repo identity")
 }
+
+// Resolve only the selected workspace binding; ambient HEV_API_KEY is never
+// admitted. The default workspace retains the legacy top-level [kit] binding.
+func sandboxKitConfig(name string) (string, string, error) {
+	w, err := workspace.Named(workspaceOfRun(name))
+	if err != nil {
+		return "", "", err
+	}
+	kit := w.Kit
+	if kit == nil && workspaceOfRun(name) == workspace.Default {
+		var config struct {
+			Kit *workspace.KitBinding `toml:"kit"`
+		}
+		_, err := toml.DecodeFile(workspace.ConfigPath(), &config)
+		k := config.Kit
+		if err != nil && !os.IsNotExist(err) {
+			return "", "", errors.New("sandbox: cannot read kit binding")
+		}
+		if k != nil {
+			kit = &workspace.KitBinding{API: k.API, Key: k.Key}
+		}
+	}
+	if kit == nil || !strings.HasPrefix(kit.Key, "hev_") {
+		return "", "", nil
+	}
+	return "\n[kit]\napi = " + strconv.Quote(kit.API) + "\nkey = " + strconv.Quote(kit.Key) + "\n", kit.Key, nil
+}
+
+// Apply recipe instructions after checkout, before starting the harness. Only
+// verified bundle bytes travel; no host filesystem or instruction state does.
+func sandboxInstructions(dir string, m Meta) (string, error) {
+	if m.ContextBundle == nil {
+		return "", nil
+	}
+	b, err := weave.LoadBundle(filepath.Join(dir, filepath.FromSlash(m.ContextBundle.Bundle)))
+	if err != nil {
+		return "", err
+	}
+	narrowed := map[string][]byte{}
+	for _, f := range b.Files {
+		if f.Selection != nil {
+			narrowed[f.Path] = f.Data
+		}
+	}
+	type instruction struct {
+		Path     string
+		Source   string
+		Data     string
+		Excluded bool
+	}
+	files := []instruction{}
+	for _, f := range m.ContextBundle.Instructions {
+		if f.Form != FormNarrowed && f.Form != FormExcluded {
+			continue
+		}
+		if err := weave.CheckPath(f.Path); err != nil {
+			return "", err
+		}
+		data := narrowed[f.Path]
+		if f.Form == FormNarrowed && weave.Hash(data) != f.SHA256 {
+			return "", errors.New("sandbox: narrowed instruction does not match context record")
+		}
+		files = append(files, instruction{f.Path, f.SourceSHA256, string(data), f.Form == FormExcluded})
+	}
+	payload, err := json.Marshal(files)
+	if err != nil {
+		return "", err
+	}
+	script := fmt.Sprintf(`import base64, hashlib, json, pathlib, subprocess
+root = pathlib.Path.cwd()
+for entry in json.loads(base64.b64decode('%s')):
+    path = pathlib.Path(entry['Path'])
+    if path.is_symlink() or root not in path.resolve().parents or hashlib.sha256(path.read_bytes()).hexdigest() != entry['Source']:
+        raise ValueError('instruction source mismatch')
+    subprocess.run(['git', 'update-index', '--skip-worktree', '--', entry['Path']], check=True, timeout=10)
+    if entry['Excluded']:
+        path.unlink()
+    else:
+        path.write_bytes(entry['Data'].encode())
+`, base64.StdEncoding.EncodeToString(payload))
+	return "python3 -c " + shellQuoteSandbox(script) + " || exit 1; ", nil
+}
+func shellQuoteSandbox(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+
+func sandboxAdmission(m Meta) error {
+	if m.Parent != "" || m.Every != "" || len(m.ShelfSkills) > 0 || m.Namespace != "" || len(m.HarnessWrapper) > 0 {
+		return errors.New("sandbox: validators, schedules, host skills, namespaces and wrappers are not supported")
+	}
+	return nil
+}
+
+// The config is created by activation on /run tmpfs, after all snapshot capture.
+// Keep the key out of the setup script itself and supply it as a runtime argument.
+const sandboxKitSetup = "set -e; umask 077; chmod 600 /run/home/.hev/config.toml; printf '%s' \"$1\" >> /run/home/.hev/config.toml; shift; "
