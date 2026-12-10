@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 // kitExpiry is the "exp" claim of kitPayload.
 var kitExpiry = time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
 
-const testFooter = `{"kid":"hk-ephemeral"}`
+const testFooter = `{"kid":"hl-2026a"}`
 
 func ephemeralSet(t *testing.T) (KeySet, ed25519.PrivateKey) {
 	t.Helper()
@@ -22,7 +23,7 @@ func ephemeralSet(t *testing.T) (KeySet, ed25519.PrivateKey) {
 	}
 	var key [ed25519.PublicKeySize]byte
 	copy(key[:], public)
-	return NewKeySet(map[string][ed25519.PublicKeySize]byte{"hk-ephemeral": key}), private
+	return NewKeySet(map[string][ed25519.PublicKeySize]byte{"hl-2026a": key}), private
 }
 
 // Rule: a KeySet trusts exactly the keys it was built with.
@@ -33,8 +34,8 @@ func TestNewKeySetTrustsExactlyItsKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("custom key set refused its own key: %v", err)
 	}
-	if claims.Product != "kit" || claims.Subject != "customer" || claims.Tier != "commercial" ||
-		!claims.Expires.Equal(kitExpiry) || len(claims.Features) != 1 || claims.Limits["runs"] != 10 {
+	if claims.Product != "" || claims.Subject != "customer" || claims.Tier != "commercial" ||
+		!claims.Expires.Equal(kitExpiry) || !slices.Equal(claims.Features, []string{"kit", "rbac"}) || claims.Limits["runs"] != 10 {
 		t.Fatalf("claims were not kept: %+v", claims)
 	}
 
@@ -43,16 +44,20 @@ func TestNewKeySetTrustsExactlyItsKeys(t *testing.T) {
 		t.Fatalf("a different key under the same kid verified: %v", err)
 	}
 	for name, refusing := range map[string]KeySet{
-		"zero value":  {},
-		"empty map":   NewKeySet(nil),
-		"production":  Production(),
-		"development": Development(),
+		"zero value": {},
+		"empty map":  NewKeySet(nil),
 	} {
 		if _, err := refusing.Verify(token); !errors.Is(err, ErrUntrustedKey) {
 			t.Errorf("%s trusted an ephemeral key: %v", name, err)
 		}
 	}
-	if _, err := Verify(signed(kitPayload, testFooter, otherSigner)); !errors.Is(err, ErrUntrustedKey) {
+	// Production and development trust the real hl-2026a key, not this one.
+	for name, refusing := range map[string]KeySet{"production": Production(), "development": Development()} {
+		if _, err := refusing.Verify(token); !errors.Is(err, ErrInvalidSignature) {
+			t.Errorf("%s trusted an ephemeral key: %v", name, err)
+		}
+	}
+	if _, err := Verify(signed(kitPayload, testFooter, otherSigner)); !errors.Is(err, ErrInvalidSignature) {
 		t.Fatalf("package Verify trusted an ephemeral key: %v", err)
 	}
 }
@@ -64,7 +69,7 @@ func TestNewKeySetCopiesKeys(t *testing.T) {
 	public, signer, _ := ed25519.GenerateKey(nil)
 	var key [ed25519.PublicKeySize]byte
 	copy(key[:], public)
-	keys["hk-ephemeral"] = key
+	keys["hl-2026a"] = key
 	if _, err := set.Verify(signed(kitPayload, testFooter, signer)); !errors.Is(err, ErrUntrustedKey) {
 		t.Fatalf("mutating the input map changed trust: %v", err)
 	}
@@ -96,7 +101,7 @@ func TestVerifyAtRejectsOnlyAfterExpiry(t *testing.T) {
 		t.Fatalf("expired forged token did not report the signature: %v", err)
 	}
 	// Package VerifyAt uses production trust before it looks at the clock.
-	if _, err := VerifyAt(token, kitExpiry); !errors.Is(err, ErrUntrustedKey) {
+	if _, err := VerifyAt(token, kitExpiry); !errors.Is(err, ErrInvalidSignature) {
 		t.Fatalf("package VerifyAt trusted an ephemeral key: %v", err)
 	}
 }
@@ -134,7 +139,7 @@ func TestTamperedAndMalformedTokensAreRefused(t *testing.T) {
 			clear(b[sigStart:])
 		}), ErrInvalidSignature},
 		"footer whitespace":   {header + bodyPart + "." + base64.RawURLEncoding.EncodeToString([]byte(testFooter+" ")), ErrInvalidSignature},
-		"footer swapped kid":  {header + bodyPart + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"kid":"hk-other"}`)), ErrUntrustedKey},
+		"footer swapped kid":  {header + bodyPart + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"kid":"hk-2026a"}`)), ErrUntrustedKey},
 		"footer not json":     {header + bodyPart + "." + base64.RawURLEncoding.EncodeToString([]byte("kid")), ErrInvalidToken},
 		"footer empty kid":    {header + bodyPart + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"kid":""}`)), ErrInvalidToken},
 		"footer missing":      {header + bodyPart, ErrInvalidToken},
@@ -154,7 +159,7 @@ func TestTamperedAndMalformedTokensAreRefused(t *testing.T) {
 		"payload not json":    {signed("not json", testFooter, signer), ErrInvalidClaims},
 		"payload no exp":      {signed(strings.Replace(kitPayload, `"exp":"2026-12-21T00:00:00Z",`, "", 1), testFooter, signer), ErrInvalidClaims},
 		"payload no sub":      {signed(strings.Replace(kitPayload, `"sub":"customer",`, "", 1), testFooter, signer), ErrInvalidClaims},
-		"payload layer":       {signed(strings.Replace(kitPayload, `"kit"`, `"layer"`, 1), testFooter, signer), ErrWrongProduct},
+		"payload layer only":  {signed(strings.Replace(kitPayload, `["kit","rbac"]`, `["rbac","agents"]`, 1), testFooter, signer), ErrMissingKitFeature},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -176,34 +181,101 @@ func TestTamperedAndMalformedTokensAreRefused(t *testing.T) {
 	}
 }
 
-// Rule: an hl-* key id is a hev layer license and fails with
-// *WrongProductKidError, even when a set trusts that key id.
-func TestLayerKeyIDReturnsWrongProductKidError(t *testing.T) {
-	public, signer, _ := ed25519.GenerateKey(nil)
-	var key [ed25519.PublicKeySize]byte
-	copy(key[:], public)
-	set := NewKeySet(map[string][ed25519.PublicKeySize]byte{"hl-2026a": key, "hk-ephemeral": key})
-	for _, kid := range []string{"hl-2026a", "hl-", "hl-anything"} {
-		token := signed(kitPayload, `{"kid":"`+kid+`"}`, signer)
-		for name, verify := range map[string]func(string) (Claims, error){
-			"set":         set.Verify,
-			"set at":      func(tok string) (Claims, error) { return set.VerifyAt(tok, kitExpiry) },
-			"package":     Verify,
-			"package at":  func(tok string) (Claims, error) { return VerifyAt(tok, kitExpiry) },
-			"development": Development().Verify,
-		} {
-			var wrong *WrongProductKidError
-			if _, err := verify(token); !errors.As(err, &wrong) || !strings.Contains(err.Error(), "HEV_LICENSE") {
-				t.Errorf("%s %s: got %v, want *WrongProductKidError", name, kid, err)
+// withFeatures returns kitPayload with its features claim replaced by the
+// raw JSON features (or removed when features is "") and product, when not
+// "", added.
+func withFeatures(features, product string) string {
+	payload := kitPayload
+	if features == "" {
+		payload = strings.Replace(payload, `,"features":["kit","rbac"]`, "", 1)
+	} else {
+		payload = strings.Replace(payload, `["kit","rbac"]`, features, 1)
+	}
+	if product != "" {
+		payload = `{"product":` + product + `,` + payload[1:]
+	}
+	return payload
+}
+
+// Rule: a genuine token grants Kit exactly when its features claim contains
+// the exact string "kit". The product claim, present or absent, decides
+// nothing. Every entry point (set, package, development) agrees.
+func TestKitFeatureGatesVerification(t *testing.T) {
+	t.Setenv("HEV_LICENSE_TEST_PUBLIC_KEY_B64", "")
+	set, signer := ephemeralSet(t)
+	devSigner := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	type verifier struct {
+		verify func(string) (Claims, error)
+		footer string
+		signer ed25519.PrivateKey
+	}
+	verifiers := map[string]verifier{
+		"set":            {set.Verify, testFooter, signer},
+		"set at":         {func(tok string) (Claims, error) { return set.VerifyAt(tok, kitExpiry) }, testFooter, signer},
+		"development":    {Development().Verify, devFooter, devSigner},
+		"development at": {func(tok string) (Claims, error) { return Development().VerifyAt(tok, kitExpiry) }, devFooter, devSigner},
+	}
+	kept := map[string]string{
+		"kit only":           withFeatures(`["kit"]`, ""),
+		"kit and rbac":       withFeatures(`["kit","rbac"]`, ""),
+		"kit last":           withFeatures(`["rbac","agents","kit"]`, ""),
+		"kit with product":   withFeatures(`["kit"]`, `"kit"`),
+		"kit, layer product": withFeatures(`["kit","rbac"]`, `"layer"`),
+		"kit, empty product": withFeatures(`["kit"]`, `""`),
+		"kit twice":          withFeatures(`["kit","kit"]`, ""),
+	}
+	refused := map[string]string{
+		"layer only":       withFeatures(`["rbac","agents"]`, ""),
+		"empty":            withFeatures(`[]`, ""),
+		"null":             withFeatures(`null`, ""),
+		"absent":           withFeatures("", ""),
+		"old kit product":  oldKitPayload,
+		"kit product only": withFeatures(`["rbac"]`, `"kit"`),
+		"uppercase":        withFeatures(`["Kit"]`, ""),
+		"padded":           withFeatures(`["kit "]`, ""),
+		"prefix":           withFeatures(`["kits","kit-pro"]`, ""),
+		"empty string":     withFeatures(`[""]`, ""),
+		"layer-prefixed":   withFeatures(`["layer:kit"]`, ""),
+	}
+	for vname, v := range verifiers {
+		for name, payload := range kept {
+			claims, err := v.verify(signed(payload, v.footer, v.signer))
+			if err != nil || !claims.HasFeature(KitFeature) || claims.Subject != "customer" {
+				t.Errorf("%s %s: kit license refused: %v", vname, name, err)
+			}
+		}
+		for name, payload := range refused {
+			claims, err := v.verify(signed(payload, v.footer, v.signer))
+			if !errors.Is(err, ErrMissingKitFeature) || !errors.Is(err, ErrWrongProduct) {
+				t.Errorf("%s %s: got %v, want ErrMissingKitFeature", vname, name, err)
+			}
+			if claims.Subject != "" || claims.HasFeature(KitFeature) || claims.Features != nil {
+				t.Errorf("%s %s: refused token returned claims: %+v", vname, name, claims)
+			}
+			if err != nil && strings.Contains(err.Error(), "customer") {
+				t.Errorf("%s %s: error leaked claims", vname, name)
 			}
 		}
 	}
-	// Kit key ids that only resemble the layer prefix are not misclassified.
-	for _, kid := range []string{"hk-ephemeral", "HL-2026a", "xhl-2026a"} {
-		var wrong *WrongProductKidError
-		if _, err := set.Verify(signed(kitPayload, `{"kid":"`+kid+`"}`, signer)); errors.As(err, &wrong) {
-			t.Errorf("%s was treated as a layer key", kid)
+	// A features claim that is not a list of strings is malformed, not Layer only.
+	if _, err := set.Verify(signed(withFeatures(`"kit"`, ""), testFooter, signer)); !errors.Is(err, ErrInvalidClaims) {
+		t.Fatalf("string features claim: got %v, want ErrInvalidClaims", err)
+	}
+}
+
+// Rule: Claims.HasFeature is an exact membership test.
+func TestClaimsHasFeature(t *testing.T) {
+	c := Claims{Features: []string{"kit", "rbac"}}
+	if !c.HasFeature("kit") || !c.HasFeature("rbac") {
+		t.Fatal("claimed features were not reported")
+	}
+	for _, name := range []string{"", "Kit", "agents", "ki"} {
+		if c.HasFeature(name) {
+			t.Errorf("unclaimed feature %q was reported", name)
 		}
+	}
+	if (Claims{}).HasFeature("kit") {
+		t.Fatal("empty claims reported kit")
 	}
 }
 
