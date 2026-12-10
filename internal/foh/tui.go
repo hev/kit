@@ -48,6 +48,7 @@ const (
 	entryError
 	entryThinking // reasoning: "○ Thought for Ns (summary…)"
 	entryImage    // an /imagine result
+	entryShown    // a show_image result: an image file shown inline
 )
 
 type entry struct {
@@ -62,7 +63,7 @@ type entry struct {
 	started time.Time     // entryThinking: when reasoning began
 	elapsed time.Duration // entryThinking: how long the model reasoned
 
-	images []ImageAttachment // entryUser, entryImage: attached or generated images
+	images []ImageAttachment // entryUser, entryImage, entryShown: attached, generated or shown images
 	inline bool              // images render inline (within the budget)
 
 	cacheText   string
@@ -1396,7 +1397,9 @@ func (m *TUI) applyEvent(ev Event) tea.Cmd {
 				continue
 			}
 			e.running = false
-			if e.kind == entryCard && ev.Result.Card != nil {
+			if ev.Call.Function.Name == showImageName && !ev.Result.IsError && len(ev.Result.Images) > 0 && ev.Result.Card != nil {
+				e.kind, e.card, e.images = entryShown, ev.Result.Card, ev.Result.Images
+			} else if e.kind == entryCard && ev.Result.Card != nil {
 				e.card = ev.Result.Card
 			} else if e.kind == entryCard && e.card != nil {
 				// Promoted `bash hev ...` card.
@@ -1877,6 +1880,8 @@ func (m *TUI) renderEntry(e *entry, width int, streaming bool) string {
 		return m.renderCard(e.card, width, e.running)
 	case entryImage:
 		return m.renderImageEntry(e, width)
+	case entryShown:
+		return m.renderShownImage(e, width)
 	case entrySystem:
 		s := sysStyle.Render(e.text)
 		if e.detail != "" {
