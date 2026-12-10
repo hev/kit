@@ -13,12 +13,15 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/hev/kit/internal/blob"
 	"github.com/hev/kit/internal/board/layer"
 	"github.com/hev/kit/internal/board/server"
 	"github.com/hev/kit/internal/board/store"
 )
 
 type (
+	BlobStore  = server.BlobStore
+	BlobMeta   = blob.Meta
 	Store      = store.Store
 	Backend    = store.Backend
 	Info       = store.Info
@@ -38,8 +41,11 @@ type (
 )
 
 var (
-	ErrNotFound = store.ErrNotFound
-	ErrInvalid  = store.ErrInvalid
+	ErrBlobTooLarge    = blob.ErrTooLarge
+	ErrBlobUnsupported = blob.ErrUnsupported
+	ErrBlobNotFound    = blob.ErrNotFound
+	ErrNotFound        = store.ErrNotFound
+	ErrInvalid         = store.ErrInvalid
 )
 
 // LayerConfig is how a server reaches its own board namespace (one
@@ -75,6 +81,8 @@ type AuthorFunc func(*http.Request) (Poster, error)
 
 // HandlerOptions configures Handler.
 type HandlerOptions struct {
+	// BlobStore overrides local image storage. Nil uses the board blob directory.
+	BlobStore BlobStore
 	// Author, when set, attributes every write to the caller it returns.
 	// Without it the poster comes from the request, as on a local board.
 	Author AuthorFunc
@@ -123,7 +131,7 @@ func Handler(st *Store, opts HandlerOptions) (http.Handler, error) {
 	if opts.Author != nil {
 		st = store.Wrap(stamped{st.Backend}, st.Info())
 	}
-	srv, err := server.New(st)
+	srv, err := server.NewWithBlobStore(st, opts.BlobStore)
 	if err != nil {
 		return nil, err
 	}
