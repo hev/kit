@@ -58,6 +58,14 @@ with tempfile.TemporaryDirectory(prefix='hev-sandbox-accept-') as root:
                 return inv
             time.sleep(.05)
         raise AssertionError(f'sandbox count did not reach {n}')
+    for action in ('push', 'pull'):
+        help_text = run('sandbox', action, '--help').stdout
+        for flag in ('--profile', '--size', '--repo', '--base'):
+            assert flag in help_text, (action, flag)
+        refused = run('sandbox', action, '--repo', '../escape', '--base', 'main', ok=False)
+        assert str(root) not in refused.stderr, 'sync error exposed local host paths'
+        disabled = run('sandbox', action, ok=False)
+        assert 'remote disabled' in disabled.stderr, disabled.stderr
     run('sandbox','rm','../../outside',ok=False)
     run('sandbox','warm','--repo','../escape','--base','main',ok=False)
     if not a.kvm:

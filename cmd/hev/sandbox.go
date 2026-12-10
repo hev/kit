@@ -121,6 +121,24 @@ func newSandboxCommand() *cobra.Command {
 	run.Flags().StringVar(&size, "size", "standard", "Worker size")
 	run.Flags().StringVar(&network, "network", "none", "none or egress")
 	run.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "Hard task deadline")
+	for _, action := range []string{"push", "pull"} {
+		var ref sbx.SnapshotRef
+		syncCmd := &cobra.Command{Use: action, Short: action + " an immutable snapshot bundle to/from S3", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			sync, err := sbx.DefaultStore().RemoteSync()
+			if err != nil {
+				return err
+			}
+			if cmd.Name() == "push" {
+				return sync.Push(cmd.Context(), ref)
+			}
+			return sync.Pull(cmd.Context(), ref)
+		}}
+		syncCmd.Flags().StringVar(&ref.Profile, "profile", "default", "Toolchain profile")
+		syncCmd.Flags().StringVar(&ref.Size, "size", "standard", "Worker size")
+		syncCmd.Flags().StringVar(&ref.Repo, "repo", "", "Warm snapshot owner/repo")
+		syncCmd.Flags().StringVar(&ref.Base, "base", "", "Warm snapshot base")
+		c.AddCommand(syncCmd)
+	}
 	c.AddCommand(build, warm, ls, rm, prune, run)
 	return c
 }
