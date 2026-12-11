@@ -32,16 +32,24 @@ type Server struct {
 	readOnly bool
 	patterns []string
 	st       *store.Store
-	blobs    *blob.Store // image bytes, on this host's disk in either mode
-	canvas   string      // where published canvases live on disk
+	blobs    BlobStore
+	canvas   string // where published canvases live on disk
 	tmpl     *template.Template
 	md       goldmark.Markdown
 	mux      *http.ServeMux
 }
 
 func New(st *store.Store) (*Server, error) {
+	return NewWithBlobStore(st, nil)
+}
+
+// NewWithBlobStore uses blobs when provided; nil keeps local disk storage.
+func NewWithBlobStore(st *store.Store, blobs BlobStore) (*Server, error) {
+	if blobs == nil {
+		blobs = blob.New(BlobDir(), settings.Current.MaxImageBytes)
+	}
 	s := &Server{st: st, canvas: CanvasDir(), readOnly: settings.Current.ReadOnly,
-		blobs: blob.New(BlobDir(), settings.Current.MaxImageBytes)}
+		blobs: blobs}
 	s.md = goldmark.New(
 		goldmark.WithExtensions(extension.GFM, extension.Linkify),
 		goldmark.WithRendererOptions(html.WithHardWraps()),
@@ -128,6 +136,7 @@ func (s *Server) routes() {
 	s.handle("GET /api/blobs", s.apiBlobLimits)
 	s.handle("POST /api/blobs", s.apiBlob)
 	s.handle("GET /blob/{sha256}", s.blobFile)
+	s.handle("GET /blobs/{sha256}", s.blobFile)
 	s.handle("GET /c/_/{file}", s.canvasKit)
 	s.handle("GET /c/{id}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/c/"+r.PathValue("id")+"/", http.StatusMovedPermanently)
