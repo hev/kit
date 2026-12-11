@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -19,6 +20,18 @@ const (
 	maxHelperErrors            = 8
 	maxHelperErrorLen          = 200
 )
+
+// SystemVersionDrift checks the binary used by the Linux system helper.
+func (r Runner) SystemVersionDrift(ctx context.Context, cfg Config, currentVersion string) bool {
+	if r.resolvedOS() != "linux" || cfg.SystemHelper == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := r.systemExec(ctx, SystemHevBinary, "--version")
+	systemVersion := strings.TrimSpace(string(out))
+	return err == nil && systemVersion != "" && systemVersion != currentVersion
+}
 
 // HelperArgs returns the fixed sudo argv for the system helper. The helper
 // path comes from validated configuration; nothing is passed through a shell.

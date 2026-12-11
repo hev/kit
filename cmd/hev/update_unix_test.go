@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hev/kit/internal/hygiene"
 	"github.com/hev/kit/internal/update"
 	"github.com/hev/kit/internal/version"
 )
@@ -142,6 +143,40 @@ func TestHevUpdateCommand(t *testing.T) {
 	}
 	if _, err := run("--to", "https://example.com/hev"); err == nil {
 		t.Fatal("--to took a URL")
+	}
+}
+
+// A completed update compares against the installed release and recommends
+// copying that executable, even when the root copy matched the old release.
+func TestUpdateWarnsAboutSystemHygieneVersionDrift(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("system hygiene is Linux-only")
+	}
+	link, _ := updateSandbox(t)
+	cfg := os.Getenv("HEV_CONFIG")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte("[hygiene]\nsystem_helper = \""+hygiene.SystemHelperPath+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	systemVersion := cmdEdgeA
+	stubHygieneExec(t, func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name != hygiene.SystemHevBinary || strings.Join(args, " ") != "--version" {
+			t.Fatalf("unexpected command: %s %v", name, args)
+		}
+		return []byte(systemVersion), nil
+	})
+	out, err := runUpdate(t, "--channel", "edge", "--json")
+	resolved, resolveErr := filepath.EvalSymlinks(link)
+	if err != nil || resolveErr != nil || !strings.Contains(out, systemHygieneUpgradeWarning(resolved)) {
+		t.Fatalf("update warning (%v, %v): %s", err, resolveErr, out)
+	}
+
+	systemVersion, version.Version = cmdEdgeB, cmdEdgeB
+	out, err = runUpdate(t, "--channel", "edge")
+	if err != nil || strings.Contains(out, "system hygiene binary version differs") {
+		t.Fatalf("matching system binary (%v): %s", err, out)
 	}
 }
 
