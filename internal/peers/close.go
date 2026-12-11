@@ -51,6 +51,31 @@ type closeTarget struct {
 }
 
 var tmuxSessionID = regexp.MustCompile(`^\$[0-9]+$`)
+var tmuxPaneID = regexp.MustCompile(`^%[0-9]+$`)
+
+// CurrentSessionID resolves the caller's current tmux session ID from
+// $TMUX_PANE. Outside tmux or when $TMUX_PANE cannot be resolved to an exact
+// tmux session ID, it fails closed without guessing a session.
+func (e *Engine) CurrentSessionID(ctx context.Context) (string, error) {
+	pane := os.Getenv("TMUX_PANE")
+	if strings.TrimSpace(pane) == "" {
+		return "", errors.New("not inside tmux ($TMUX_PANE is unset); pass a SESSION argument to close a session outside tmux")
+	}
+	if !tmuxPaneID.MatchString(pane) {
+		return "", errors.New("could not resolve current tmux session from $TMUX_PANE; pass a SESSION argument")
+	}
+	query, cancel := context.WithTimeout(ctx, closeTimeout)
+	defer cancel()
+	own, err := e.tmux(query, "display-message", "-p", "-t", pane, "#{session_id}")
+	if err != nil {
+		return "", errors.New("could not resolve current tmux session from $TMUX_PANE; pass a SESSION argument")
+	}
+	id := strings.TrimSpace(own)
+	if !tmuxSessionID.MatchString(id) {
+		return "", errors.New("could not resolve current tmux session from $TMUX_PANE; pass a SESSION argument")
+	}
+	return id, nil
+}
 
 func protectedSession(name string) bool {
 	return strings.HasPrefix(name, "job-") || strings.HasPrefix(name, "factory-") ||
@@ -118,16 +143,11 @@ func (e *Engine) Close(ctx context.Context, args []string, dry bool, scope compa
 		}
 	}
 
-	if pane := os.Getenv("TMUX_PANE"); pane != "" {
-		query, cancel := context.WithTimeout(ctx, closeTimeout)
-		own, err := e.tmux(query, "display-message", "-p", "-t", pane, "#{session_id}")
-		cancel()
-		if err == nil {
-			idx := slices.IndexFunc(targets, func(s closeTarget) bool { return s.id == strings.TrimSpace(own) })
-			if idx >= 0 {
-				self := targets[idx]
-				targets = append(slices.Delete(targets, idx, idx+1), self)
-			}
+	if own, err := e.CurrentSessionID(ctx); err == nil {
+		idx := slices.IndexFunc(targets, func(s closeTarget) bool { return s.id == own })
+		if idx >= 0 {
+			self := targets[idx]
+			targets = append(slices.Delete(targets, idx, idx+1), self)
 		}
 	}
 	for _, s := range targets {

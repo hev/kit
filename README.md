@@ -159,7 +159,9 @@ Invited teammates can add and remove repositories themselves only when the owner
 `hev peers` discovers agent sessions in tmux and dispatch runs using native Go;
 no external peers program is required. Use `hev peers read` to see what another
 agent is doing and `hev peers send` to coordinate before touching shared work.
-See [peers](https://hevkit.com/docs/peers).
+Use `hev close` to cleanly close the current tmux session (or named local
+sessions) with workspace enforcement, machinery-session protection, and
+redacted orchestrator handoff notices. See [peers](https://hevkit.com/docs/peers).
 
 Hosts with a hevd endpoint (`hev peers hosts set NAME --url URL --token-file -`)
 are reached through hevd for peer sends, `peers ls --everywhere` and dispatch

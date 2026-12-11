@@ -98,7 +98,7 @@ func groupClusterCommands(root *cobra.Command) {
 	root.SetCompletionCommandGroupID("other")
 	for _, cmd := range root.Commands() {
 		switch cmd.Name() {
-		case "up", "d", "s", "dispatch", "orchestrate", "steer", "secrets", "cluster", "peers", "board", "traces", "watch":
+		case "up", "d", "s", "dispatch", "orchestrate", "steer", "secrets", "cluster", "peers", "close", "board", "traces", "watch":
 			cmd.GroupID = "cluster"
 		default:
 			cmd.GroupID = "other"
