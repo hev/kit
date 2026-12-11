@@ -113,7 +113,7 @@ def gate_errors(workflow_text, gate_name="go"):
     if gate_name == "go":
         children = sorted(i for i in ids if i.startswith("go-"))
     else:
-        children = ["windows-inventory-core", "windows-secrets"]
+        children = ["windows-inventory-core", "windows-inventory-observer", "windows-secrets"]
     gate = re.search(rf"^  {gate_name}:\s*\n((?:(?:    .*)?\n)*)", body, re.M)
     if not gate:
         return [f"ci.yml has no job named {gate_name}"]
