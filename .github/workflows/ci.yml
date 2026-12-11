@@ -151,7 +151,7 @@ jobs:
 
       - name: Restore race build cache
         id: cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/go-build
@@ -195,7 +195,7 @@ jobs:
       - name: Save race build cache
         # One writer per package shard, including when two lanes share it.
         if: github.event_name == 'push' && matrix.suffix != '-rest' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cache/go-build
@@ -217,7 +217,7 @@ jobs:
           cache: false
 
       - name: Restore race build cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/go-build
