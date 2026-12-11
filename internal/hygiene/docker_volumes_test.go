@@ -259,10 +259,10 @@ func TestSystemRegistryGCReclaimedBytes(t *testing.T) {
 			free := uint64(100)
 			r.DiskFree = func(string) (uint64, error) { return free, nil }
 			r.SystemExec = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
-				switch args[0] {
-				case "container":
+				switch {
+				case len(args) > 1 && args[0] == "container" && args[1] == "inspect":
 					return []byte("/cache true\n"), nil
-				case "exec":
+				case args[0] == "exec":
 					free = tc.after
 					return nil, nil
 				}
