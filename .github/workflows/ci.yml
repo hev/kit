@@ -75,6 +75,9 @@ jobs:
       - name: Sandbox CLI rules (isolated store, no KVM)
         run: python3 scripts/test-sandbox.py "$RUNNER_TEMP/hev"
 
+      - name: Sandbox runner HTTP and signal rules (temporary HOME, no KVM)
+        run: python3 scripts/test-sandbox-runner.py "$RUNNER_TEMP/hev"
+
       - name: Dispatch FIFO CLI acceptance
         run: python3 scripts/test-dispatch-queue.py "$RUNNER_TEMP/hev"
 

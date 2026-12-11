@@ -169,7 +169,7 @@ func (s Store) spawn(ctx context.Context, snapshot string, m Manifest) (*VM, err
 		return nil, errors.New("sandbox: cannot create active store")
 	}
 	id := ID()
-	dir, e := os.MkdirTemp("", "hev-"+id+"-")
+	dir, e := os.MkdirTemp(runtimeScratch(ctx), "hev-"+id+"-")
 	if e != nil {
 		return nil, errors.New("sandbox: cannot create runtime")
 	}
@@ -751,3 +751,11 @@ func (b *cappedLog) Write(p []byte) (int, error) {
 	return n, nil
 }
 func (b *cappedLog) String() string { b.mu.Lock(); defer b.mu.Unlock(); return string(b.data) }
+
+// The runner chooses its scratch root without mutating process-wide TMPDIR.
+type runtimeScratchKey struct{}
+
+func runtimeScratch(ctx context.Context) string {
+	dir, _ := ctx.Value(runtimeScratchKey{}).(string)
+	return dir
+}
