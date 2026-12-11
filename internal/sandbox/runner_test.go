@@ -246,6 +246,9 @@ func TestRunnerActiveCeilingAndExistingRetryRules(t *testing.T) {
 			t.Fatal(w.Code)
 		}
 	}
+	s.mu.Lock()
+	s.jobs["org-a/job-0"].status = "cancelled"
+	s.mu.Unlock()
 	if w := requestRunner(s, "/dispatch", "Bearer SECRET", runnerPayload); w.Code != 503 {
 		t.Fatal(w.Code)
 	}

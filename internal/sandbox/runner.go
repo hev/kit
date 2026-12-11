@@ -242,7 +242,11 @@ func (s *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Refuse new identities at the ceiling instead of evicting idempotency keys.
 	active := 0
 	for _, j := range s.jobs {
-		if j.status == "running" {
+		// Cancellation marks status before teardown finishes. Keep its slot
+		// reserved until the backend has actually reaped the VM.
+		select {
+		case <-j.done:
+		default:
 			active++
 		}
 	}
