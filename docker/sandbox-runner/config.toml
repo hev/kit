@@ -1,0 +1,6 @@
+driver = "sandbox"
+# Defaults match the kit-sandbox-runner Deployment.
+listen = "0.0.0.0:8080"
+scratch = "/scratch"
+drain_timeout = "100s"
+# token_file = "/run/secrets/sandbox-runner-token"
