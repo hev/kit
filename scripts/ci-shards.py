@@ -25,10 +25,10 @@ import sys
 SHARDS = {
     # The CLI. One big package (cmd/hev), so it gets a runner to itself.
     "cmd": {"include": ["./cmd/..."], "exclude": []},
-    # The four slowest internal packages under -race.
+    # Intake is split by test name in CI. The other slow packages run together.
+    "intake": {"include": ["./internal/intake/..."], "exclude": []},
     "internal-heavy": {
         "include": [
-            "./internal/intake/...",
             "./internal/secrets/...",
             "./internal/dispatch/...",
             "./internal/daemon/...",
@@ -100,40 +100,42 @@ def workflow_errors(shards, workflow_text):
     used |= set(re.findall(r"^\s*-\s*shard:\s*([A-Za-z0-9_-]+)\s*$", workflow_text, re.M))
     errors = [f"shard {n} is not run by ci.yml" for n in shards if n not in used]
     errors += [f"ci.yml runs unknown shard {n}" for n in sorted(used - set(shards))]
-    return errors + gate_errors(workflow_text)
+    return errors + gate_errors(workflow_text) + gate_errors(workflow_text, "windows-inventory")
 
 
-def gate_errors(workflow_text):
-    """The required `go` job must run always(), need every go-* job and pass
-    the same list to `ci-shards.py needs`, so no Go job can fail unseen."""
+def gate_errors(workflow_text, gate_name="go"):
+    """A required check must run always() and both need and check its jobs."""
     jobs_at = workflow_text.find("\njobs:\n")
     if jobs_at < 0:
         return ["ci.yml has no jobs"]
     body = workflow_text[jobs_at:]
     ids = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", body, re.M)
-    go_jobs = sorted(i for i in ids if i.startswith("go-"))
-    gate = re.search(r"^  go:\s*\n((?:(?:    .*)?\n)*)", body, re.M)
+    if gate_name == "go":
+        children = sorted(i for i in ids if i.startswith("go-"))
+    else:
+        children = ["windows-inventory-core", "windows-secrets"]
+    gate = re.search(rf"^  {gate_name}:\s*\n((?:(?:    .*)?\n)*)", body, re.M)
     if not gate:
-        return ["ci.yml has no job named go"]
+        return [f"ci.yml has no job named {gate_name}"]
     block = gate.group(1)
     errors = []
-    if not re.search(r"^    name: go\s*$", block, re.M):
-        errors.append("job go must keep the check name go")
+    if not re.search(rf"^    name: {gate_name}\s*$", block, re.M):
+        errors.append(f"job {gate_name} must keep the check name {gate_name}")
     if not re.search(r"^    if: always\(\)\s*$", block, re.M):
-        errors.append("job go must run if: always()")
+        errors.append(f"job {gate_name} must run if: always()")
     m = re.search(r"^    needs: \[([^\]]*)\]", block, re.M)
     needs = sorted(n.strip() for n in m.group(1).split(",") if n.strip()) if m else []
-    if needs != go_jobs:
-        errors.append(f"job go needs {needs}, want every go-* job {go_jobs}")
+    if needs != children:
+        errors.append(f"job {gate_name} needs {needs}, want {children}")
     m = re.search(r"ci-shards\.py needs ([^\n]+)", block)
     checked = sorted(m.group(1).split()) if m else []
-    if checked != go_jobs:
-        errors.append(f"job go checks {checked}, want every go-* job {go_jobs}")
+    if checked != children:
+        errors.append(f"job {gate_name} checks {checked}, want {children}")
     return errors
 
 
 def needs_errors(needs, expected):
-    """The `go` job's verdict on its needed jobs (GitHub's `needs` context):
+    """A required check's verdict on its needed jobs (GitHub's `needs` context):
     every expected job must be present and have succeeded. Failed,
     cancelled and skipped all fail."""
     errors = [f"{name}: not in needs" for name in expected if name not in needs]
@@ -181,7 +183,7 @@ def main(argv):
             print(f"::error::{e}")
         if errors:
             return 1
-        print("all Go jobs succeeded: " + ", ".join(sorted(needs)))
+        print("all required jobs succeeded: " + ", ".join(sorted(needs)))
         return 0
     if argv == ["check"]:
         module, packages = go_list(root)

@@ -16,8 +16,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # One run per test on pull requests and pushes alike: the shards below run
-  # in parallel, and repeating cmd/hev would make it the long pole again.
+  # Preserve the existing repeat count on both pull requests and pushes.
   GO_TEST_COUNT: "1"
 
 jobs:
@@ -125,7 +124,7 @@ jobs:
   # restored on every run and saved only by pushes, so pull requests never
   # churn the repository's cache quota.
   go-test:
-    name: go-${{ matrix.shard }}
+    name: go-${{ matrix.shard }}${{ matrix.suffix }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -133,8 +132,13 @@ jobs:
       matrix:
         include:
           - shard: cmd
-            # Runs alone in go-cmd-scoped-credential, beside this shard.
-            skip: "^TestFOHScopedCredentialRefCLI$"
+            suffix: -first
+          - shard: cmd
+            suffix: -rest
+          - shard: intake
+            suffix: -first
+          - shard: intake
+            suffix: -rest
           - shard: internal-heavy
           - shard: internal-rest
     steps:
@@ -156,21 +160,41 @@ jobs:
           restore-keys: |
             go-race-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-
             go-race-${{ runner.os }}-${{ matrix.shard }}-
+            ${{ matrix.shard == 'intake' && format('go-race-{0}-internal-heavy-{1}-', runner.os, hashFiles('go.sum')) || '' }}
 
       - name: Race tests
         # The CLI race suite approaches the default 10m package cap; the
         # individual cluster deadlines stay 5s.
         env:
           SHARD: ${{ matrix.shard }}
-          SKIP: ${{ matrix.skip }}
+          SUFFIX: ${{ matrix.suffix }}
         run: |
           pkgs="$(python3 scripts/ci-shards.py list "$SHARD")"
-          echo "$pkgs" | sed 's/^/  /'
+          printf '%s\n' "$pkgs"
+          # The first and rest lanes use the same pattern with opposite filters.
+          # New tests go into one lane automatically. The scoped credential
+          # test runs separately and is excluded from both cmd lanes.
+          filter=()
+          case "$SHARD" in
+            cmd)
+              first='^Test[A-M]'
+              skip='^TestFOHScopedCredentialRefCLI$'
+              ;;
+            intake)
+              first='^Test[A-L]'
+              skip='^$'
+              ;;
+          esac
+          case "$SUFFIX" in
+            -first) filter=(-run "$first" -skip "$skip") ;;
+            -rest) filter=(-skip "$first|$skip") ;;
+          esac
           # shellcheck disable=SC2086
-          go test -race -count="$GO_TEST_COUNT" -timeout=15m ${SKIP:+-skip "$SKIP"} $pkgs
+          go test -race -count="$GO_TEST_COUNT" -timeout=15m "${filter[@]}" $pkgs
 
       - name: Save race build cache
-        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        # One writer per package shard, including when two lanes share it.
+        if: github.event_name == 'push' && matrix.suffix != '-rest' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: |
@@ -325,8 +349,7 @@ jobs:
           fi
           echo "interop PASS lines: $(grep -c -E -e '--- PASS' "$RUNNER_TEMP/interop.log")"
 
-  windows-inventory:
-    name: windows-inventory
+  windows-inventory-core:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -353,8 +376,6 @@ jobs:
           go test -v -count=1 ./internal/skillsources
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/test-skill-sources.py ./hev-candidate.exe
-      - name: Native memory secrets cache and pipe acceptance (fake op only)
-        run: go test -race -count=1 ./internal/secrets
       - name: Storage on files, native Windows (locks, atomic replace, concurrent processes)
         run: go test -count=1 ./internal/storagemode ./internal/board/store ./internal/filearchive ./internal/blob
 
@@ -377,3 +398,29 @@ jobs:
           go test -count=1 ./internal/nodes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -count=1 ./internal/dispatch -run '^TestSender'
+
+  windows-secrets:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Native memory secrets cache and pipe acceptance (fake op only)
+        run: go test -race -count=1 ./internal/secrets
+
+  # Preserve the required check and reject any unsuccessful native shard.
+  windows-inventory:
+    name: windows-inventory
+    if: always()
+    needs: [windows-inventory-core, windows-secrets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Every Windows inventory job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci-shards.py needs windows-inventory-core windows-secrets
