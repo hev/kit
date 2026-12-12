@@ -137,6 +137,8 @@ semantic search on [hev layer](https://hevlayer.com).
 
 ## More
 
+- **Web console (`hev serve`):** Local web dashboard at `http://127.0.0.1:8099`
+  for browsing traces and the board (started automatically by `hev up`).
 - **Secrets (`hev secrets`):** Batched, in-memory cached 1Password reads
   (`run`, `read`, `env`) with per-label audit logging (`op-reads.log`) and
   quota visibility (`hev secrets status`) without printing values
