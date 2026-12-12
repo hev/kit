@@ -79,7 +79,7 @@ func (c *Cache) publishLedger(l *ledger, p Policy, now time.Time) error {
 	counts := map[string]map[string]uint64{}
 	for _, s := range l.Spends {
 		// Only fixed provider labels and numeric totals cross the seam.
-		if s.Provider != "op" && s.Provider != "azkv" {
+		if s.Pending != "" || (s.Provider != "op" && s.Provider != "azkv") {
 			continue
 		}
 		if counts[s.Provider] == nil {
@@ -96,6 +96,12 @@ func (c *Cache) reserve(now time.Time, caller, provider string, n int) error {
 func (c *Cache) accountReason(l *ledger, p Policy, now time.Time, provider string, n int) string {
 	if c.clusterUsage() == nil {
 		return ""
+	}
+	// Include this host's outstanding holds in admission, never in gossip.
+	for _, spend := range l.Spends {
+		if spend.Provider == provider && spend.Pending != "" {
+			n += spend.Requests
+		}
 	}
 	publishErr := c.publishLedger(l, p, now)
 	s := c.clusterUsage().Usage(provider, now)

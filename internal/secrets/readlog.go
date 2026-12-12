@@ -98,7 +98,7 @@ func LogReadProvider(now time.Time, provider, caller, kind string, labels []stri
 }
 
 // CountReadLog returns how many real requests the host's read log records
-// since the given time. It reads only the time column.
+// since the given time. Free events are excluded.
 func CountReadLog(since time.Time) (int, error) {
 	p := ReadLogPath()
 	if p == "" {
@@ -114,7 +114,7 @@ func CountReadLog(since time.Time) (int, error) {
 	for sc.Scan() {
 		stamp, _, _ := strings.Cut(sc.Text(), " ")
 		if t, err := time.Parse(time.RFC3339, stamp); err == nil && !t.Before(since) {
-			if !strings.Contains(sc.Text(), "kind=cache ") && !strings.Contains(sc.Text(), "kind=stale ") && !strings.Contains(sc.Text(), "kind=throttle ") {
+			if !strings.Contains(sc.Text(), "kind=offline ") && !strings.Contains(sc.Text(), "kind=cache ") && !strings.Contains(sc.Text(), "kind=stale ") && !strings.Contains(sc.Text(), "kind=throttle ") {
 				n++
 			}
 		}
