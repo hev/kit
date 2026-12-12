@@ -90,31 +90,28 @@ func clean(p string) error {
 	return nil
 }
 
-// Reject symlinks at every component, including the root. Recipes cannot escape.
+// Resolve aliases before checking containment; ancestors of root may be symlinks.
 func safe(root, p string) (string, error) {
 	if err := clean(p); err != nil {
 		return "", err
 	}
-	a, err := filepath.Abs(root)
+	abs, err := filepath.Abs(root)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("cannot resolve source root")
 	}
-	// Walk from the volume root. Weave started at "/", which on Windows turns
-	// C:\... into \C:\... and refuses every source; VolumeName is "" on Unix.
-	full := filepath.Join(a, filepath.FromSlash(p))
-	vol := filepath.VolumeName(full)
-	cur := vol + string(filepath.Separator)
-	for _, part := range strings.Split(strings.TrimPrefix(full[len(vol):], string(filepath.Separator)), string(filepath.Separator)) {
-		cur = filepath.Join(cur, part)
-		st, e := os.Lstat(cur)
-		if e != nil {
-			return "", fmt.Errorf("cannot access source %s", p)
-		}
-		if st.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("symlink refused in source path: %s", p)
-		}
+	realRoot, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve source root")
 	}
-	return cur, nil
+	resolved, err := filepath.EvalSymlinks(filepath.Join(realRoot, filepath.FromSlash(p)))
+	if err != nil {
+		return "", fmt.Errorf("cannot access source %s", p)
+	}
+	rel, err := filepath.Rel(realRoot, resolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("symlink escapes root: %s", p)
+	}
+	return resolved, nil
 }
 func read(root, p string) ([]byte, error) {
 	path, e := safe(root, p)
@@ -148,9 +145,23 @@ func load(path string, v any) error {
 	}
 	return nil
 }
-func Discover(root string) (Recipe, error) {
+func Discover(root string) (Recipe, error) { return discover(root, true) }
+
+// DiscoverAliases includes aliases for callers that project instruction files in place.
+func DiscoverAliases(root string) (Recipe, error) { return discover(root, false) }
+
+func discover(root string, dedupe bool) (Recipe, error) {
 	r := Recipe{Version: 1, Task: "Describe the assignment; remove sources that do not apply.", Sources: []Source{}}
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, e error) error {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return r, errors.New("cannot resolve source root")
+	}
+	root, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return r, errors.New("cannot resolve source root")
+	}
+	seen := map[string]int{}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, e error) error {
 		if e != nil {
 			return e
 		}
@@ -170,7 +181,19 @@ func Discover(root string) (Recipe, error) {
 			if _, e := read(root, rel); e != nil {
 				return e
 			}
-			r.Sources = append(r.Sources, Source{Path: rel, Target: rel})
+			resolved, e := safe(root, rel)
+			if e != nil {
+				return e
+			}
+			if i, ok := seen[resolved]; ok && dedupe {
+				// Prefer the target itself when both it and an alias are selected.
+				if path == resolved {
+					r.Sources[i] = Source{Path: rel, Target: rel}
+				}
+			} else {
+				seen[resolved] = len(r.Sources)
+				r.Sources = append(r.Sources, Source{Path: rel, Target: rel})
+			}
 		}
 		return nil
 	})

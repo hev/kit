@@ -245,3 +245,41 @@ func TestCarryContextFile(t *testing.T) {
 		t.Fatalf("bundle accepted: %v", err)
 	}
 }
+
+func TestContextPlanBuildInstructionAlias(t *testing.T) {
+	for _, target := range []string{"AGENTS.md", "./AGENTS.md"} {
+		t.Run(target, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			dir := t.TempDir()
+			root := filepath.Join(dir, "repo")
+			if err := os.Mkdir(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("Scope: all.\nUNIQUE-INSTRUCTION\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(root, "CLAUDE.md")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			order := filepath.Join(dir, "order.md")
+			if err := os.WriteFile(order, []byte("---\nname: alias-test\nrepo: kit\nbase: main\nharness: codex\n---\n\nImplement the task.\n\n## Acceptance\n- [ ] Task works.\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			plan := filepath.Join(dir, "plan")
+			if out, err := runContextCLI(t, "plan", order, "--root", root, "--out", plan); err != nil {
+				t.Fatalf("plan: %v %s", err, out)
+			}
+			bundle := filepath.Join(dir, "bundle")
+			if out, err := runContextCLI(t, "build", "--root", root, "--recipe", filepath.Join(plan, "recipe.json"), "--out", bundle); err != nil {
+				t.Fatalf("build: %v %s", err, out)
+			}
+			data, err := os.ReadFile(filepath.Join(bundle, "context.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(string(data), "UNIQUE-INSTRUCTION") != 1 {
+				t.Fatalf("duplicate context: %s", data)
+			}
+		})
+	}
+}
