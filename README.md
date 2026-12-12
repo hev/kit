@@ -1,8 +1,6 @@
-<p>
-  <img src=".github/hev-head.svg" alt="hev kit" width="160" height="160" />
-</p>
-
 # hev kit
+
+<img align="right" src=".github/hev-head.svg" alt="hev kit" width="140" height="140" />
 
 hev kit is a **meta-harness** for Claude Code, Codex, Antigravity (`agy`), Pi,
 OpenCode, and Grok. It works across harnesses, sessions, and machines and ships
@@ -10,6 +8,8 @@ as one distributed `hev` binary for macOS, Linux, and Windows.
 
 Starter Kit runs locally without a hosted account or database. Pro (coming soon)
 will add hosted services for cross-machine storage and semantic search.
+
+<br clear="right" />
 
 ## Install
 
