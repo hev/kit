@@ -117,7 +117,7 @@ func ensureSystemd(home, bin, config string, restart bool) error {
 	// whenever the unit stops: a manual restart, or a self-update whose new
 	// build fails to start. Each worker is its own detached session and
 	// outlives the daemon by design.
-	unit := managedUnitMarker + "\n[Unit]\nDescription=hev trace capture\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=" + systemdQuote(bin) + " daemon\nEnvironment=" + strconv.Quote("HEV_CONFIG="+strings.ReplaceAll(config, "%", "%%")) + "\nEnvironment=" + strconv.Quote("PATH="+strings.ReplaceAll(os.Getenv("PATH"), "%", "%%")) + "\nRestart=on-failure\nRestartSec=5\nKillMode=process\n\n[Install]\nWantedBy=default.target\n"
+	unit := managedUnitMarker + "\n[Unit]\nDescription=hev trace capture\nAfter=network.target network-online.target\n\n[Service]\nType=simple\nExecStart=" + systemdQuote(bin) + " daemon\nEnvironment=" + strconv.Quote("HEV_CONFIG="+strings.ReplaceAll(config, "%", "%%")) + "\nEnvironment=" + strconv.Quote("PATH="+strings.ReplaceAll(os.Getenv("PATH"), "%", "%%")) + "\nRestart=on-failure\nRestartSec=5\nKillMode=process\n\n[Install]\nWantedBy=default.target\n"
 	previous, _ := os.ReadFile(path)
 	changed := !bytes.Equal(previous, []byte(unit))
 	if changed {
