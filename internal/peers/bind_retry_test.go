@@ -117,13 +117,12 @@ func TestListenerBindRetryPermanentFailure(t *testing.T) {
 	var logs bytes.Buffer
 	attempts := 0
 	failed := make(chan struct{})
-	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	logger := slog.New(bindFailureHandler{Handler: slog.NewTextHandler(&logs, nil), failed: failed})
 	stop, err := startListener(context.Background(), NetworkConfig{Listen: "unused", Token: strings.Repeat("x", 32)}, func(context.Context, string, string) (net.Listener, error) {
 		attempts++
 		if attempts == 1 {
 			return nil, syscall.EADDRNOTAVAIL
 		}
-		close(failed)
 		return nil, errors.New("private-bind-value")
 	}, time.Millisecond, logger)
 	if err != nil {
@@ -142,4 +141,18 @@ func TestListenerBindRetryPermanentFailure(t *testing.T) {
 	if !strings.Contains(logs.String(), "endpoint disabled") || strings.Contains(logs.String(), "private-bind-value") {
 		t.Fatalf("unsafe or missing failure log: %s", logs.String())
 	}
+}
+
+// Signal only after the terminal log is written, before the test cancels shutdown.
+type bindFailureHandler struct {
+	slog.Handler
+	failed chan struct{}
+}
+
+func (h bindFailureHandler) Handle(ctx context.Context, r slog.Record) error {
+	err := h.Handler.Handle(ctx, r)
+	if r.Message == "peers listener bind failed; endpoint disabled" {
+		close(h.failed)
+	}
+	return err
 }
