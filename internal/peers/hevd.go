@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -119,20 +122,71 @@ func (e *Engine) Handler(token string) http.Handler {
 }
 
 // StartListener is disabled unless listen is explicitly configured. The caller owns shutdown.
+// An address not assigned yet is retried in the background so capture can start.
 func StartListener(ctx context.Context, cfg NetworkConfig) (func(), error) {
+	listen := func(ctx context.Context, network, address string) (net.Listener, error) {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return (&net.ListenConfig{}).Listen(ctx, network, address)
+	}
+	return startListener(ctx, cfg, listen, time.Second, slog.Default())
+}
+
+func bindAddressUnavailable(err error) bool {
+	// Winsock reports WSAEADDRNOTAVAIL rather than the portable errno.
+	return errors.Is(err, syscall.EADDRNOTAVAIL) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10049))
+}
+
+func startListener(parent context.Context, cfg NetworkConfig, listen func(context.Context, string, string) (net.Listener, error), delay time.Duration, logger *slog.Logger) (func(), error) {
 	if cfg.Listen == "" {
 		return func() {}, nil
 	}
 	if len(cfg.Token) < 32 {
 		return nil, fmt.Errorf("peers listener requires a token of at least 32 characters")
 	}
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
+	ctx, cancel := context.WithCancel(parent)
+	// Keep malformed addresses, occupied ports and permission failures synchronous.
+	ln, err := listen(ctx, "tcp", cfg.Listen)
+	if err != nil && !bindAddressUnavailable(err) {
+		cancel()
 		return nil, err
 	}
 	srv := &http.Server{Handler: New().Handler(cfg.Token), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	done := make(chan struct{})
-	go func() { _ = srv.Serve(ln); close(done) }()
+	go func() {
+		defer close(done)
+		if err != nil {
+			logger.Warn("peers listener waiting for bind address; capture continues")
+		}
+		for err != nil {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			ln, err = listen(ctx, "tcp", cfg.Listen)
+			if err != nil && !bindAddressUnavailable(err) {
+				// Do not log raw bind errors: they can contain local configuration data.
+				if ctx.Err() == nil {
+					logger.Error("peers listener bind failed; endpoint disabled")
+				}
+				return
+			}
+			if delay < 30*time.Second {
+				delay = min(delay*2, 30*time.Second)
+			}
+		}
+		if ctx.Err() != nil {
+			ln.Close()
+			return
+		}
+		logger.Info("peers listener bound")
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("peers listener stopped unexpectedly")
+		}
+	}()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -140,7 +194,7 @@ func StartListener(ctx context.Context, cfg NetworkConfig) (func(), error) {
 		case <-done:
 		}
 	}()
-	return func() { drainServer(srv, listenerDrain); <-done }, nil
+	return func() { cancel(); drainServer(srv, listenerDrain); <-done }, nil
 }
 
 // listenerDrain bounds how long stopping the listener waits for requests in

@@ -214,6 +214,9 @@ func TestSystemdUnitKillsOnlyTheDaemon(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(path)
 	unit := string(raw)
+	if !strings.Contains(unit, "\nAfter=network.target network-online.target\n") || strings.Contains(unit, "tailscaled.service") {
+		t.Fatalf("incorrect user unit ordering:\n%s", unit)
+	}
 	if strings.Count(unit, "KillMode=") != 1 || !strings.Contains(unit, "\nKillMode=process\n") {
 		t.Fatalf("unit does not stop hevd alone:\n%s", unit)
 	}
