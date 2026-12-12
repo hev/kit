@@ -112,6 +112,9 @@ func TestPrefixVolumePruneKeepsProtectedAndAttachedVolumes(t *testing.T) {
 		f := &fakeDocker{api: "1.47"}
 		r := systemRunner(t, f)
 		var removed []string
+		r.DiskFree = func(string) (uint64, error) {
+			return 100 + uint64(len(removed))*10, nil
+		}
 		r.SystemExec = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
 			switch {
 			case slices.Equal(args, []string{"system", "df", "-v"}):
@@ -144,6 +147,10 @@ func TestPrefixVolumePruneKeepsProtectedAndAttachedVolumes(t *testing.T) {
 		rep, err := r.RunSystem(context.Background(), Config{PruneVolumePrefixes: []string{"cache-"}}, dryRun)
 		if err != nil || len(rep.Errors) > 0 {
 			t.Fatalf("unexpected errors: %v %v", rep.Errors, err)
+		}
+		wantFreed := int64(len(removed)) * 10
+		if rep.BytesFreed != wantFreed || rep.Docker.BytesFreed != wantFreed {
+			t.Fatalf("reclaimed bytes: pass=%d Docker=%d, want %d", rep.BytesFreed, rep.Docker.BytesFreed, wantFreed)
 		}
 		var volumes, batches int
 		for _, action := range rep.Docker.Actions {
@@ -229,6 +236,43 @@ func TestRegistryGCOnlyRunsConfiguredRunningContainers(t *testing.T) {
 		if _, err := r.RunSystem(context.Background(), cfg, dryRun); err == nil {
 			t.Fatal("invalid target should stop before invoking Docker")
 		}
+	}
+}
+
+// The net disk gain supplements Docker totals when registry GC runs. A
+// concurrent writer can erase the gain without erasing Docker's own totals.
+func TestSystemRegistryGCReclaimedBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		after    uint64
+		reported string
+		want     int64
+	}{
+		{"net gain", 900, "1B", 800},
+		{"no change", 100, "1B", 4},
+		{"net loss", 1, "1B", 4},
+		{"net loss without totals", 1, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDocker{api: "1.47", reclaimed: tc.reported}
+			r := systemRunner(t, f)
+			free := uint64(100)
+			r.DiskFree = func(string) (uint64, error) { return free, nil }
+			r.SystemExec = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+				switch {
+				case len(args) > 1 && args[0] == "container" && args[1] == "inspect":
+					return []byte("/cache true\n"), nil
+				case args[0] == "exec":
+					free = tc.after
+					return nil, nil
+				}
+				return f.exec(ctx, cmd, args...)
+			}
+			rep, err := r.RunSystem(context.Background(), Config{RegistryGCContainers: []string{"cache"}}, false)
+			if err != nil || len(rep.Errors) > 0 || rep.FreeBytesAfter != tc.after || rep.BytesFreed != tc.want || rep.Docker.BytesFreed != tc.want {
+				t.Fatalf("want %d bytes reclaimed: %+v (%v)", tc.want, rep, err)
+			}
+		})
 	}
 }
 

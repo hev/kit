@@ -11,6 +11,8 @@ const (
 	SystemHelperPath = "/usr/local/sbin/hev-hygiene-system"
 	// SystemHevBinary is the root-owned hev binary the wrapper and timer run.
 	SystemHevBinary = "/usr/local/bin/hev"
+	// SystemConfigPath is the root configuration read by system hygiene.
+	SystemConfigPath = "/root/.hev/config.toml"
 	// DefaultSystemUser is the unprivileged account allowed to run the helper.
 	DefaultSystemUser = "hev"
 )
@@ -117,8 +119,18 @@ Unit=hev-hygiene-system.service
 WantedBy=timers.target
 `
 
+const systemConfigTemplate = `# Merge this section into an existing configuration.
+[hygiene]
+# Maximum time for each Docker disk usage query.
+# docker_df_timeout = "2m"
+# Optional prefixes for unused, nonpersistent named cache volumes.
+# prune_volume_prefixes = ["buildx_buildkit_"]
+# Optional registry containers. Disable all writers to registry storage before enabling GC.
+# registry_gc_containers = ["layer-build-cache"]
+`
+
 // SystemUnits returns the reviewed Linux install templates for the system
-// hygiene helper, sudoers rule and systemd timer, for the given user.
+// hygiene helper, sudoers rule, systemd units and root config.
 func SystemUnits(user string) ([]UnitFile, error) {
 	if err := ValidateSystemUser(user); err != nil {
 		return nil, err
@@ -128,5 +140,6 @@ func SystemUnits(user string) ([]UnitFile, error) {
 		{Path: "/etc/sudoers.d/hev-hygiene-system", Mode: "0440", Content: strings.ReplaceAll(sudoersTemplate, "{{USER}}", user)},
 		{Path: "/etc/systemd/system/hev-hygiene-system.service", Mode: "0644", Content: serviceTemplate},
 		{Path: "/etc/systemd/system/hev-hygiene-system.timer", Mode: "0644", Content: timerTemplate},
+		{Path: SystemConfigPath, Mode: "0600", Content: systemConfigTemplate},
 	}, nil
 }

@@ -96,6 +96,8 @@ type Report struct {
 	Steps   []string `json:"steps,omitempty"`
 	// RolledBack is set when a failed restart put the previous build back.
 	RolledBack bool `json:"rolled_back,omitempty"`
+	// InstalledExecutable is the build selected after a successful switch.
+	InstalledExecutable string `json:"-"`
 }
 
 func (r *Report) step(format string, args ...any) {
@@ -342,6 +344,7 @@ func (u *Updater) restart(ctx context.Context, r *Report) error {
 // afterSwitch refreshes skills and runs the host's own hooks. Neither undoes
 // the update: the binary is good and running; what failed is reported.
 func (u *Updater) afterSwitch(ctx context.Context, r *Report, bin, from, to, channel string) {
+	r.InstalledExecutable = bin
 	if u.SyncSkills != nil {
 		if err := u.SyncSkills(ctx, bin); err != nil {
 			r.step("bundled skills not refreshed: %v", err)
