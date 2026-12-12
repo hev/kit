@@ -287,6 +287,11 @@ func deliverByInterrupt(store steer.Store, id string, interrupt func() error) er
 	if err := interrupt(); err != nil {
 		_, _ = store.Update(id, func(m *steer.Message) {
 			if m.State == steer.Injected && m.Injected != nil && m.Injected.Event == "interrupt" {
+				// Keep the failure when rolling back the transient injection.
+				m.Failures = append(m.Failures, steer.Mark{At: time.Now().UTC(), Event: "interrupt", By: "dispatch"})
+				if len(m.Failures) > 1000 {
+					m.Failures = m.Failures[len(m.Failures)-1000:]
+				}
 				m.State, m.Injected = steer.Queued, nil
 			}
 		})
