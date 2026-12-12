@@ -126,3 +126,28 @@ func TestConfigLoadKeepsKnownSettingsAndRefusesUnknownSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestCandidateEffortRequiresConcreteModelAndCompatibleHarness(t *testing.T) {
+	for _, tc := range []struct{ value, h, m, e string }{
+		{"codex", "codex", "", ""}, {"claude/opus", "claude", "opus", ""},
+		{"agy/neon/high", "agy", "neon", "high"}, {"codex/gpt-6.3-astra/persistent", "codex", "gpt-6.3-astra", "persistent"},
+	} {
+		h, m, e, ok := Candidate(tc.value)
+		if !ok || h != tc.h || m != tc.m || e != tc.e {
+			t.Errorf("%s parsed as %q %q %q (%v)", tc.value, h, m, e, ok)
+		}
+	}
+	for _, value := range []string{"codex/m/bogus", "codex//high", "codex/auto/high", "codex/m/", "codex/m/high/max", "claude/opus/persistent", "agy/m/persistent", "grok/m/persistent", "pi/m/persistent", "opencode/m/persistent", "auto/m/persistent", "codex/m/private-secret"} {
+		for _, fallback := range []bool{false, true} {
+			c := validConfig("https://example.org/v1/choose")
+			if fallback {
+				c.Fallback = value
+			} else {
+				c.Candidates = []string{value}
+			}
+			if err := c.Validate(); err == nil || strings.Contains(err.Error(), "private-secret") {
+				t.Errorf("unsafe or missing validation error for %q (fallback %v)", value, fallback)
+			}
+		}
+	}
+}

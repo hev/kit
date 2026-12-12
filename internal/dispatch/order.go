@@ -26,7 +26,7 @@ type Order struct {
 	Base        string        `json:"base"`
 	Harness     string        `json:"harness"`
 	Model       string        `json:"model,omitempty"`
-	Effort      string        `json:"effort,omitempty"` // low|medium|high|xhigh|max; empty is the harness default
+	Effort      string        `json:"effort,omitempty"` // low|medium|high|xhigh|max|persistent; empty is the harness default
 	Validation  string        `json:"validation"`
 	Reply       string        `json:"reply,omitempty"`
 	Issue       string        `json:"issue,omitempty"`
@@ -319,7 +319,7 @@ func Parse(text string) (Order, error) {
 	if _, ok := harness.DispatchFor(o.Harness); !ok && o.Harness != "auto" {
 		return o, fmt.Errorf("invalid harness")
 	}
-	if err := checkEffort(o.Effort); err != nil {
+	if err := checkEffort(o.Harness, o.Effort); err != nil {
 		return o, err
 	}
 	if o.Validation != "none" && o.Validation != "browser" {

@@ -3,6 +3,7 @@ package dispatch
 import (
 	"fmt"
 	"github.com/BurntSushi/toml"
+	"github.com/hev/kit/internal/harness"
 	"github.com/hev/kit/internal/hevpaths"
 	"github.com/hev/kit/internal/trace"
 	"github.com/hev/kit/internal/workspace"
@@ -216,6 +217,9 @@ func loadConfig(path, host string, target bool) (Config, error) {
 				fmt.Fprintln(os.Stderr, "warning: no legacy target cap found; using default cap; set top-level cap in the target default config")
 			}
 		}
+	}
+	if err := harness.CheckEffort(c.Validation.Harness, c.Validation.Effort); err != nil {
+		return c, fmt.Errorf("validation: %w", err)
 	}
 	for _, chain := range []FallbackChain{c.Fallbacks, c.Orchestrate.Fallbacks, c.Orchestrate.Follow.Fallbacks, c.LegacyExpedite.Fallbacks} {
 		if err := chain.validate(); err != nil {
