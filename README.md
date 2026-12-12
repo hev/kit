@@ -121,8 +121,8 @@ semantic search on [hev layer](https://hevlayer.com).
 ## Coordination
 
 - **Separate workspaces:** A workspace binds subscriptions, authentication, a
-  home folder, and a private network/cluster — keeping client and personal
-  contexts cleanly isolated.
+  home folder, and a private network/cluster — great for separating your work
+  and personal projects and subscriptions.
 - **Live peers (`hev peers`, `hev close`):** Native Go discovery across tmux
   sessions and dispatch runs. Agents see who is working in which repo/branch,
   inspect state with `hev peers read`, coordinate with `hev peers send`, and
