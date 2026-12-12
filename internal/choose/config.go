@@ -26,10 +26,13 @@ type Config struct {
 
 var modelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$`)
 
-func Candidate(value string) (name, model string, valid bool) {
-	name, model, hasModel := strings.Cut(value, "/")
+func Candidate(value string) (name, model, effort string, valid bool) {
+	name, rest, hasModel := strings.Cut(value, "/")
+	model, effort, hasEffort := strings.Cut(rest, "/")
 	_, supported := harness.DispatchFor(name)
-	return name, model, supported && (!hasModel || (model != "auto" && modelID.MatchString(model)))
+	return name, model, effort, supported &&
+		(!hasModel || (model != "auto" && modelID.MatchString(model))) &&
+		(!hasEffort || (effort != "" && harness.CheckEffort(name, effort) == nil))
 }
 
 func (c Config) duration() (time.Duration, error) {
@@ -56,13 +59,13 @@ func (c Config) Validate() error {
 		return errors.New("choose.candidates must contain at least one candidate")
 	}
 	for _, value := range c.Candidates {
-		if _, _, ok := Candidate(value); !ok {
-			return errors.New("choose.candidates contains an invalid harness or model")
+		if _, _, _, ok := Candidate(value); !ok {
+			return errors.New("choose.candidates contains an invalid harness, model or effort (persistent requires codex)")
 		}
 	}
 	if c.Fallback != "" {
-		if _, _, ok := Candidate(c.Fallback); !ok {
-			return errors.New("choose.fallback must be a valid harness or harness/model")
+		if _, _, _, ok := Candidate(c.Fallback); !ok {
+			return errors.New("choose.fallback must be a valid harness[/model[/effort]] (persistent requires codex)")
 		}
 	}
 	return nil

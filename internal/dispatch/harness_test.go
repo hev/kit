@@ -21,11 +21,14 @@ func TestParseOrderAgyHarnessAndEffort(t *testing.T) {
 		t.Fatalf("%+v", o)
 	}
 	for _, e := range Efforts {
+		if e == "persistent" {
+			continue
+		}
 		if o, err := Parse(agyOrder("effort: " + e + "\n")); err != nil || o.Effort != e {
 			t.Fatalf("effort %s: %+v %v", e, o, err)
 		}
 	}
-	// Effort applies to every harness, and is optional.
+	// Other effort levels remain optional across harnesses.
 	if o, err := Parse(strings.Replace(agyOrder("effort: xhigh\n"), "harness: agy", "harness: claude", 1)); err != nil || o.Effort != "xhigh" {
 		t.Fatalf("%+v %v", o, err)
 	}
@@ -172,5 +175,40 @@ func TestDetectCallerAgy(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-9")
 	if c := DetectCaller(); c.Harness != "agy" || c.HarnessSession != "conv-9" {
 		t.Fatalf("%+v", c)
+	}
+}
+
+func TestPersistentRequiresCodexAtEveryTarget(t *testing.T) {
+	for _, name := range []string{"codex", "claude", "agy", "grok", "pi", "opencode", "auto"} {
+		t.Run(name, func(t *testing.T) {
+			check := func(where string, err error, auto bool) {
+				want := name == "codex" || (auto && name == "auto")
+				if (err == nil) != want {
+					t.Errorf("%s: accepted = %v, want %v: %v", where, err == nil, want, err)
+				}
+				if err != nil && slices.Contains(Harnesses, name) && !strings.Contains(err.Error(), "persistent requires codex") {
+					t.Errorf("%s: unclear error %v", where, err)
+				}
+			}
+			fields := "harness: " + name + "\neffort: persistent\n"
+			_, err := Parse(strings.Replace(agyOrder(""), "harness: agy\n", fields, 1))
+			check("order", err, true)
+			_, err = ParseOrchestrator("---\nkind: orchestrator\nname: follow\ngoal: ship\n" + fields + "reply: foh-kit\nmanages:\n  runs: mine\n---\nBrief.\n")
+			check("orchestrator", err, true)
+			_, err = Parse(agyOrder("fallbacks: [claude, " + name + "/m/persistent]\n"))
+			check("fallback", err, false)
+			check("validator", CheckValidator(Order{}, ValidationConfig{Harness: name, Effort: "persistent"}, true), false)
+			path := filepath.Join(t.TempDir(), "dispatch.toml")
+			if err := os.WriteFile(path, []byte("[validation]\nharness='"+name+"'\neffort='persistent'\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = Load(path)
+			check("validation config", err, false)
+		})
+	}
+	args := harnessArgs("codex", "gpt-6.3-astra", "persistent", "prompt")
+	i := slices.Index(args, `model_reasoning_effort="persistent"`)
+	if i < 1 || args[i-1] != "-c" {
+		t.Fatalf("missing quoted effort override: %q", args)
 	}
 }

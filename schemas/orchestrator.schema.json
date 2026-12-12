@@ -4,6 +4,14 @@
   "title": "Orchestrator frontmatter",
   "type": "object",
   "additionalProperties": false,
+  "if": {
+    "required": ["effort"],
+    "properties": {"effort": {"const": "persistent"}}
+  },
+  "then": {
+    "required": ["harness"],
+    "properties": {"harness": {"enum": ["codex", "auto"]}}
+  },
   "required": [
     "kind",
     "name",
@@ -53,9 +61,10 @@
         "codex",
         "claude",
         "agy",
-        "grok"
+        "grok",
+        "auto"
       ],
-      "default": "codex"
+      "default": "agy"
     },
     "effort": {
       "description": "Harness reasoning effort; omitted leaves the harness default.",
@@ -64,7 +73,8 @@
         "medium",
         "high",
         "xhigh",
-        "max"
+        "max",
+        "persistent"
       ]
     },
     "idle": {

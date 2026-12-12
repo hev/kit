@@ -116,22 +116,22 @@ func TestOrchestratorAutoKeepsPinnedHarnessAndRecordsRoundChoice(t *testing.T) {
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request choose.RouteRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
-			!slices.Equal(request.Candidates, []string{"claude/opus"}) || !strings.Contains(request.Prompt, s.Goal) {
+			!slices.Equal(request.Candidates, []string{"claude/opus/high"}) || !strings.Contains(request.Prompt, s.Goal) {
 			t.Errorf("unexpected orchestrator route request: %+v", request)
 		}
-		fmt.Fprint(w, `{"choice":"claude/opus","model":"hev-choose"}`)
+		fmt.Fprint(w, `{"choice":"claude/opus/high","model":"hev-choose"}`)
 	}))
 	defer endpoint.Close()
 	path := filepath.Join(t.TempDir(), "config.toml")
 	t.Setenv("HEV_CONFIG", path)
-	if err := os.WriteFile(path, fmt.Appendf(nil, "[choose]\nenabled=true\nendpoint=%q\ncandidates=['codex/gpt-5','claude/opus']\n", endpoint.URL+"/v1/choose"), 0600); err != nil {
+	if err := os.WriteFile(path, fmt.Appendf(nil, "[choose]\nenabled=true\nendpoint=%q\ncandidates=['codex/gpt-5','claude/opus/high']\n", endpoint.URL+"/v1/choose"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	s.Harness, s.Model = "claude", "auto"
 	round := t.TempDir()
 	st := &OrchestratorState{}
 	d := OrchestratorDriver{Session: func(_ context.Context, spec OrchestratorSpec, dir string, p OrchestratorPacket) error {
-		if spec.Harness != "claude" || spec.Model != "opus" || p.Spec.Model != "opus" {
+		if spec.Harness != "claude" || spec.Model != "opus" || p.Spec.Model != "opus" || spec.Effort != "high" || p.Spec.Effort != "high" {
 			t.Fatalf("orchestrator launched with unresolved target: %s/%s", spec.Harness, spec.Model)
 		}
 		return os.WriteFile(filepath.Join(dir, "checkpoint.md"), []byte("Review complete."), 0600)
@@ -141,7 +141,56 @@ func TestOrchestratorAutoKeepsPinnedHarnessAndRecordsRoundChoice(t *testing.T) {
 	}
 	var result ChoiceProvenance
 	if err := readJSON(filepath.Join(round, "routing.json"), &result); err != nil ||
-		result.ChosenBy != "hev-choose" || result.ChooseChoice != "claude/opus" || result.ChooseFallback {
+		result.ChosenBy != "hev-choose" || result.ChooseChoice != "claude/opus/high" || result.ChooseFallback {
 		t.Fatalf("unexpected round routing metadata: %+v, %v", result, err)
+	}
+}
+
+func TestAutoEffortFiltersPinsAndInheritsOnlyWhenUnset(t *testing.T) {
+	for _, tc := range []struct {
+		pin, want  string
+		candidates []string
+	}{
+		{"", "persistent", []string{"codex/astra/persistent", "claude", "codex/astra/high", "codex"}},
+		{"persistent", "persistent", []string{"codex/astra/persistent", "codex"}},
+		{"high", "high", []string{"claude", "codex/astra/high", "codex"}},
+	} {
+		t.Run("pin-"+tc.pin, func(t *testing.T) {
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req choose.RouteRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !slices.Equal(req.Candidates, tc.candidates) {
+					t.Errorf("sent %v, want %v: %v", req.Candidates, tc.candidates, err)
+				}
+				fmt.Fprintf(w, `{"choice":%q}`, tc.candidates[0])
+			}))
+			defer endpoint.Close()
+			path := filepath.Join(t.TempDir(), "config.toml")
+			t.Setenv("HEV_CONFIG", path)
+			if err := os.WriteFile(path, fmt.Appendf(nil, "[choose]\nenabled=true\nendpoint=%q\ncandidates=['codex/astra/persistent','claude','codex/astra/high','codex','codex/other']\n", endpoint.URL+"/v1/choose"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			m := Meta{Order: Order{Harness: "auto", Model: "astra", Effort: tc.pin}}
+			resolveOrderChoice(&m, "# Task")
+			if m.ChoiceProvenance == nil || m.ChooseFallback || m.ChooseChoice != tc.candidates[0] || m.Effort != tc.want || m.Model != "astra" {
+				t.Fatalf("unexpected resolution: %s/%s/%s %+v", m.Harness, m.Model, m.Effort, m.ChoiceProvenance)
+			}
+		})
+	}
+}
+
+func TestPersistentAutoFallbackNeverUsesIncompatibleOrchestratorDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	t.Setenv("HEV_CONFIG", path)
+	for _, cfg := range []string{"", "[choose]\nenabled=true\nendpoint='https://example.org/v1/choose'\ncandidates=['agy']\nfallback='claude'\n"} {
+		if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, p := resolveChoice(t.Context(), FallbackTarget{"auto", "auto", "persistent"}, DefaultOrchestratorHarness, "task")
+		if got != (FallbackTarget{"codex", "", "persistent"}) || !p.ChooseFallback {
+			t.Fatalf("incompatible fallback: %+v %+v", got, p)
+		}
+	}
+	if got := launchConfirmation("run", Meta{Order: Order{Harness: "codex", Model: "private/high"}}); strings.Contains(got, "private") {
+		t.Fatal("explicit slash model leaked")
 	}
 }

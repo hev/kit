@@ -79,7 +79,7 @@ func CheckValidator(o Order, v ValidationConfig, allow bool) error {
 	if _, ok := harness.DispatchFor(v.Harness); !ok {
 		return fmt.Errorf("invalid validation harness %q", v.Harness)
 	}
-	if e := checkEffort(v.Effort); e != nil {
+	if e := checkEffort(v.Harness, v.Effort); e != nil {
 		return fmt.Errorf("validation: %w", e)
 	}
 	if !allow && o.Model == v.Model && (o.Model != "" || o.Harness == v.Harness) {

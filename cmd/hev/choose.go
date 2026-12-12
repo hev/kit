@@ -72,7 +72,7 @@ func newChooseCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&mode, "mode", "route", "Request mode (route or tool_guard)")
-	cmd.Flags().StringSliceVar(&candidates, "candidates", nil, "Override routing candidates")
+	cmd.Flags().StringSliceVar(&candidates, "candidates", nil, "Override routing candidates (harness[/model[/effort]])")
 	cmd.Flags().StringVar(&rules, "rules", "", "Override the configured routing rules")
 	cmd.Flags().StringVar(&extra, "context", "", "Additional context for the gateway")
 	cmd.Flags().StringVar(&tool, "tool", "", "Tool name for tool_guard")

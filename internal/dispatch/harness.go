@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/hev/kit/internal/harness"
 )
@@ -25,7 +24,7 @@ func (f FallbackChain) validate() error {
 		if _, ok := harness.DispatchFor(t.Harness); !ok {
 			return fmt.Errorf("fallbacks[%d]: invalid harness %q", i, t.Harness)
 		}
-		if err := checkEffort(t.Effort); err != nil {
+		if err := checkEffort(t.Harness, t.Effort); err != nil {
 			return fmt.Errorf("fallbacks[%d]: %w", i, err)
 		}
 	}
@@ -44,14 +43,14 @@ var Harnesses = []string{"codex", "claude", "agy", harness.Grok}
 
 // Efforts are the reasoning-effort levels an order, orchestrator or
 // validation config may name.
-var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
+var Efforts = harness.Efforts
 
-// checkEffort accepts an empty effort (the harness default) or one of Efforts.
-func checkEffort(e string) error {
-	if e != "" && !slices.Contains(Efforts, e) {
-		return fmt.Errorf("invalid effort %q: want low, medium, high, xhigh or max", e)
+// Auto may defer the harness constraint until routing.
+func checkEffort(name, effort string) error {
+	if name == "auto" {
+		name = harness.Codex
 	}
-	return nil
+	return harness.CheckEffort(name, effort)
 }
 
 // harnessArgs builds one non-interactive harness launch, with the prompt last.
