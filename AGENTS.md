@@ -36,8 +36,8 @@ Dispatch hosts run other agents' live tmux sessions and the operator's real conf
 
 ## Branches
 
-- Branches for a train (`v0.x`) take the train forward with an ordinary merge
-  commit (`git merge origin/v0.x`).
+- Trunk-based development on `main`: all PRs target `main`. Bring a branch up
+  to date with an ordinary merge commit (`git merge origin/main`).
 - Never rebase or force-push a published branch unless the order says so.
 
 ## Where things go

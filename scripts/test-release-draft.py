@@ -152,57 +152,81 @@ class ReleaseDraftTest(unittest.TestCase):
         with self.assertRaises(rd.DraftError):
             rd.render(self.git, version="0.7")
 
-    def test_train_branch_versions(self):
+    def test_main_branch_versions_and_refusals(self):
         r = self.repo
-        self.assertEqual(rd.train_line("v0.7"), (0, 7))
-        for name in ("main", "release/v0.7", "v0.7.0", "train/v0.7-docs", None):
-            self.assertIsNone(rd.train_line(name))
-        # The train opens: v0.7 from main. Features merge into it, not main.
-        r.git("branch", "v0.7")
-        r.git("checkout", "-q", "v0.7")
-        r.commit("Composable context (#209)", {"internal/context/c.go": "package context\n"})
-        d = rd.render(self.git, branch="v0.7")
-        self.assertEqual((d.version, d.base), ("0.7.0", "v0.6.2"))
-        self.assertIn("#209", d.body)
-        self.assertIn("#183", d.body)  # merged to main before the train branch opened
-        self.assertIn("to `v0.7`", d.body)
-        with self.assertRaisesRegex(rd.DraftError, "not on train branch v0.7"):
-            rd.render(self.git, branch="v0.7", version="0.8.0")
-        # 0.7.0 ships from v0.7; the same branch carries 0.7.Z patches.
-        r.git("tag", "v0.7.0")
-        d = rd.render(self.git, branch="v0.7")
-        self.assertEqual((d.version, d.entries, d.declared), ("0.7.1", 0, False))
-        r.commit("fix: context loses a recipe (#230)", {"internal/context/c.go": "package context // x\n"})
-        d = rd.render(self.git, branch="v0.7")
-        self.assertEqual((d.version, d.base, d.entries), ("0.7.1", "v0.7.0", 1))
-        # A notes file in another line does not pull the patch line onto it.
-        r.commit("0.8 notes", {"releases/v0.8.0.md": "## Next\n"})
-        self.assertEqual(rd.render(self.git, branch="v0.7").version, "0.7.1")
-        # The next train opens from the 0.7.0 tag.
-        r.git("checkout", "-q", "-b", "v0.8", "v0.7.0")
-        self.assertEqual(rd.render(self.git, branch="v0.8").version, "0.8.0")
+        self.assertEqual(rd.validate_branch("main"), "main")
+        self.assertIsNone(rd.validate_branch(None))
+        for bad in ("v0.7", "v0.9", "release/v0.7", "main\n", "feature", ""):
+            with self.assertRaises(rd.DraftError):
+                rd.validate_branch(bad)
+            with self.assertRaises(rd.DraftError):
+                rd.render(self.git, branch=bad)
 
-    def test_apply_needs_a_train_branch_and_skips_an_idle_line(self):
+        # Latest tag on main is v0.6.2 -> next minor is 0.7.0.
+        d = rd.render(self.git, branch="main")
+        self.assertEqual((d.version, d.base), ("0.7.0", "v0.6.2"))
+        self.assertIn("to `main`", d.body)
+
+        # Tag v0.8.0 on main -> next minor is 0.9.0; explicit --version allows a patch.
+        r.git("tag", "v0.8.0")
+        d = rd.render(self.git, branch="main")
+        self.assertEqual((d.version, d.base, d.entries, d.declared), ("0.9.0", "v0.8.0", 0, False))
+
+        r.commit("fix: patch on main (#230)", {"internal/context/c.go": "package context\n"})
+        d_minor = rd.render(self.git, branch="main")
+        self.assertEqual((d_minor.version, d_minor.base, d_minor.entries), ("0.9.0", "v0.8.0", 1))
+        d_patch = rd.render(self.git, branch="main", version="0.8.1")
+        self.assertEqual((d_patch.version, d_patch.base, d_patch.entries), ("0.8.1", "v0.8.0", 1))
+
+        # A patch notes file declares the patch version until tagged.
+        r.commit("Notes for 0.8.1 (#231)", {"releases/v0.8.1.md": "## Fixes\n"})
+        self.assertEqual(rd.render(self.git, branch="main").version, "0.8.1")
+        r.git("tag", "v0.8.1")
+        self.assertEqual(rd.render(self.git, branch="main").version, "0.9.0")
+
+    def test_apply_requires_main_and_skips_idle_main(self):
         r = self.repo
-        quiet = (io.StringIO(), io.StringIO())
-        with redirect_stdout(quiet[0]), redirect_stderr(quiet[1]):
-            self.assertEqual(rd.main(["--repo-dir", str(r.root), "--apply"], gh=no_gh), 1)
-        self.assertIn("needs --branch vX.Y", quiet[1].getvalue())
-        r.git("branch", "v0.7")
-        r.git("tag", "v0.7.0", "v0.7")
+        for bad_args in (
+            ["--repo-dir", str(r.root), "--apply"],
+            ["--repo-dir", str(r.root), "--branch", "v0.9", "--apply"],
+            ["--repo-dir", str(r.root), "--branch", "v0.9"],
+            ["--repo-dir", str(r.root), "--branch", "feature", "--print-version"],
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(rd.main(bad_args, gh=no_gh), 1, bad_args)
+            self.assertIn("main", err.getvalue())
+
+        # Idle main right at a release tag skips writing an empty draft.
+        r.git("tag", "v0.8.0", "main")
         err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
-            self.assertEqual(rd.main(["--repo-dir", str(r.root), "--ref", "v0.7", "--branch", "v0.7", "--apply"],
+            self.assertEqual(rd.main(["--repo-dir", str(r.root), "--ref", "main", "--branch", "main", "--apply"],
                                      gh=no_gh), 0)
         self.assertIn("no draft written", err.getvalue())
+
+        # Once a commit lands on main, --apply targets main's commit for v0.9.0 (or explicit patch).
         gh = FakeGH()
-        r.git("checkout", "-q", "v0.7")
-        r.commit("fix: a patch (#240)", {"pkg/p.go": "package p\n"})
+        r.commit("feat: trunk work (#240)", {"pkg/p.go": "package p\n"})
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(rd.main(["--repo-dir", str(r.root), "--ref", "v0.7", "--branch", "v0.7", "--apply"],
+            self.assertEqual(rd.main(["--repo-dir", str(r.root), "--ref", "main", "--branch", "main", "--apply"],
                                      gh=gh), 0)
-        self.assertEqual([x["tag_name"] for x in gh.releases], ["v0.7.1"])
-        self.assertEqual(gh.releases[0]["target_commitish"], r.git("rev-parse", "v0.7"))
+        self.assertEqual([x["tag_name"] for x in gh.releases], ["v0.9.0"])
+        self.assertEqual(gh.releases[0]["target_commitish"], r.git("rev-parse", "main"))
+
+        # Explicit --version override for a patch on main.
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(rd.main(["--repo-dir", str(r.root), "--ref", "main", "--branch", "main",
+                                      "--version", "0.8.1", "--apply"], gh=gh), 0)
+        self.assertEqual([x["tag_name"] for x in gh.releases], ["v0.9.0", "v0.8.1"])
+
+    def test_release_draft_workflow_targets_main(self):
+        wf = (HERE.parent / ".github" / "workflows" / "release-draft.yml").read_text()
+        code = "\n".join(l for l in wf.splitlines() if not l.lstrip().startswith("#"))
+        self.assertIn("branches: [main]", code)
+        self.assertNotIn("v[0-9]+.[0-9]+", code)
+        self.assertIn("default: main", code)
+        self.assertIn('if [ "$branch" != "main" ]; then', code)
 
     def test_published_body_at_the_tag(self):
         self.repo.commit("Notes (#211)", {"releases/v0.7.0.md": "## Highlights\n"})

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Render, and with --apply upsert, the draft GitHub release for kit's next version.
 
-The draft is the release train's ledger (the release-train runbook on hev board). Each
-train has a branch vX.Y; features merge into it, and main does not move until
-the release ships. The draft for vX.Y.Z is rendered from the train branch's
+Kit uses trunk-based development on main: all features and fixes merge directly
+into main, and the draft for the next release vX.Y.Z is rendered from main's
 tip and targets that commit. Its body is a pure function of the git tree at
 one commit:
 
@@ -18,8 +17,8 @@ Nothing in the body depends on the clock or on GitHub, so rendering twice from
 the same commit gives the same bytes, and --apply on an unchanged draft is a
 no-op. Without --apply the script only prints; it never calls gh.
 
-  scripts/release-draft.py --ref origin/v0.7 --branch v0.7           # print the body
-  scripts/release-draft.py --ref origin/v0.7 --branch v0.7 --apply   # create or update the draft on hev/kit
+  scripts/release-draft.py --ref origin/main --branch main           # print the body
+  scripts/release-draft.py --ref origin/main --branch main --apply   # create or update the draft on hev/kit
 
 --apply never publishes. It refuses to touch a release that is already
 published, and refuses to guess between two drafts for one version.
@@ -28,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -36,12 +34,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_REPO = "hev/kit"
+MAIN_BRANCH = "main"
 NOTES_DIR = "releases"
 PUBLIC_SITE = "https://hevkit.com"
-VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$", re.ASCII)
 TAG_GLOB = "v[0-9]*.[0-9]*.[0-9]*"
-# A train branch: vX.Y. It carries X.Y.0 and, after it ships, the X.Y.Z patches.
-TRAIN_BRANCH = re.compile(r"^v(\d+)\.(\d+)$")
 
 # Groups in the order they appear in the body. A PR goes in the first group
 # whose rule matches (see classify).
@@ -64,7 +61,7 @@ class DraftError(Exception):
 
 
 def parse_version(text: str) -> tuple[int, int, int]:
-    m = VERSION_RE.match(text.lstrip("v"))
+    m = VERSION_RE.fullmatch(text.lstrip("v"))
     if not m:
         raise DraftError(f"not a release version: {text!r} (want X.Y.Z)")
     return tuple(int(p) for p in m.groups())  # type: ignore[return-value]
@@ -74,10 +71,13 @@ def fmt(v: tuple[int, int, int]) -> str:
     return "%d.%d.%d" % v
 
 
-def train_line(branch: str | None) -> tuple[int, int] | None:
-    """(X, Y) for a train branch vX.Y; None for anything else."""
-    m = TRAIN_BRANCH.match(branch or "")
-    return (int(m.group(1)), int(m.group(2))) if m else None
+def validate_branch(branch: str | None) -> str | None:
+    """Allow None or 'main'; refuse any other branch."""
+    if branch is None:
+        return None
+    if branch != MAIN_BRANCH:
+        raise DraftError(f"{branch!r} is not {MAIN_BRANCH}: release drafts target {MAIN_BRANCH}")
+    return branch
 
 
 # --- git -----------------------------------------------------------------
@@ -88,7 +88,7 @@ class Git:
         self.cwd = cwd
 
     def run(self, *args: str, check: bool = True) -> str:
-        p = subprocess.run(["git", "-C", str(self.cwd), *args], capture_output=True, text=True)
+        p = subprocess.run(["git", "-C", str(self.cwd), *args], capture_output=True, text=True, timeout=60)
         if check and p.returncode != 0:
             raise DraftError(f"git {' '.join(args)}: {p.stderr.strip()}")
         return p.stdout if p.returncode == 0 else ""
@@ -97,14 +97,14 @@ class Git:
         return self.run("rev-parse", "--verify", f"{ref}^{{commit}}").strip()
 
     def tags(self) -> set[str]:
-        return {t for t in self.run("tag", "-l", TAG_GLOB).split() if VERSION_RE.match(t[1:])}
+        return {t for t in self.run("tag", "-l", TAG_GLOB).split() if VERSION_RE.fullmatch(t[1:])}
 
     def base_tag(self, ref: str) -> str | None:
         out = self.run("describe", "--tags", "--abbrev=0", "--match", TAG_GLOB, ref, check=False).strip()
         return out or None
 
     def show(self, ref: str, path: str) -> str | None:
-        p = subprocess.run(["git", "-C", str(self.cwd), "show", f"{ref}:{path}"], capture_output=True)
+        p = subprocess.run(["git", "-C", str(self.cwd), "show", f"{ref}:{path}"], capture_output=True, timeout=60)
         return p.stdout.decode("utf-8") if p.returncode == 0 else None
 
     def ls(self, ref: str, path: str) -> list[str]:
@@ -114,38 +114,28 @@ class Git:
 # --- version ---------------------------------------------------------------
 
 
-def resolve_version(git: Git, ref: str, base: str | None, explicit: str | None,
-                    line: tuple[int, int] | None = None) -> str:
+def resolve_version(git: Git, ref: str, base: str | None, explicit: str | None) -> str:
     """The version this draft is for.
 
-    On a train branch vX.Y (line) the version is always X.Y.Z: explicit must
-    agree; otherwise the lowest untagged releases/vX.Y.Z.md above the
-    base tag (a notes file is how a release is declared), else X.Y.0 for a new
-    train, else the next patch after the base tag when the base is on the
-    line already (X.Y.0 has shipped). Off a train branch (a local run), the
-    lowest declared notes file, else the next minor.
+    An explicit --version override (e.g. for a patch release) wins. Otherwise,
+    the lowest untagged releases/vX.Y.Z.md above the base tag (a notes file is
+    how a specific release such as a patch is declared), else the next minor
+    version X.(Y+1).0 after the latest vX.Y.Z tag reachable from ref.
     """
     if explicit:
-        v = parse_version(explicit)
-        if line and v[:2] != line:
-            raise DraftError(f"version {fmt(v)} is not on train branch v{line[0]}.{line[1]}")
-        return fmt(v)
+        return fmt(parse_version(explicit))
     base_v = parse_version(base) if base else (0, 0, 0)
     tags = git.tags()
     declared = []
     for name in git.ls(ref, NOTES_DIR):
-        m = re.match(r"^v(\d+\.\d+\.\d+)\.md$", Path(name).name)
+        m = re.fullmatch(r"v(\d+\.\d+\.\d+)\.md", Path(name).name, re.ASCII)
         if not m:
             continue
         v = parse_version(m.group(1))
-        if v > base_v and f"v{fmt(v)}" not in tags and (line is None or v[:2] == line):
+        if v > base_v and f"v{fmt(v)}" not in tags:
             declared.append(v)
     if declared:
         return fmt(min(declared))
-    if line:
-        if base_v[:2] == line:
-            return fmt((line[0], line[1], base_v[2] + 1))
-        return fmt((line[0], line[1], 0))
     return fmt((base_v[0], base_v[1] + 1, 0))
 
 
@@ -224,14 +214,15 @@ class Draft:
 
 def render(git: Git, ref: str = "HEAD", version: str | None = None, base: str | None = None,
            branch: str | None = None, repo: str = DEFAULT_REPO) -> Draft:
-    """Render the body for the release on train branch `branch` (vX.Y) from commit `ref`."""
+    """Render the body for the next release on main from commit `ref`."""
+    validate_branch(branch)
     source = git.sha(ref)
     if base is None:
         base = git.base_tag(source)
         if version and base == f"v{fmt(parse_version(version))}":
             # Rendering at the release's own tag (release.yml after publish).
             base = git.base_tag(f"{source}^")
-    version = resolve_version(git, source, base, version, train_line(branch))
+    version = resolve_version(git, source, base, version)
     if base and parse_version(base) >= parse_version(version):
         raise DraftError(f"version {version} is not after base {base}")
     tag = f"v{version}"
@@ -243,7 +234,7 @@ def render(git: Git, ref: str = "HEAD", version: str | None = None, base: str | 
         out.append(notes.strip())
     else:
         out.append(f"> Release notes not written yet. Add `{NOTES_DIR}/{tag}.md` to "
-                   f"{'`' + branch + '`' if branch else 'the train branch'}; "
+                   f"`{branch or MAIN_BRANCH}`; "
                    "the next run of the draft workflow puts it here.")
 
     entries = merge_log(git, base, source)
@@ -289,7 +280,7 @@ def parse_marker(body: str) -> dict | None:
 
 
 def gh_cli(args: list[str], stdin: str | None = None) -> str:
-    p = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True)
+    p = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True, timeout=60)
     if p.returncode != 0:
         raise DraftError(f"gh {' '.join(args[:3])}: {p.stderr.strip()}")
     return p.stdout
@@ -346,9 +337,8 @@ def main(argv: list[str] | None = None, gh=gh_cli) -> int:
     ap.add_argument("--ref", default="HEAD", help="commit to render from (default HEAD)")
     ap.add_argument("--version", help="release version X.Y.Z (default: see resolve_version)")
     ap.add_argument("--base", help="last release tag (default: nearest vX.Y.Z tag reachable from --ref)")
-    ap.add_argument("--branch", default=os.environ.get("KIT_TRAIN_BRANCH"),
-                    help="train branch vX.Y the draft is for (default $KIT_TRAIN_BRANCH); the version is then "
-                         "always X.Y.Z. --apply requires it")
+    ap.add_argument("--branch", default=None,
+                    help="target branch (must be main); --apply requires --branch main")
     ap.add_argument("--repo", default=DEFAULT_REPO)
     ap.add_argument("--repo-dir", default=".", help="git checkout to read (default .)")
     ap.add_argument("--print-version", action="store_true", help="print only the resolved version")
@@ -361,8 +351,9 @@ def main(argv: list[str] | None = None, gh=gh_cli) -> int:
         git = Git(Path(args.repo_dir))
         if args.published and args.apply:
             raise DraftError("--published renders a body for a published release; it never upserts a draft")
-        if args.apply and not train_line(args.branch):
-            raise DraftError("--apply needs --branch vX.Y: a draft is always for a train branch")
+        validate_branch(args.branch)
+        if args.apply and args.branch != MAIN_BRANCH:
+            raise DraftError(f"--apply needs --branch {MAIN_BRANCH}: a draft always targets {MAIN_BRANCH}")
         draft = render(git, args.ref, args.version, args.base, args.branch, args.repo)
         if args.print_version:
             print(draft.version)
@@ -373,8 +364,8 @@ def main(argv: list[str] | None = None, gh=gh_cli) -> int:
         elif not args.apply:
             sys.stdout.write(draft.body)
         if args.apply and not draft.entries and not draft.declared:
-            # A train branch that has not moved since its last tag (a patch
-            # line with nothing on it yet) gets no empty draft.
+            # main has not moved since its last release tag and no notes file
+            # exists yet; skip creating an empty draft.
             print(f"release-draft: nothing merged to {args.branch} since {draft.base} and no notes file; "
                   "no draft written", file=sys.stderr)
         elif args.apply:

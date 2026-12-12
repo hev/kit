@@ -2,9 +2,7 @@ name: ci
 
 on:
   pull_request:
-  # Train branches (vX.Y) get the same CI as main: features merge into them,
-  # and main is fast-forwarded to a release tag on one of them, so the `go`
-  # check main's protection requires must already be green on that commit.
+  # Run CI on main (trunk) and on maintenance branches (vX.Y) if any are ever cut.
   push:
     branches: [main, "v[0-9]+.[0-9]+"]
 
@@ -111,11 +109,10 @@ jobs:
       - name: eval replay preservation checks
         run: python3 scripts/test-replay-eval-corpus.py
 
-      - name: Release train scripts (draft generator, preflight checks, advance, edge builds)
+      - name: Release and edge scripts (draft generator, preflight checks, edge builds)
         run: |
           python3 scripts/test-release-draft.py
           python3 scripts/test-release-check.py
-          python3 scripts/test-release-advance.py
           python3 scripts/test-edge-build.py
 
   # Race test shards. scripts/ci-shards.py owns the package lists, and
@@ -230,9 +227,9 @@ jobs:
       - name: Scoped credential CLI acceptance under default policy
         run: go test -race -count=1 -timeout=3m ./cmd/hev -run '^TestFOHScopedCredentialRefCLI$'
 
-  # Branch protection on main and the trains requires a check named `go`. It
-  # passes only when every Go job above succeeded: a failed, cancelled or
-  # skipped job fails it.
+  # Branch protection on main (and any vX.Y maintenance branch) requires a check
+  # named `go`. It passes only when every Go job above succeeded: a failed,
+  # cancelled or skipped job fails it.
   go:
     name: go
     if: always()

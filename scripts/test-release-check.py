@@ -16,10 +16,6 @@ spec = importlib.util.spec_from_file_location("release_check", HERE / "release-c
 rc = importlib.util.module_from_spec(spec)
 sys.modules["release_check"] = rc
 spec.loader.exec_module(rc)
-spec = importlib.util.spec_from_file_location("release_draft", HERE / "release-draft.py")
-rd = importlib.util.module_from_spec(spec)
-sys.modules["release_draft"] = rd
-spec.loader.exec_module(rd)
 
 
 class ReleaseCheckTest(unittest.TestCase):
@@ -78,12 +74,7 @@ class ReleaseCheckTest(unittest.TestCase):
             self.assertIsNone(rc.changelog_problem(d, "0.7.0"))
             self.assertIn("0.7.1", rc.changelog_problem(d, "0.7.1"))
 
-    def test_train_branch(self):
-        self.assertEqual(rc.train_branch("0.7.0"), "v0.7")
-        self.assertEqual(rc.train_branch("0.7.3"), "v0.7")
-        self.assertEqual(rd.train_line(rc.train_branch("1.12.0")), (1, 12))
-
-    def test_lineage(self):
+    def test_lineage_on_main(self):
         env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
@@ -96,36 +87,56 @@ class ReleaseCheckTest(unittest.TestCase):
                 return git("rev-parse", "HEAD")
 
             git("init", "-q", "-b", "main")
-            commit("v0.6.2")
-            git("checkout", "-q", "-b", "v0.7")
-            head = commit("feature")
             d = Path(tmp)
-            self.assertEqual(rc.lineage_problems(d, head, "v0.7", "main"), [])
-            self.assertIn("does not resolve", rc.lineage_problems(d, head, "v0.8", "main")[0])
-            # A commit that is not on the train branch.
-            git("checkout", "-q", "-b", "side", "main")
-            side = commit("elsewhere")
-            self.assertIn("not on v0.7", rc.lineage_problems(d, side, "v0.7", "main")[0])
-            # main moved after the train branch opened (a patch, or a stray
-            # merge): it cannot be fast-forwarded to the tag.
-            git("checkout", "-q", "main")
-            commit("stray commit on main")
-            problems = rc.lineage_problems(d, head, "v0.7", "main")
-            self.assertEqual(len(problems), 1)
-            self.assertIn("not an ancestor", problems[0])
-            # Merging main into the train branch repairs it, without forcing main.
-            git("checkout", "-q", "v0.7")
-            git("-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "main", "-m", "Merge main into v0.7")
-            self.assertEqual(rc.lineage_problems(d, git("rev-parse", "HEAD"), "v0.7", "main"), [])
+            # First release with no prior tags passes when on main.
+            first = commit("initial")
+            self.assertEqual(rc.lineage_problems(d, first, "main", version="0.8.0"), [])
 
-    def test_dependabot_targets_next_train(self):
-        two = ('version: 2\nupdates:\n  - package-ecosystem: "gomod"\n    directory: "/"\n'
-               '    target-branch: "v0.8"\n  - package-ecosystem: "docker"\n    target-branch: v0.8\n')
-        self.assertEqual(rc.dependabot_problems(two, "0.7.0"), [])
-        self.assertEqual(rc.dependabot_problems(two, "0.7.1"), [])  # patches leave it alone
-        self.assertEqual(rc.dependabot_problems(two, "0.8.0"), ["target-branch v0.8 (want v0.9)"] * 2)
+            # Tag v0.8.0 on main, add a feature commit on main -> linear and on main.
+            git("tag", "v0.8.0")
+            head = commit("feature on main")
+            self.assertEqual(rc.lineage_problems(d, head, "main", version="0.9.0"), [])
+            self.assertIn("does not resolve", rc.lineage_problems(d, head, "origin/main", version="0.9.0")[0])
+
+            # A commit on a side branch (not on main) is refused.
+            git("checkout", "-q", "-b", "side", "v0.8.0")
+            side = commit("elsewhere")
+            problems = rc.lineage_problems(d, side, "main", version="0.9.0")
+            self.assertEqual(len(problems), 1)
+            self.assertIn("not on main", problems[0])
+
+            # A prior release tagged off main (non-linear from last release) is refused.
+            git("tag", "v0.8.1", side)
+            problems = rc.lineage_problems(d, head, "main", version="0.9.0")
+            self.assertEqual(len(problems), 1)
+            self.assertIn("not linear from v0.8.1", problems[0])
+
+            # Merging the diverged release into main restores linearity.
+            git("checkout", "-q", "main")
+            git("-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "side", "-m", "Merge v0.8.1 into main")
+            self.assertEqual(rc.lineage_problems(d, git("rev-parse", "HEAD"), "main", version="0.9.0"), [])
+
+    def test_dependabot_targets_main(self):
+        good = ('version: 2\nupdates:\n  - package-ecosystem: "gomod"\n    directory: "/"\n'
+                '    target-branch: "main"\n  - package-ecosystem: "docker"\n    target-branch: main\n')
+        self.assertEqual(rc.dependabot_problems(good, "0.9.0"), [])
+        self.assertEqual(rc.dependabot_problems(good, "0.8.1"), [])
+        stale = ('version: 2\nupdates:\n  - package-ecosystem: "gomod"\n    directory: "/"\n'
+                 '    target-branch: "v0.9"\n  - package-ecosystem: "docker"\n    target-branch: v0.8\n')
+        self.assertEqual(rc.dependabot_problems(stale, "0.9.0"),
+                         ["target-branch v0.9 (want main)", "target-branch v0.8 (want main)"])
+        self.assertEqual(rc.dependabot_problems(stale, "0.8.1"),
+                         ["target-branch v0.9 (want main)", "target-branch v0.8 (want main)"])
         none = 'version: 2\nupdates:\n  - package-ecosystem: "gomod"\n    directory: "/"\n'
-        self.assertIn("no target-branch", rc.dependabot_problems(none, "0.7.0")[0])
+        self.assertIn("no target-branch", rc.dependabot_problems(none, "0.9.0")[0])
+        # Actual repo .github/dependabot.yml passes.
+        self.assertEqual(rc.dependabot_problems((HERE.parent / ".github" / "dependabot.yml").read_text(), "0.9.0"), [])
+
+    def test_preflight_workflow_defaults_to_main(self):
+        wf = (HERE.parent / ".github" / "workflows" / "release-preflight.yml").read_text()
+        code = "\n".join(l for l in wf.splitlines() if not l.lstrip().startswith("#"))
+        self.assertIn('echo "ref=${REF:-main}" >> "$GITHUB_OUTPUT"', code)
+        self.assertNotIn("v${VERSION%.*}", code)
 
     def test_marker_matches_generator(self):
         sha = "a" * 40

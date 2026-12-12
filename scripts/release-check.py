@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Release preflight (before Adam publishes) and verify (after the train ran).
+"""Release preflight (before Adam publishes) and verify (after release.yml ran).
 
-  scripts/release-check.py preflight 0.7.0           # from a checkout of the draft's source (on train branch v0.7)
-  scripts/release-check.py preflight 0.7.0 --draft   # also check the draft on GitHub (needs gh)
-  scripts/release-check.py verify 0.7.0              # after publish: assets, image, tap, install
+  scripts/release-check.py preflight 0.9.0           # from a checkout of the draft's source (on main)
+  scripts/release-check.py preflight 0.9.0 --draft   # also check the draft on GitHub (needs gh)
+  scripts/release-check.py verify 0.9.0              # after publish: assets, image, tap, install
 
 Both print one pass/fail table (and append it to $GITHUB_STEP_SUMMARY when
 set) and exit 1 if any row failed. Neither writes anything to GitHub, Docker
-Hub or the tap. Every remote call is a read. See
-the release-train runbook on hev board.
+Hub or the tap. Every remote call is a read.
 """
 from __future__ import annotations
 
@@ -38,6 +37,7 @@ ARCHIVES = ["darwin_arm64.tar.gz", "darwin_amd64.tar.gz", "linux_arm64.tar.gz",
 DOCS_PIN_FILES = ["install.mdx", "index.mdx", "windows.mdx", "invited.mdx", "join-a-host.mdx"]
 PLANNED = re.compile(r"^#{1,6}\s.*\bplanned\b", re.I | re.M)
 VERSIONISH = re.compile(r"(?<![\d.])v?(\d+\.\d+\.\d+)(?!\.?\d)")
+RELEASE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$", re.ASCII)
 
 
 class Table:
@@ -142,51 +142,69 @@ def changelog_problem(docs_dir: Path, version: str) -> str | None:
 
 
 
-def train_branch(version: str) -> str:
-    """The train branch a version ships from: vX.Y (X.Y.0 and its patches)."""
-    major, minor, _ = version.split(".")
-    return f"v{major}.{minor}"
+def parse_version(text: str) -> tuple[int, int, int]:
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", text, re.ASCII)
+    if not m:
+        raise ValueError(f"not a release version: {text!r}")
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
 
 
-def lineage_problems(cwd: Path, head: str, train: str, main: str = "origin/main") -> list[str]:
-    """The release commit is on the train branch, and main is its ancestor.
+def latest_release_tag(cwd: Path, before: str | None = None) -> str | None:
+    """The highest vX.Y.Z tag in cwd (strictly below `before` when given)."""
+    p = subprocess.run(["git", "-C", str(cwd), "tag", "-l", "v[0-9]*.[0-9]*.[0-9]*"],
+                       capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        return None
+    limit = parse_version(before) if before else None
+    tags = []
+    for t in p.stdout.split():
+        m = RELEASE_TAG.fullmatch(t)
+        if not m:
+            continue
+        v = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if limit is None or v < limit:
+            tags.append((v, t))
+    return max(tags)[1] if tags else None
 
-    After the release, main is fast-forwarded to the tag and never forced, so
-    main must be an ancestor of what is tagged. `train` and `main` are refs
-    (origin/vX.Y and origin/main in a real checkout).
+
+def lineage_problems(cwd: Path, head: str, main: str = "origin/main",
+                     version: str | None = None, last_tag: str | None = None) -> list[str]:
+    """The release commit is on main, and main is linear from the last release.
+
+    Releases ship directly from main (trunk-based development). The commit
+    being tagged must already be on `main`, and the latest prior release tag
+    (if any) must be an ancestor of it.
     """
-    def is_ancestor(a: str, b: str) -> int:
-        return subprocess.run(["git", "-C", str(cwd), "merge-base", "--is-ancestor", a, b],
-                              capture_output=True).returncode
+    def resolves(ref: str) -> bool:
+        return subprocess.run(["git", "-C", str(cwd), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                              capture_output=True, timeout=60).returncode == 0
 
+    def is_ancestor(a: str, b: str) -> bool:
+        return subprocess.run(["git", "-C", str(cwd), "merge-base", "--is-ancestor", a, b],
+                              capture_output=True, timeout=60).returncode == 0
+
+    if not resolves(main):
+        return [f"{main} does not resolve (fetch it)"]
+    if not resolves(head):
+        return [f"{head} does not resolve"]
     problems = []
-    for ref in (train, main):
-        if subprocess.run(["git", "-C", str(cwd), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-                          capture_output=True).returncode != 0:
-            problems.append(f"{ref} does not resolve (fetch it)")
-    if problems:
-        return problems
-    if is_ancestor(head, train) != 0:
-        problems.append(f"{head[:7]} is not on {train}: a release ships from its train branch")
-    if is_ancestor(main, head) != 0:
-        problems.append(f"{main} is not an ancestor of {head[:7]}: main could not be fast-forwarded to the tag. "
-                        f"Merge {main.split('/')[-1]} into the train branch through a PR (never force main)")
+    if not is_ancestor(head, main):
+        problems.append(f"{head[:7]} is not on {main}: a release ships from main")
+    prev = last_tag if last_tag is not None else latest_release_tag(cwd, before=version)
+    if prev:
+        if not resolves(prev):
+            problems.append(f"last release tag {prev} does not resolve")
+        elif not is_ancestor(prev, head):
+            problems.append(f"last release {prev} is not an ancestor of {head[:7]}: "
+                            f"{main} is not linear from {prev}")
     return problems
 
 
-def dependabot_problems(text: str | None, version: str) -> list[str]:
-    """For X.Y.0, every Dependabot update targets the next train, vX.(Y+1).
-
-    Dependabot reads its config from main only, and main moves only when a
-    release ships, so the release carries the config for the train that opens
-    after it. Patches leave it alone.
-    """
-    major, minor, patch = (int(p) for p in version.split("."))
-    if patch != 0:
-        return []
+def dependabot_problems(text: str | None, version: str | None = None) -> list[str]:
+    """Every Dependabot update targets main."""
     if text is None:
         return []
-    want = f"v{major}.{minor + 1}"
+    want = "main"
     updates = len(re.findall(r"^\s*-\s*package-ecosystem:", text, re.M))
     targets = re.findall(r"^\s*target-branch:\s*[\"']?([^\"'\s#]+)", text, re.M)
     problems = []
@@ -270,16 +288,14 @@ def preflight(version: str, args) -> Table:
 
     check_site_docs(t, version, args.site_checkout)
 
-    train = train_branch(version)
-    run(["git", "fetch", "--quiet", "origin", f"+refs/heads/main:refs/remotes/origin/main",
-         f"+refs/heads/{train}:refs/remotes/origin/{train}"])
-    problems = lineage_problems(ROOT, head, f"origin/{train}")
-    t.add("lineage", f"on train branch {train}; main is an ancestor (fast-forwards after publish)",
+    run(["git", "fetch", "--quiet", "--tags", "origin", "+refs/heads/main:refs/remotes/origin/main"])
+    problems = lineage_problems(ROOT, head, "origin/main", version=version)
+    t.add("lineage", "on main; linear from the last release",
           "FAIL" if problems else "PASS", "; ".join(problems))
 
     dep = ROOT / ".github/dependabot.yml"
     problems = dependabot_problems(dep.read_text() if dep.exists() else None, version)
-    t.add("source", "Dependabot targets the next train (X.Y.0 only)", "FAIL" if problems else "PASS",
+    t.add("source", "Dependabot targets main", "FAIL" if problems else "PASS",
           "; ".join(problems))
 
     if args.draft:
