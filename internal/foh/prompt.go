@@ -34,6 +34,8 @@ Use hev_board and hev_traces to retrieve shared workspace context when relevant.
 When asked about hev kit commands, config or behavior, use hev_docs (index, then
 read) instead of shelling out to curl.
 Use web_search for live web lookups and current external documentation. When image_gen is available, use it to generate images and save them in the workspace.
+When the user wants to see a local image file here, call show_image to render it
+inline in the terminal; don't open Preview or write markdown ![...].
 Use read_file, glob, grep, edit_file and bash for local work. Keep replies
 short, say what you did, and never print secret values.`
 

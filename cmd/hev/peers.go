@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -141,23 +139,7 @@ func newPeersCloseCommand(scope compat.Scope) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(c *cobra.Command, args []string) error {
-			result, err := peers.New().Close(c.Context(), args, dryRun, scope)
-			for _, warning := range result.Warnings {
-				fmt.Fprintln(c.ErrOrStderr(), "warning:", warning)
-			}
-			if asJSON {
-				if writeErr := json.NewEncoder(c.OutOrStdout()).Encode(result); writeErr != nil {
-					return writeErr
-				}
-			} else {
-				for _, s := range result.Sessions {
-					for _, notice := range s.Notices {
-						fmt.Fprintf(c.OutOrStdout(), "%s: %s notice to %s/%s\n", s.Name, notice.Status, notice.Host, notice.Orchestrator)
-					}
-					fmt.Fprintf(c.OutOrStdout(), "%s: close %s\n", s.Name, s.Status)
-				}
-			}
-			return err
+			return runPeersClose(c, peers.New(), args, dryRun, asJSON, scope)
 		},
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "Show planned notices and closes")

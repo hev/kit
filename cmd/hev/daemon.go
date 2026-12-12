@@ -24,6 +24,7 @@ import (
 	"github.com/hev/kit/internal/peers"
 	"github.com/hev/kit/internal/platformops"
 	"github.com/hev/kit/internal/redact"
+	sandboxruntime "github.com/hev/kit/internal/sandbox"
 	"github.com/hev/kit/internal/secrets"
 	"github.com/hev/kit/internal/storagemode"
 	"github.com/hev/kit/pkg/license"
@@ -82,6 +83,15 @@ var daemonCmd = &cobra.Command{
 	Short: "Run Capture, the trace archival daemon",
 	Long:  "Continuously index local agent transcripts into the archive: files on this machine with no Layer API key, or the configured Layer namespace with one.",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		runner, err := sandboxruntime.LoadRunnerConfig(daemonConfigPath)
+		if err != nil {
+			return err
+		}
+		if runner.Driver == "sandbox" {
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			return sandboxruntime.ServeRunner(ctx, runner)
+		}
 		secretsOnly, _ := cmd.Flags().GetBool("secrets-only")
 		if secretsOnly {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)

@@ -15,22 +15,28 @@ import (
 	"github.com/hev/kit/internal/board/store"
 )
 
-// BlobDir is where the board keeps image bytes in either storage mode: under
-// the board directory on the host that serves it. Layer has no object store,
-// so in Layer mode the rows carry the metadata and the bytes stay here.
+// BlobStore keeps content-addressed images. Implementations must bound reads
+// by MaxBytes and return blob sentinel errors for refused or missing images.
+type BlobStore interface {
+	PutReader(io.Reader) (blob.Meta, bool, error)
+	Get(string) ([]byte, blob.Meta, error)
+	MaxBytes() int64
+}
+
+// BlobDir is the default local board image directory.
 func BlobDir() string { return filepath.Join(settings.Dir(), "blobs") }
 
 // blobFail answers an image the store refused with a status that says why.
-func blobFail(w http.ResponseWriter, err error) {
+func (s *Server) blobFail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, blob.ErrTooLarge):
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": fmt.Sprintf("image is too large (%s limit)", blob.Human(s.blobs.MaxBytes()))})
 	case errors.Is(err, blob.ErrUnsupported):
-		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": blob.ErrUnsupported.Error()})
 	case errors.Is(err, blob.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": blob.ErrNotFound.Error()})
 	default:
-		fail(w, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "image storage unavailable"})
 	}
 }
 
@@ -58,7 +64,7 @@ func (s *Server) apiBlob(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	m, created, err := s.blobs.PutReader(r.Body)
 	if err != nil {
-		blobFail(w, err)
+		s.blobFail(w, err)
 		return
 	}
 	code := http.StatusOK
@@ -77,7 +83,7 @@ func (s *Server) blobFile(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "image storage unavailable", http.StatusInternalServerError)
 		return
 	}
 	h := w.Header()
@@ -98,12 +104,12 @@ func (s *Server) attach(refs []store.Image) ([]store.Image, error) {
 	}
 	var out []store.Image
 	for _, ref := range refs {
-		m, err := s.blobs.Stat(ref.SHA256)
+		_, m, err := s.blobs.Get(ref.SHA256)
 		if errors.Is(err, blob.ErrNotFound) {
 			return nil, invalidf("image %q is not on this board; upload it to /api/blobs first", ref.SHA256)
 		}
 		if err != nil {
-			return nil, err
+			return nil, errors.New("image storage unavailable")
 		}
 		out = append(out, store.Image{SHA256: m.SHA256, Name: store.CleanName(ref.Name), Type: m.Type, Size: m.Size, Width: m.Width, Height: m.Height})
 	}
@@ -137,16 +143,19 @@ func (s *Server) formImages(r *http.Request) ([]store.Image, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.blobs.Check(b); err != nil {
+		if int64(len(b)) > s.blobs.MaxBytes() {
+			return nil, blob.ErrTooLarge
+		}
+		if _, err := blob.Inspect(b); err != nil {
 			return nil, fmt.Errorf("%s: %w", fh.Filename, err)
 		}
 		datas[i] = b
 	}
 	var out []store.Image
 	for i, b := range datas {
-		m, _, err := s.blobs.Put(b)
+		m, _, err := s.blobs.PutReader(bytes.NewReader(b))
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", files[i].Filename, err)
+			return nil, errors.New("image upload failed")
 		}
 		out = append(out, store.Image{SHA256: m.SHA256, Name: store.CleanName(files[i].Filename), Type: m.Type, Size: m.Size, Width: m.Width, Height: m.Height})
 	}

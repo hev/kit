@@ -29,23 +29,32 @@ var (
 	ErrInvalid = errors.New("not a supported image (png, jpeg, gif or webp)")
 )
 
-// Decode checks the size and header bounds, then decodes data.
-func Decode(data []byte) (image.Image, error) {
+// Probe checks the byte size and reads the header's dimensions and format
+// without allocating a pixel buffer. It enforces MaxBytes and MaxDimension.
+func Probe(data []byte) (width, height int, format string, err error) {
 	if len(data) == 0 {
-		return nil, fmt.Errorf("%w: empty", ErrInvalid)
+		return 0, 0, "", fmt.Errorf("%w: empty", ErrInvalid)
 	}
 	if len(data) > MaxBytes {
-		return nil, fmt.Errorf("%w: %d bytes is over the %d MiB limit", ErrTooLarge, len(data), MaxBytes>>20)
+		return 0, 0, "", fmt.Errorf("%w: %d bytes is over the %d MiB limit", ErrTooLarge, len(data), MaxBytes>>20)
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	cfg, format, err := decodeConfigSafe(data)
 	if err != nil {
-		return nil, ErrInvalid
+		return 0, 0, "", ErrInvalid
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil, fmt.Errorf("%w: zero size", ErrInvalid)
+		return 0, 0, "", fmt.Errorf("%w: zero size", ErrInvalid)
 	}
 	if cfg.Width > MaxDimension || cfg.Height > MaxDimension {
-		return nil, fmt.Errorf("%w: %dx%d is over %dx%d", ErrTooLarge, cfg.Width, cfg.Height, MaxDimension, MaxDimension)
+		return 0, 0, "", fmt.Errorf("%w: %dx%d is over %dx%d", ErrTooLarge, cfg.Width, cfg.Height, MaxDimension, MaxDimension)
+	}
+	return cfg.Width, cfg.Height, format, nil
+}
+
+// Decode checks the size and header bounds, then decodes data.
+func Decode(data []byte) (image.Image, error) {
+	if _, _, _, err := Probe(data); err != nil {
+		return nil, err
 	}
 	img, _, err := decodeSafe(data)
 	if err != nil {
@@ -59,6 +68,16 @@ func Decode(data []byte) (image.Image, error) {
 		return nil, fmt.Errorf("%w: %dx%d is over %dx%d", ErrTooLarge, b.Dx(), b.Dy(), MaxDimension, MaxDimension)
 	}
 	return img, nil
+}
+
+// decodeConfigSafe turns a header-decoder panic on hostile input into an error.
+func decodeConfigSafe(data []byte) (cfg image.Config, format string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			cfg, format, err = image.Config{}, "", ErrInvalid
+		}
+	}()
+	return image.DecodeConfig(bytes.NewReader(data))
 }
 
 // decodeSafe turns a decoder panic on hostile input into an error.

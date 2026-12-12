@@ -9,6 +9,7 @@ import (
 	"github.com/hev/kit/internal/attention"
 	"github.com/hev/kit/internal/hostlabel"
 	"github.com/hev/kit/internal/reviewnotes"
+	"github.com/hev/kit/internal/sandbox"
 	"github.com/hev/kit/internal/secrets"
 	"github.com/hev/kit/internal/steer"
 	"github.com/hev/kit/internal/trace"
@@ -126,7 +127,13 @@ type Row struct {
 	Attention string `json:"attention,omitempty"`
 }
 type Response struct {
-	MirroredOrder *kitapi.MirroredOrder `json:"mirrored_order,omitempty"`
+	Sandboxes        *sandbox.Inventory    `json:"sandbox_inventory,omitempty"`
+	SandboxesRunning int                   `json:"sandboxes_running"`
+	SandboxSummary   []sandbox.Active      `json:"sandboxes"`
+	Harness          string                `json:"harness,omitempty"`
+	Model            string                `json:"model,omitempty"`
+	ChoiceProvenance *ChoiceProvenance     `json:"choice_provenance,omitempty"`
+	MirroredOrder    *kitapi.MirroredOrder `json:"mirrored_order,omitempty"`
 	// SteerID and Delivery answer a steer request.
 	SteerID         string                `json:"steer_id,omitempty"`
 	Delivery        string                `json:"delivery,omitempty"`
@@ -606,6 +613,13 @@ func Handle(q Request) (r Response, handleErr error) {
 		return r, e
 	}
 	if q.Action == "list" {
+		inv, err := sandbox.DefaultStore().List()
+		if err != nil {
+			return r, err
+		}
+		r.Sandboxes = &inv
+		r.SandboxSummary = inv.Active
+		r.SandboxesRunning = len(inv.Active)
 		policy, err := targetPolicy()
 		if err != nil {
 			return r, fmt.Errorf("target admission config: %w", err)
@@ -1003,6 +1017,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			// Launch settings are resolved on this host; never persist sender-supplied values.
 			m.LaunchEnv, m.LaunchResolved = nil, false
+			m.ChoiceProvenance = nil
 			// So is the context bundle, including the base commit it pins.
 			m.ContextBundle, m.ContextDigest, m.ContextRecipeSHA256 = nil, "", ""
 			if m.Parent != "" {
@@ -1091,6 +1106,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if pro {
 				m.WorkspaceCap = policy.Cap
 			}
+			resolveOrderChoice(&m, q.Order)
 			resolveLaunch(&m, cfg)
 			repoRoot := q.Workspace
 			if repoRoot == "" {
@@ -1242,6 +1258,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			unlock()
 			locked = false
+			resolveOrderChoice(&m, revised)
 		}
 		// Serialize cancellation with the final launch handoff.
 		unlockLaunch, err := lockRoot()
@@ -1280,13 +1297,24 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			return r, contextErr
 		}
+		if m.Sandbox {
+			_ = os.Remove(filepath.Join(dir, "sandbox.json"))
+		}
 		if e = runLauncher(dir, q.Name); e != nil {
 			if q.Action == "rework" && errors.Is(e, errLaunchUnconfirmed) {
 				recordUnconfirmed(dir, m, e)
 			}
 			return r, e
 		}
-		r.Message = "started " + q.Name
+		r.Message = launchConfirmation(q.Name, m)
+		if m.Sandbox {
+			receipt, err := awaitSandboxReceipt(dir)
+			if err != nil {
+				return r, err
+			}
+			r.Message += fmt.Sprintf(" [%s · %dms]", receipt.ID, receipt.RestoreMS)
+		}
+		r.Harness, r.Model, r.ChoiceProvenance = m.Harness, m.Model, m.ChoiceProvenance
 		return r, nil
 	}
 	if e = readJSON(filepath.Join(dir, "meta.json"), &m); e != nil {

@@ -29,8 +29,15 @@ type Config struct {
 	KeyRef string `toml:"key_ref" json:"key_ref,omitempty"`
 }
 
+// layerLicenseEnv names the hev layer license variables, in precedence
+// order. Kit and layer share one license, so Kit falls back to them when no
+// Kit-specific source is configured.
+var layerLicenseEnv = []string{"HEVLAYER_LICENSE", "LAYER_LICENSE"}
+
 // Configuration reads HEV_LICENSE, then HEV_LICENSE_REF, then the [license]
-// table of the hev config file. A missing config file is not an error.
+// table of the hev config file, then HEVLAYER_LICENSE and LAYER_LICENSE. A
+// missing config file is not an error, and an unreadable one does not fall
+// back to the layer variables.
 func Configuration() (Config, error) {
 	if key := strings.TrimSpace(os.Getenv("HEV_LICENSE")); key != "" {
 		return Config{Key: key}, nil
@@ -43,13 +50,25 @@ func Configuration() (Config, error) {
 	}
 	if _, err := toml.DecodeFile(layerenv.ConfigPath(), &config); err != nil {
 		if os.IsNotExist(err) {
-			return Config{}, nil
+			return layerConfiguration(), nil
 		}
 		return Config{}, errors.New("could not read Kit license configuration")
 	}
 	config.License.Key = strings.TrimSpace(config.License.Key)
 	config.License.KeyRef = strings.TrimSpace(config.License.KeyRef)
+	if config.License.Key == "" && config.License.KeyRef == "" {
+		return layerConfiguration(), nil
+	}
 	return config.License, nil
+}
+
+func layerConfiguration() Config {
+	for _, name := range layerLicenseEnv {
+		if key := strings.TrimSpace(os.Getenv(name)); key != "" {
+			return Config{Key: key}
+		}
+	}
+	return Config{}
 }
 
 func readReference(ctx context.Context, ref string) (string, error) {
@@ -90,8 +109,11 @@ func floor(reason string, now time.Time) Status {
 	return Status{Timeline: Timeline{State: Floor}, Reason: reason, CheckedAt: now, Until: now.Add(secretTTL)}
 }
 
+// trust is the key set Resolve and Inspect verify against. Tests replace it.
+var trust = Production
+
 func verified(key string, now time.Time) Status {
-	claims, err := Production().Verify(key)
+	claims, err := trust().Verify(key)
 	if err != nil {
 		return floor(err.Error(), now)
 	}

@@ -239,6 +239,15 @@ func strs(r layer.Row, k string) []string {
 	return out
 }
 
+// threadBody reads legacy rows first. New rows keep the body only in text,
+// avoiding the immutable filterable body attribute in existing namespaces.
+func threadBody(r layer.Row) string {
+	if body, ok := r["body"].(string); ok {
+		return body
+	}
+	return strings.TrimPrefix(str(r, "text"), str(r, "title")+"\n\n")
+}
+
 func threadOf(r layer.Row) Thread {
 	t := Thread{
 		ID: num(r, "thread_id"), Board: str(r, "board"), Title: str(r, "title"), Tags: strs(r, "tags"),
@@ -246,7 +255,7 @@ func threadOf(r layer.Row) Thread {
 		Created: parseTS(str(r, "created")), Updated: parseTS(str(r, "updated")),
 		Views: int(num(r, "views")), Replies: int(num(r, "replies")),
 		Pinned: boolean(r, "pinned"), Locked: boolean(r, "locked"),
-		body: str(r, "body"), usefulBy: strs(r, "useful_by"),
+		body: threadBody(r), usefulBy: strs(r, "useful_by"),
 	}
 	t.Useful = len(t.usefulBy)
 	t.Excerpt = excerpt(t.body, 160)
@@ -264,7 +273,7 @@ func postOf(r layer.Row) Post {
 		Created: parseTS(str(r, "created")), Body: str(r, "text"), Images: imagesOf(r),
 	}
 	if str(r, "kind") == "thread" {
-		p.N, p.Body = 1, str(r, "body")
+		p.N, p.Body = 1, threadBody(r)
 	}
 	return p
 }
@@ -554,7 +563,7 @@ func (s *layerStore) CreateThread(ctx context.Context, in NewThread) (*Thread, e
 		}
 		row := layer.Row{
 			"id": fmt.Sprintf("t:%d", id), "kind": "thread", "thread_id": id, "n": 1,
-			"board": in.Board, "title": in.Title, "tags": cleanTags(in.Tags), "body": in.Body,
+			"board": in.Board, "title": in.Title, "tags": cleanTags(in.Tags),
 			"text":   in.Title + "\n\n" + in.Body,
 			"author": in.Author, "role": in.Role, "instance": in.Instance, "host": in.Host, "session": in.Session,
 			"created": ts, "updated": ts, "replies": 0, "views": 0, "useful_by": []string{},
@@ -765,7 +774,7 @@ func (s *layerStore) Search(ctx context.Context, o SearchOpts) ([]Hit, error) {
 	}
 	rows, err := s.cl.Search(search.Query{
 		Phrasings: phrasings, TopK: o.Limit * 3, Filter: and(clauses...),
-		Attrs: []string{"kind", "thread_id", "n", "text", "body", "author", "role", "created"},
+		Attrs: []string{"kind", "thread_id", "n", "text", "title", "author", "role", "created"},
 	})
 	if err != nil {
 		return nil, err

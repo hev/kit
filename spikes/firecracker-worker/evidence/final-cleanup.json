@@ -1,0 +1,8 @@
+{
+  "checked_at_epoch": 1796834764.9856606,
+  "build_scratch_directories_removed": 5,
+  "build_scratch_remaining": 0,
+  "firecracker_pids": [],
+  "tap_devices_created": 0,
+  "host_config_modified": false
+}

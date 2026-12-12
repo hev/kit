@@ -10,7 +10,8 @@ Rules, each checked from both sides:
   4. The required `go` job keeps its name, runs always(), and needs and
      checks every go-* job; it passes only when all of them succeeded and
      fails on any failed, cancelled, skipped or missing job.
-  5. The real repository and ci.yml satisfy 1-4.
+  5. The Windows inventory check always gates all native jobs.
+  6. The real repository and ci.yml satisfy 1-5.
 
   python3 scripts/test-ci-shards.py
 """
@@ -100,6 +101,22 @@ GATE = """
       - run: python3 scripts/ci-shards.py needs go-checks go-test
 """
 
+WINDOWS_GATE = """
+  windows-inventory-core:
+    runs-on: windows-latest
+  windows-inventory-observer:
+    runs-on: windows-latest
+  windows-secrets:
+    runs-on: windows-latest
+  windows-inventory:
+    name: windows-inventory
+    if: always()
+    needs: [windows-inventory-core, windows-inventory-observer, windows-secrets]
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 scripts/ci-shards.py needs windows-inventory-core windows-inventory-observer windows-secrets
+"""
+
 
 def workflow(gate=GATE, extra_jobs=""):
     return (
@@ -118,6 +135,7 @@ def workflow(gate=GATE, extra_jobs=""):
         + gate
         + "  update-windows:\n"
         "    runs-on: windows-latest\n"
+        + WINDOWS_GATE
     )
 
 
@@ -158,6 +176,16 @@ class GateTest(unittest.TestCase):
 
     def test_missing_gate_fails(self):
         self.assertEqual(cs.gate_errors(workflow(gate="")), ["ci.yml has no job named go"])
+
+
+    def test_windows_gate_requires_all_children(self):
+        text = workflow()
+        self.assertEqual(cs.gate_errors(text, "windows-inventory"), [])
+        for incomplete in (
+            text.replace("needs: [windows-inventory-core, windows-inventory-observer, windows-secrets]", "needs: [windows-inventory-core]"),
+            text.replace("needs windows-inventory-core windows-inventory-observer windows-secrets", "needs windows-inventory-core"),
+        ):
+            self.assertEqual(len(cs.gate_errors(incomplete, "windows-inventory")), 1)
 
 
 class NeedsTest(unittest.TestCase):

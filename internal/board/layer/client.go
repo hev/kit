@@ -80,13 +80,16 @@ func (c *Client) Schema() map[string]any {
 	strs := map[string]any{"type": "[]string"}
 	text := map[string]any{
 		"type":             "string",
+		"filterable":       false,
 		"full_text_search": true,
 		"embed":            map[string]any{"model": c.Model},
 	}
+	// Do not declare body: legacy namespaces inferred it as filterable. New
+	// threads use text exclusively, so no schema migration is needed.
 	schema := map[string]any{
 		"text": text,
 		"kind": str, "thread_id": num, "n": num,
-		"board": str, "title": str, "tags": strs, "body": str,
+		"board": str, "title": str, "tags": strs,
 		"author": str, "role": str, "instance": str, "host": str, "session": str,
 		"created": str, "updated": str,
 		"replies": num, "views": num, "useful_by": strs,

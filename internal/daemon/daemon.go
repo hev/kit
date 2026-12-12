@@ -25,6 +25,7 @@ import (
 	"github.com/hev/kit/internal/peers"
 	"github.com/hev/kit/internal/platformops"
 	"github.com/hev/kit/internal/redact"
+	"github.com/hev/kit/internal/sandbox"
 	"github.com/hev/kit/internal/secrets"
 	"github.com/hev/kit/internal/services"
 	"github.com/hev/kit/internal/trace"
@@ -33,13 +34,15 @@ import (
 )
 
 type Status struct {
-	Redactions       redact.Counts  `json:"redactions,omitempty"`
-	LastRun          time.Time      `json:"last_run"`
-	UnitsIndexed     int            `json:"units_indexed"`
-	MigrationPending bool           `json:"migration_pending,omitempty"`
-	LastError        string         `json:"last_error,omitempty"`
-	Targets          []TargetStatus `json:"targets,omitempty"`
-	Notice           string         `json:"notice,omitempty"`
+	SandboxesRunning int              `json:"sandboxes_running"`
+	Sandboxes        []sandbox.Active `json:"sandboxes"`
+	Redactions       redact.Counts    `json:"redactions,omitempty"`
+	LastRun          time.Time        `json:"last_run"`
+	UnitsIndexed     int              `json:"units_indexed"`
+	MigrationPending bool             `json:"migration_pending,omitempty"`
+	LastError        string           `json:"last_error,omitempty"`
+	Targets          []TargetStatus   `json:"targets,omitempty"`
+	Notice           string           `json:"notice,omitempty"`
 }
 
 func StatusPath() string {
@@ -57,10 +60,21 @@ func ReadStatus() (Status, error) {
 		return s, err
 	}
 	err = json.Unmarshal(b, &s)
+	inv, listErr := sandbox.DefaultStore().List()
+	if listErr == nil {
+		s.Sandboxes = inv.Active
+		s.SandboxesRunning = len(inv.Active)
+	}
 	return s, err
 }
 
 func writeStatus(s Status) error {
+	inv, err := sandbox.DefaultStore().List()
+	if err != nil {
+		return err
+	}
+	s.Sandboxes = inv.Active
+	s.SandboxesRunning = len(inv.Active)
 	if err := platformops.MkdirAll(filepath.Dir(StatusPath()), 0o755); err != nil {
 		return err
 	}
