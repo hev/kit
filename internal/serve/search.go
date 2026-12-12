@@ -74,6 +74,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, row := range joined {
+		// Restrict the session IDs sent to both search legs before either
+		// candidate window. This also covers older chunks linked only by session.
+		if order := r.URL.Query().Get("order"); order != "" && row["order"] != order {
+			continue
+		}
 		id := row["id"].(string)
 		ids = append(ids, id)
 		byID[id] = row
@@ -153,6 +158,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, hit := range hits[:min(top, len(hits))] {
 		row := byID[hit.SessionID]
+		row["chunk_id"] = hit.ID
 		row["snippet"] = hit.Text
 		row["turn_uuid"] = hit.TurnUUID
 		row["role"] = hit.Role
