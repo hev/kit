@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hev/kit/internal/dispatch"
 	"github.com/hev/kit/internal/update"
 	"github.com/hev/kit/internal/version"
 )
@@ -89,7 +90,14 @@ func updateSandbox(t *testing.T) (link string, svc *recordingService) {
 		u.Invoked, u.Exe, u.Extra, u.Services = link, link, nil, []update.Service{svc}
 	}
 	version.Version = cmdEdgeA
-	t.Cleanup(func() { adjustUpdater, version.Version = savedAdjust, savedVersion })
+	// Whether running work shares the daemon's cgroup depends on where the
+	// tests run (a CI runner is itself a systemd service); tests that need
+	// exposure set it.
+	savedExposure := dispatch.RestartExposure
+	dispatch.RestartExposure = func([]dispatch.WorkDir) ([]string, error) { return nil, nil }
+	t.Cleanup(func() {
+		adjustUpdater, version.Version, dispatch.RestartExposure = savedAdjust, savedVersion, savedExposure
+	})
 	fakeBuilds(t)
 	return link, svc
 }

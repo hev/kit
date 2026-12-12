@@ -55,10 +55,18 @@ type Updater struct {
 	SyncSkills func(ctx context.Context, bin string) error
 	// RunHook runs one post_update command.
 	RunHook func(ctx context.Context, command string, env []string) ([]byte, error)
-	// Busy lists the dispatch runs and orchestrator rounds running on the
-	// host; the daemon's automatic update defers while there are any. Nil
-	// means none can run here.
+	// Busy lists the running work the daemon's automatic update must wait
+	// for, each with why: a run being admitted, or work a failed daemon
+	// restart would kill. Nil means none can run here.
 	Busy func() ([]string, error)
+	// Running lists the dispatch runs and orchestrator rounds running on the
+	// host. They do not defer an automatic update: the daemon re-executes in
+	// place and they keep running. A manual update, which restarts the
+	// daemon's service, warns about them. Nil means none can run here.
+	Running func() ([]string, error)
+	// Pinned lists the hev binaries running work executes from; pruning
+	// keeps the version directories that hold them. Nil pins nothing.
+	Pinned func() []string
 	// By names who asked, for the history: "cli", "daemon", "dispatch:<sender>".
 	By  string
 	Out io.Writer
@@ -503,8 +511,9 @@ func (u *Updater) prune(st *State) {
 		mod  time.Time
 	}
 	var vs []v
+	pinned := u.pinnedVersions()
 	for _, e := range entries {
-		if !e.IsDir() || e.Name() == st.Current || e.Name() == st.Previous {
+		if !e.IsDir() || e.Name() == st.Current || e.Name() == st.Previous || pinned[e.Name()] {
 			continue
 		}
 		info, err := e.Info()
@@ -519,6 +528,30 @@ func (u *Updater) prune(st *State) {
 			_ = os.RemoveAll(filepath.Join(u.versionsDir(), x.name))
 		}
 	}
+}
+
+// pinnedVersions are the version directories holding a binary running work
+// executes from. They are not pruned, and do not count toward the three kept:
+// there is at most one per live supervisor.
+func (u *Updater) pinnedVersions() map[string]bool {
+	if u.Pinned == nil {
+		return nil
+	}
+	pinned := map[string]bool{}
+	root := u.versionsDir()
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
+	for _, exe := range u.Pinned() {
+		for _, base := range []string{u.versionsDir(), root} {
+			rel, err := filepath.Rel(base, exe)
+			if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+				continue
+			}
+			pinned[strings.Split(filepath.ToSlash(rel), "/")[0]] = true
+		}
+	}
+	return pinned
 }
 
 func (u *Updater) lock() (func(), error) {

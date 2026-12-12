@@ -14,10 +14,11 @@ import (
 )
 
 // Review of the first fix: deferral was checked once, before the download.
-// A run that starts, or a hold set, while the build downloads must still stop
-// the switch; the host stays on its build and the check is retried.
+// A run being admitted (Busy names it), or a hold set, while the build
+// downloads must still stop the switch; the host stays on its build and the
+// check is retried.
 func TestAutoUpdateRechecksWorkAndHoldBeforeSwitch(t *testing.T) {
-	for _, kind := range []string{"running-run", "hold"} {
+	for _, kind := range []string{"starting-run", "hold"} {
 		t.Run(kind, func(t *testing.T) {
 			h := newHarness(t, edgeA)
 			h.repo.publish(edgeA, publishOpt{})
@@ -35,8 +36,8 @@ func TestAutoUpdateRechecksWorkAndHoldBeforeSwitch(t *testing.T) {
 			u.Smoke = func(ctx context.Context, bin string) (string, error) {
 				// The download is done; the work or hold lands now.
 				if arrive {
-					if kind == "running-run" {
-						busy = []string{"new-live-run"}
+					if kind == "starting-run" {
+						busy = []string{"new-run (starting)"}
 					} else if _, err := holder.SetHold(0, "rollout"); err != nil {
 						t.Fatal(err)
 					}
@@ -48,7 +49,7 @@ func TestAutoUpdateRechecksWorkAndHoldBeforeSwitch(t *testing.T) {
 			if r.Err != nil || r.Restart || r.Report.Changed || r.Forced != "" || r.Deferred == "" || h.running(t) != edgeA {
 				t.Fatalf("host moved or did not defer with a %s arriving mid-download: %+v (running %s)", kind, r, h.running(t))
 			}
-			want := map[string]string{"running-run": "running here: new-live-run", "hold": "held until released by cli (rollout)"}[kind]
+			want := map[string]string{"starting-run": "waiting for: new-run (starting)", "hold": "held until released by cli (rollout)"}[kind]
 			if !strings.Contains(r.Deferred, want) {
 				t.Fatalf("deferred = %q, want %q", r.Deferred, want)
 			}

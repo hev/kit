@@ -136,11 +136,28 @@ func StartListener(ctx context.Context, cfg NetworkConfig) (func(), error) {
 	go func() {
 		select {
 		case <-ctx.Done():
-			srv.Close()
+			drainServer(srv, listenerDrain)
 		case <-done:
 		}
 	}()
-	return func() { srv.Close(); <-done }, nil
+	return func() { drainServer(srv, listenerDrain); <-done }, nil
+}
+
+// listenerDrain bounds how long stopping the listener waits for requests in
+// flight. A dispatch RPC runs `hev dispatch rpc` as a child for the request's
+// life (it may be admitting a run); the daemon re-executes onto a new build
+// right after this returns, and must not cut that child off mid-write. The
+// server's write timeout already bounds a request.
+var listenerDrain = 20 * time.Second
+
+// drainServer stops accepting, waits up to d for requests in flight, then
+// closes whatever is left.
+func drainServer(srv *http.Server, d time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	if srv.Shutdown(ctx) != nil {
+		srv.Close()
+	}
 }
 
 type HEVDTransport struct {
