@@ -33,6 +33,7 @@ func serveLocalWorkspace(ctx context.Context, out io.Writer, server *serve.Serve
 	if lic, err := license.Configuration(); err == nil {
 		cfg.Secrets = append(cfg.Secrets, lic.Key, lic.KeyRef)
 	}
+	server.WithBoard(serveBoard(out))
 	if !status.Entitled() {
 		return server.WithWorkspace(cfg)
 	}
@@ -50,7 +51,7 @@ func serveLocalWorkspace(ctx context.Context, out io.Writer, server *serve.Serve
 		cfg.Orders = serveOrders(selected)
 		cfg.Peers = servePeers(selected)
 	}
-	return server.WithBoard(serveBoard(out)).WithWorkspace(cfg)
+	return server.WithWorkspace(cfg)
 }
 
 func clusterSummary() string {

@@ -91,9 +91,9 @@ class Element {
     await dialog.querySelector().events.submit({preventDefault() {}});
     const paths = ['/api/search', '/api/board/search', '/api/evidence', '/api/orders'];
     const labels = ['Traces', 'Board', 'Evidence', 'Orders'];
-    assert.deepEqual(calls, tier === 'oss' ? paths.slice(0, 1) : paths);
+    assert.deepEqual(calls, tier === 'oss' ? paths.slice(0, 2) : paths);
     const groups = byID('workspace-results').children;
-    assert.deepEqual(groups.map(group => group.children[0].textContent), tier === 'oss' ? labels.slice(0, 1) : labels);
+    assert.deepEqual(groups.map(group => group.children[0].textContent), tier === 'oss' ? labels.slice(0, 2) : labels);
     assert.ok(groups.every(group => group.children[1].href && /needle$/.test(group.children[1].textContent)));
   }
   console.log('PASS: sidebar collapse, theme persistence, both keyboard shortcuts, and tier-scoped search fan-out');
