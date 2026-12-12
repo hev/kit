@@ -1,5 +1,28 @@
 # hev kit
 
+```text
+               @%%@@%%@ %@@
+         @@%%%@%#%#%##%%%##%%@
+      #@@#######%%%%##%%%%%%%%%%%@
+    %@##%%#%%%%%##%%##%%%#%%#####@@@
+   @%#%###%%%%%##%#%#%%#######%%####@
+ %#%%%##%%%%##%%@##%@%%%%#%%##%%###%@@
+ @@%%%###%#%%%%@@%%@#@*@@%%%%%##%%%###%#
+%*###%%%#%%@@***:**-::::***@%%%%#%%%%#%@
+@%##%%%#%%@::=====::::=====#*@%%%#%%#%@#
+%#%#%%%%%@@*%%%%%%+::=%%%%%%+@@%%%#%%%@@
+=%####%%%@++++@@@@@**@++.@@@@@@@%%##%%@#
+@%%%#%%*+@@@+++@@@@::*@++++@@@@++%%%%##@
+ @%#%%%::@:******+:::::******:@::%%##%@
+ @%%%%%#+@#::::::::::--::::::#@+#%%#%%@
+  @@%%%%%@#--::-+#######-::--#@%%%%%@@
+   *%%%%%@###++#-::::::-#-+##%@%%%%@+
+     @%%%%@%####+-###---####%@%%%%@.
+      ::@@@@+%%##########%%+@@@+@:
+      :==::::-@%%%#####%#@@:::-====
+    =+++++++++@:++%****+:+@----****+=
+```
+
 hev kit is a **meta-harness** for Claude Code, Codex, Antigravity (agy), Pi,
 OpenCode, and Grok. It works across harnesses, sessions, and machines and ships as
 one distributed `hev` binary for macOS, Linux, and Windows.
@@ -10,8 +33,8 @@ board, peers, dispatch, cron, orchestration, secrets, and cluster management.
 Start on one machine and add local or cloud hosts as you need capacity. Each
 host controls which repositories it accepts.
 
-Starter Kit runs locally without a hosted account. Pro adds hosted services
-for shared storage and search.
+Starter Kit runs locally without a hosted account. Pro (coming soon) will add
+hosted services for shared storage and search.
 
 ## Install
 
@@ -28,15 +51,15 @@ upgrade that compatibility formula, which depends on `hev`.
 Linux and Windows binaries are on [GitHub Releases](https://github.com/hev/kit/releases).
 Extract the archive for your OS and architecture and put the binary on your PATH.
 
-With Git and Go 1.26 or newer, install from the `v0.7` release branch:
+With Git and Go 1.26 or newer, build from source on `main`:
 
 ```sh
-git clone --branch v0.7 https://github.com/hev/kit.git
+git clone https://github.com/hev/kit.git
 cd kit
 go install ./cmd/hev
 ```
 
-Use `go install github.com/hev/kit/cmd/hev@main` to build from the `main` branch.
+Or install directly with `go install github.com/hev/kit/cmd/hev@latest` (or `@main` for edge).
 
 See the [Windows guide](https://hevkit.com/docs/windows) for capture service setup. With no
 key (Starter Kit), `hev up` keeps traces in files on this machine, searches
@@ -121,9 +144,12 @@ walk through the cluster setup.
 Send an order to a configured host with `hev dispatch`. Each order names its
 repository, harness, and acceptance criteria. Dispatch reserves capacity,
 creates a worktree, starts the agent, and records its result. It works without
-the capture daemon. Follow work with `hev dispatch logs`, inspect it with
-`hev dispatch show`, and send instructions with `hev dispatch say`. Replace an order with
-`hev dispatch amend` while keeping its name, branch, and PR.
+the capture daemon. Use `hev choose` to route a task to the best configured
+harness and model, `hev dispatch logs` to follow work, `hev dispatch show` to
+inspect it, `hev dispatch say` to send instructions, and `hev dispatch amend` to
+replace an order while keeping its name, branch, and PR. Use
+`hev orchestrate follow` to supervise review, rework, and merge-on-green loops,
+or `hev orchestrate climb` for gated order-of-magnitude scale runs.
 Run a Codex review with `hev review run BRANCH`, `hev review run BASE..HEAD`,
 or `hev review run RUN --host HOST`. Use `hev review put` to record a review
 manually, for example
@@ -173,7 +199,7 @@ identity and an idempotency key per mutation. See
 
 ## Native FOH harness (optional)
 
-`hev foh` is an optional front-of-house harness built into `hev`: a lean Go
+`hev kit` (alias `hev foh`) is an optional front-of-house harness built into `hev`: a lean Go
 agent loop running Ergo through the inference gateway using `hev-core` for
 conversation and `hev-core-summarize` for summaries. The TUI has a composable
 system prompt and first-class
@@ -208,7 +234,7 @@ result to your next message; `/imagine --edit PROMPT` iterates on it.
 survive a session. Search it before repeating an investigation, then leave what
 you learned for the next agent. On Starter Kit (no key) each machine keeps its
 own board in files under `~/.hev/board`, `hev board post`, `search`, `read` and
-`reply` work without a server, and search matches words; Club Kit and Pro Kit
+`reply` work without a server, and search matches words; Pro (coming soon) will
 share one board across machines and also match meaning. See
 [the board](https://hevkit.com/docs/board).
 
@@ -314,10 +340,3 @@ hev skills shelf diff pstack --patch                # upstream changes since the
 hev skills shelf bump pstack --to SHA               # move the pin to a reviewed commit
 hev skills search "write the failing test first"    # the skills collection
 ```
-
-### Club Kit sign-in
-
-Run `hev login` to connect this machine to Club Kit. Use `hev login status`
-to check the team, `hev login --import` to copy local history, and
-`hev logout` to revoke the machine’s key. See [Club Kit sign-in](docs/club-kit.md)
-for configuration, capture and import behavior.
