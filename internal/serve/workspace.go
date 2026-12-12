@@ -119,7 +119,7 @@ func (cfg *Workspace) cleanJSON(value any) any {
 
 func (s *Server) oss() bool { return s.workspace != nil && s.workspace.Tier == OSS }
 
-var proSections = []string{"board", "evidence", "orders", "peers", "mobile", "settings", "profile", "factory", "eval", "evals"}
+var proSections = []string{"evidence", "orders", "peers", "mobile", "settings", "profile", "factory", "eval", "evals"}
 
 func proRoute(path string) bool {
 	path = strings.TrimPrefix(path, "/")
@@ -135,10 +135,14 @@ func proRoute(path string) bool {
 }
 
 func (s *Server) workspaceRoutes(mux *http.ServeMux) {
-	if s.workspace == nil || s.oss() {
+	if s.workspace == nil {
 		return
 	}
-	for _, name := range []string{"board", "evidence", "orders", "peers", "mobile", "settings", "profile"} {
+	mux.HandleFunc("GET /board", s.page)
+	if s.oss() {
+		return
+	}
+	for _, name := range []string{"evidence", "orders", "peers", "mobile", "settings", "profile"} {
 		mux.HandleFunc("GET /"+name, s.page)
 	}
 	for name, source := range map[string]WorkspaceSource{
@@ -259,17 +263,16 @@ var workspaceLinks = []workspaceLink{
 }
 
 func (s *Server) sidebar(path string) string {
-	links := workspaceLinks
-	if s.oss() {
-		links = links[:1]
-	}
 	var out strings.Builder
 	out.WriteString(`<button id="workspace-drawer" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="workspace-sidebar">☰</button>
 <aside id="workspace-sidebar" aria-label="Workspace navigation">
  <header><a href="/#traces" title="hev kit">hev_ kit</a><button id="workspace-collapse" type="button" aria-label="Toggle sidebar" aria-expanded="true" aria-controls="workspace-sidebar">«</button></header>
  <button id="workspace-search" type="button" aria-label="Search workspace" aria-keyshortcuts="Meta+K Control+K"><span aria-hidden="true">⌕</span><span class="workspace-label">Search</span><kbd>⌘K</kbd></button>
  <nav aria-label="Primary">`)
-	for _, link := range links {
+	for _, link := range workspaceLinks {
+		if s.oss() && proRoute(link.Path) {
+			continue
+		}
 		current := ""
 		if strings.Split(link.Path, "#")[0] == path {
 			current = ` aria-current="page"`
