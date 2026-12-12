@@ -34,6 +34,7 @@ type Runner struct {
 	DockerTimeout      time.Duration
 	DockerPruneTimeout time.Duration
 	DockerRoot         string
+	SystemStatusPath   string // overrides the system snapshot location
 	// HelperRunTimeout and HelperStatusTimeout bound `sudo -n system_helper`.
 	HelperRunTimeout    time.Duration
 	HelperStatusTimeout time.Duration
@@ -69,6 +70,9 @@ type StatusReport struct {
 	UnderPressure    bool          `json:"under_pressure"`
 	NextRun          *time.Time    `json:"next_run,omitempty"`
 	System           bool          `json:"system,omitempty"`
+	Cached           bool          `json:"cached,omitempty"`
+	CachedAt         *time.Time    `json:"cached_at,omitempty"`
+	SystemFreeBytes  *uint64       `json:"system_free_bytes,omitempty"`
 	Docker           *DockerReport `json:"docker,omitempty"`
 	Errors           []string      `json:"errors,omitempty"`
 }
@@ -338,6 +342,8 @@ func (r Runner) StatusContext(ctx context.Context, cfg Config) (StatusReport, er
 	}
 	if cfg.SystemHelper != "" {
 		r.mergeHelperStatus(ctx, cfg, &out)
+	} else if snapshot := r.readSystemSnapshot(); snapshot.fresh(r.now(), cfg) {
+		snapshot.apply(&out, false)
 	}
 	return out, nil
 }

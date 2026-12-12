@@ -245,7 +245,13 @@ func amend(q Request) (Response, error) {
 	}
 	next := m
 	next.Order = o
-	restarting := !live[q.Name] || restartOrder(m.Order, o) || carriedRecipeChanged(m, o)
+	previous := m.Order
+	if m.ChoiceProvenance != nil {
+		if parsed, err := Parse(string(current)); err == nil {
+			previous.Harness, previous.Model = parsed.Harness, parsed.Model
+		}
+	}
+	restarting := !live[q.Name] || restartOrder(previous, o) || carriedRecipeChanged(m, o)
 	h := history(dir, m)
 	before := h.Revisions[len(h.Revisions)-1].Order
 	rev := Revision{Number: len(h.Revisions) + 1, Time: time.Now().UTC(), Order: q.Order, Diff: orderDiff(before, q.Order)}
@@ -297,6 +303,8 @@ func amend(q Request) (Response, error) {
 		if m.Every == "" {
 			newAttempt(&next)
 		}
+		next.ChoiceProvenance = nil
+		resolveOrderChoice(&next, q.Order)
 		resolveLaunch(&next, cfg)
 		// The amended order is the sender's: pin its carried recipe, if any.
 		unpinRecipe(dir, &next)
@@ -306,6 +314,8 @@ func amend(q Request) (Response, error) {
 		if err = resetValidation(dir); err != nil {
 			return r, err
 		}
+	} else {
+		next.Harness, next.Model = m.Harness, m.Model
 	}
 	if err = atomicOrder(dir, q.Order); err != nil {
 		return r, err

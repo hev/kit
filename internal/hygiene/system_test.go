@@ -138,11 +138,13 @@ func (f *fakeDocker) exec(ctx context.Context, name string, args ...string) ([]b
 			return nil, f.versionErr
 		}
 		return []byte(f.api + "\n"), nil
+	case slices.Equal(args, []string{"system", "df", "-v"}):
+		return []byte("Local Volumes space usage:\nVOLUME NAME LINKS SIZE\n"), nil
 	case len(args) > 1 && args[0] == "system" && args[1] == "df":
 		return []byte(fakeDF), nil
 	case slices.Equal(args, []string{"ps", "--filter", "status=running", "--no-trunc", "--format", dockerRunningFormat}):
 		return []byte(f.running), f.listErr
-	case len(args) > 1 && args[0] == "rm" && args[1] == "-fv":
+	case len(args) > 1 && args[0] == "rm" && args[1] == "-f":
 		return nil, nil
 	case slices.Equal(args, []string{"network", "prune", "-f"}):
 		return nil, nil
@@ -167,10 +169,11 @@ func (f *fakeDocker) prunes() []string {
 
 func systemRunner(t *testing.T, f *fakeDocker) Runner {
 	return Runner{
-		Home:       t.TempDir(),
-		DockerRoot: "/var/lib/docker",
-		DiskFree:   func(string) (uint64, error) { return 100 * BytesPerGiB, nil },
-		SystemExec: f.exec,
+		Home:             t.TempDir(),
+		DockerRoot:       "/var/lib/docker",
+		SystemStatusPath: filepath.Join(t.TempDir(), "system-status.json"),
+		DiskFree:         func(string) (uint64, error) { return 100 * BytesPerGiB, nil },
+		SystemExec:       f.exec,
 		ExecCommand: func(context.Context, string, ...string) ([]byte, error) {
 			t.Fatal("system pass must not use ExecCommand")
 			return nil, nil
@@ -195,6 +198,7 @@ func TestRunSystemDryRunExecutesNoPrune(t *testing.T) {
 	wantCalls := [][]string{
 		{"docker", "version", "--format", "{{.Server.APIVersion}}"},
 		{"docker", "system", "df", "--format", "{{json .}}"},
+		{"docker", "system", "df", "-v"},
 	}
 	if !slices.EqualFunc(f.calls, wantCalls, slices.Equal[[]string]) {
 		t.Fatalf("dry-run calls = %v, want %v", f.calls, wantCalls)
@@ -238,7 +242,7 @@ func TestRunSystemPrunePlanProtectsNamedVolumes(t *testing.T) {
 	want := []string{
 		"docker container prune -f --filter until=24h",
 		"docker network prune -f",
-		"docker volume prune -f",
+		"docker volume prune -f --filter label!=hev.persistent=true",
 		"docker builder prune -af --filter until=24h",
 		"docker image prune -af --filter until=24h",
 	}
@@ -263,7 +267,7 @@ func TestRunSystemPrunePlanProtectsNamedVolumes(t *testing.T) {
 	want = []string{
 		"docker container prune -f --filter until=72h",
 		"docker network prune -f",
-		"docker volume prune -f",
+		"docker volume prune -f --filter label!=hev.persistent=true",
 		"docker volume prune -af --filter label!=hev.persistent=true",
 		"docker builder prune -af --filter until=72h",
 		"docker image prune -af --filter until=72h",
@@ -303,7 +307,7 @@ func TestRunSystemSkipsVolumePruneOnOldDocker(t *testing.T) {
 	}
 }
 
-// Rule: a volume prune with -a/--all is refused unless it carries
+// Rule: a volume prune is refused unless it carries
 // --filter label!=hev.persistent=true; only the supported prune subcommands pass.
 func TestCheckDockerPruneBothSides(t *testing.T) {
 	for _, args := range DockerPrunePlan(Config{PruneUnlabeledNamedVolumes: true, PruneDockerAfter: "24h"}) {
@@ -312,8 +316,7 @@ func TestCheckDockerPruneBothSides(t *testing.T) {
 		}
 	}
 	keep := [][]string{
-		{"volume", "prune", "-f"},
-		{"volume", "prune", "--force"},
+		{"volume", "prune", "-f", "--filter", "label!=hev.persistent=true"},
 		{"volume", "prune", "-a", "-f", "--filter", "label!=hev.persistent=true"},
 		{"volume", "prune", "--all", "--force", "--filter=label!=hev.persistent=true"},
 	}
@@ -323,6 +326,8 @@ func TestCheckDockerPruneBothSides(t *testing.T) {
 		}
 	}
 	refuse := [][]string{
+		{"volume", "prune", "-f"},
+		{"volume", "prune", "--force"},
 		{"volume", "prune", "-af"},
 		{"volume", "prune", "-fa"},
 		{"volume", "prune", "-a", "-f"},
@@ -435,12 +440,13 @@ func (f *fakeSudo) exec(ctx context.Context, name string, args ...string) ([]byt
 func helperRunner(t *testing.T, f *fakeSudo) Runner {
 	home := t.TempDir()
 	return Runner{
-		Home:        home,
-		TempDir:     t.TempDir(),
-		DispatchDir: home,
-		OS:          "linux",
-		DiskFree:    func(string) (uint64, error) { return 100 * BytesPerGiB, nil },
-		SystemExec:  f.exec,
+		Home:             home,
+		TempDir:          t.TempDir(),
+		DispatchDir:      home,
+		OS:               "linux",
+		DiskFree:         func(string) (uint64, error) { return 100 * BytesPerGiB, nil },
+		SystemExec:       f.exec,
+		SystemStatusPath: filepath.Join(home, "system-status.json"),
 	}
 }
 
@@ -792,9 +798,9 @@ func TestRunSystemReapsOnlyStaleAllowlistedRunningContainers(t *testing.T) {
 				action = "ran"
 				want = []string{
 					"docker container prune -f --filter until=24h",
-					"docker rm -fv " + id("a") + " " + id("f"),
+					"docker rm -f " + id("a") + " " + id("f"),
 					"docker network prune -f",
-					"docker volume prune -f",
+					"docker volume prune -f --filter label!=hev.persistent=true",
 					"docker builder prune -af --filter until=24h",
 					"docker image prune -af --filter until=24h",
 				}
@@ -806,7 +812,7 @@ func TestRunSystemReapsOnlyStaleAllowlistedRunningContainers(t *testing.T) {
 				t.Fatalf("missing cleanup actions: %+v", rep.Docker.Actions)
 			}
 			reap, network := rep.Docker.Actions[1], rep.Docker.Actions[2]
-			if reap.Command != "docker rm -fv" || reap.Action != action ||
+			if reap.Command != "docker rm -f" || reap.Action != action ||
 				!slices.Equal(reap.ContainerNames, []string{"labtest-old", "ci-old"}) ||
 				network.Command != "docker network prune -f" || network.Action != action {
 				t.Fatalf("unexpected Docker plan: %+v", rep.Docker.Actions)

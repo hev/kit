@@ -23,6 +23,9 @@ import (
 )
 
 type Meta struct {
+	SandboxRequested bool `json:"sandbox_requested,omitempty"`
+	Sandbox          bool `json:"sandbox,omitempty"`
+	*ChoiceProvenance
 	WorkspaceName   string          `json:"workspace,omitempty"`
 	Compacted       bool            `json:"compacted,omitempty"`
 	HeadSHA         string          `json:"head_sha,omitempty"`
@@ -756,6 +759,9 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 	logStart, err := log.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
+	}
+	if m.Sandbox {
+		return sandboxWorker(dir, wt, resultPath, m, r, log, signals)
 	}
 	descriptor, ok := harness.DispatchFor(m.Harness)
 	if !ok {

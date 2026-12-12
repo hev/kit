@@ -52,6 +52,9 @@ type ToolResult struct {
 	Content string
 	IsError bool
 	Card    *Card
+	// Images render inline in the TUI transcript. They are never sent to
+	// the model or written to the session trace; Content says what they are.
+	Images []ImageAttachment
 }
 
 // Tool is one callable tool.
@@ -86,6 +89,7 @@ func NewToolset(cwd string, hev HevRunner, secrets ...string) *Toolset {
 		t.Register(tool)
 	}
 	t.Register(t.docsTool())
+	t.Register(t.showImageTool())
 	return t
 }
 

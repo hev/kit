@@ -284,3 +284,22 @@ func TestBoardSkillKeepsHistoricalHashes(t *testing.T) {
 		t.Error("hev-board does not say Starter Kit search is grep")
 	}
 }
+
+func TestGoodbyeSkill(t *testing.T) {
+	b, err := skills.FS.ReadFile("hev-goodbye/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := skillTargeted("hev-goodbye", b, ownerAudience); err != nil || !ok {
+		t.Fatalf("not for owners: ok=%v err=%v", ok, err)
+	}
+	if ok, err := skillTargeted("hev-goodbye", b, skillAudience{Member: true}); err != nil || !ok {
+		t.Fatalf("not for members: ok=%v err=%v", ok, err)
+	}
+	text := string(b)
+	for _, want := range []string{"name: hev-goodbye", "hev close", "--dry-run", "hev peers inbox --peek --json", "hev board", "tmux kill-session"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("hev-goodbye lacks %q", want)
+		}
+	}
+}

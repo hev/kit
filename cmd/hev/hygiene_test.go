@@ -126,6 +126,7 @@ func stubHygieneExec(t *testing.T, fn func(ctx context.Context, name string, arg
 	t.Helper()
 	saved := hygieneRunner
 	hygieneRunner.SystemExec = fn
+	hygieneRunner.SystemStatusPath = filepath.Join(t.TempDir(), "system-status.json")
 	hygieneRunner.HelperRunTimeout = 5 * time.Second
 	hygieneRunner.HelperStatusTimeout = 5 * time.Second
 	t.Cleanup(func() { hygieneRunner = saved })
@@ -140,6 +141,8 @@ func TestHygieneCLISystemDryRun(t *testing.T) {
 		switch {
 		case name == "docker" && args[0] == "version":
 			return []byte("1.47\n"), nil
+		case name == "docker" && strings.Join(args, " ") == "system df -v":
+			return []byte("Local Volumes space usage:\nVOLUME NAME LINKS SIZE\n"), nil
 		case name == "docker" && args[0] == "system":
 			return []byte(`{"Type":"Local Volumes","TotalCount":"9","Active":"1","Size":"2TB","Reclaimable":"1.5TB (75%)"}` + "\n"), nil
 		case name == "docker" && args[0] == "ps":
@@ -165,7 +168,7 @@ func TestHygieneCLISystemDryRun(t *testing.T) {
 	}
 	text, err := runHygieneCLI("run", "--system", "--dry-run")
 	if err != nil || !strings.Contains(text, "planned: docker network prune -f") ||
-		!strings.Contains(text, "planned: docker rm -fv (labtest-old)") || strings.Contains(text, "dispatch runs") {
+		!strings.Contains(text, "planned: docker rm -f (labtest-old)") || strings.Contains(text, "dispatch runs") {
 		t.Fatalf("text output (%v):\n%s", err, text)
 	}
 	calls = nil
@@ -173,7 +176,7 @@ func TestHygieneCLISystemDryRun(t *testing.T) {
 	if err != nil || !strings.Contains(status, "Local Volumes") {
 		t.Fatalf("status --system (%v):\n%s", err, status)
 	}
-	if len(calls) != 2 {
+	if len(calls) != 3 {
 		t.Fatalf("status must only query usage and version: %v", calls)
 	}
 }
@@ -215,6 +218,11 @@ func TestHygieneCLISystemUnits(t *testing.T) {
 		"# ==> /etc/systemd/system/hev-hygiene-system.timer (root:root 0644) <==",
 		"cluster-chief ALL=(root) NOPASSWD: /usr/local/sbin/hev-hygiene-system run --json",
 		"ExecStart=/usr/local/bin/hev hygiene run --system",
+		"StateDirectory=hev",
+		"/root/.hev/config.toml",
+		"docker_df_timeout",
+		"prune_volume_prefixes",
+		"registry_gc_containers",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q:\n%s", want, out)

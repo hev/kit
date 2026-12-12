@@ -133,7 +133,13 @@ func TestTokenFileServesWhenEnvironmentHasNone(t *testing.T) {
 	c, f, _ := shellFake(t)
 	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "")
 	tok := filepath.Join(t.TempDir(), "token")
-	os.WriteFile(tok, []byte("fake-file-token\n"), 0o644)
+	if err := os.WriteFile(tok, []byte("fake-file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// chmod, unlike creation mode, is not filtered by the caller's umask.
+	if err := os.Chmod(tok, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HEV_OP_TOKEN_FILE", tok)
 	if _, err := c.Resolve(context.Background(), refs()); err == nil {
 		t.Fatal("a group-readable token file must be refused")

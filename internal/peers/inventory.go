@@ -11,6 +11,7 @@ import (
 
 	"github.com/hev/kit/internal/hevdnet"
 	"github.com/hev/kit/internal/peers/peerexec"
+	"github.com/hev/kit/internal/sandbox"
 )
 
 // InventoryPath serves this host's `peers ls --json` to holders of the peers
@@ -49,6 +50,21 @@ func serveInventory(w http.ResponseWriter, r *http.Request) {
 		httpJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	// The compatible CLI and native engine share this host snapshot. Attach
+	// runtime facts here so hevd never depends on which peers engine is selected.
+	var snapshot map[string]json.RawMessage
+	if json.Unmarshal(doc, &snapshot) != nil || snapshot == nil {
+		httpJSONError(w, http.StatusBadGateway, "invalid host inventory")
+		return
+	}
+	inv, err := sandbox.DefaultStore().List()
+	if err != nil {
+		httpJSONError(w, http.StatusBadGateway, "sandbox inventory unavailable")
+		return
+	}
+	snapshot["sandboxes_running"], _ = json.Marshal(len(inv.Active))
+	snapshot["sandboxes"], _ = json.Marshal(inv.Active)
+	doc, _ = json.Marshal(snapshot)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Hev-Elapsed-Ms", jsonInt(time.Since(start).Milliseconds()))
 	_, _ = w.Write(doc)

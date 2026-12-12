@@ -57,6 +57,11 @@ func TestInstallMergesIdempotentAndUninstallsOnlyKit(t *testing.T) {
 			if err := os.WriteFile(path, []byte(foreignSettings), 0640); err != nil {
 				t.Fatal(err)
 			}
+			// Establish the permission fixture explicitly: a restrictive host
+			// umask must not turn the preservation check into a different test.
+			if err := os.Chmod(path, 0640); err != nil {
+				t.Fatal(err)
+			}
 			exe := "/opt/kit bin/hev"
 			changed, err := Install(home, harness, exe)
 			if err != nil || !changed {
