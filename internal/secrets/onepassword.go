@@ -79,6 +79,9 @@ func (p onePassword) Read(ctx context.Context, uris []string) ([]string, int, er
 		if rl := opRateLimit(lower); rl != nil {
 			return nil, 1, rl
 		}
+		if opOffline(lower, opCtx.Err()) || cmd.Process == nil {
+			return nil, 0, errOffline
+		}
 		return nil, 1, errors.New("1Password secret resolution failed (service account required; desktop unlock disabled)")
 	}
 	parts := strings.Split(string(data), boundary)
@@ -89,6 +92,8 @@ func (p onePassword) Read(ctx context.Context, uris []string) ([]string, int, er
 }
 
 var (
+	httpStatus = regexp.MustCompile(`\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|response(?: code)?)[:= ]+[1-5]\d\d\b|\b(?:401 unauthorized|403 forbidden|404 not found|5\d\d [a-z])`)
+	tooMany    = regexp.MustCompile(`(?:^|\bhttp(?:/\d(?:\.\d)?)?|\bstatus(?: code)?|\bresponse(?: code)?|\berror)[:= ]*429\b`)
 	opRefText  = regexp.MustCompile(`op://[^\s"']+`)
 	resetStamp = regexp.MustCompile(`(?i)(?:reset|retry)(?: at| after| time)?[:= ]+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)`)
 	retryIn    = regexp.MustCompile(`(?:try again|retry) in (\d{1,6}) ?(seconds?|secs?|s|minutes?|mins?|m|hours?|h)\b`)
@@ -98,7 +103,7 @@ var (
 // nil when the answer is not a rate limit. Only explicit reset/retry wording
 // is read; the cache bounds it by the class.
 func opRateLimit(lower string) *RateLimit {
-	if !strings.Contains(lower, "rate limit") && !strings.Contains(lower, "too many requests") && !strings.Contains(lower, "rate-limited") {
+	if !tooMany.MatchString(lower) && !strings.Contains(lower, "rate limit") && !strings.Contains(lower, "too many requests") && !strings.Contains(lower, "rate-limited") {
 		return nil
 	}
 	rl := &RateLimit{Class: "rate limit"}
@@ -126,4 +131,27 @@ func opRateLimit(lower string) *RateLimit {
 		rl.RetryIn = time.Duration(n) * unit
 	}
 	return rl
+}
+
+// op has no structured transport error. Prefer evidence of a response,
+// including rate limits, and charge ambiguous failures conservatively.
+func opOffline(lower string, ctxErr error) bool {
+	if httpStatus.MatchString(lower) || opRateLimit(lower) != nil {
+		return false
+	}
+	if ctxErr != nil {
+		return true
+	}
+	for _, msg := range []string{
+		"dial tcp", "dial udp", "no such host", "dns lookup failed", "dns lookup failure",
+		"temporary failure in name resolution", "network is unreachable", "network unreachable",
+		"no route to host", "i/o timeout", "context deadline exceeded", "connection refused",
+		"connection timed out", "tls handshake timeout", "timeout awaiting response headers",
+		"connection reset by peer", "network is down", "host is unreachable",
+	} {
+		if strings.Contains(lower, msg) {
+			return true
+		}
+	}
+	return false
 }

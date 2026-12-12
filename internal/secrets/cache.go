@@ -3,6 +3,7 @@ package secrets
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -360,17 +361,25 @@ func (c *Cache) resolveGroup(ctx context.Context, caller string, p Provider, ref
 	if p.Scheme() != "op" {
 		cost = len(unique)
 	}
-	if err := reserveWithContext(ctx, now, caller, p.Scheme(), cost, c); err != nil {
+	id := cryptorand.Text()
+	if err := reserveSpend(ctx, now, caller, p.Scheme(), cost, c, id); err != nil {
 		return err
 	}
+	values, n, err := p.Read(ctx, unique)
+	offline := errors.Is(err, errOffline)
+	reached := n
+	if !offline && err != nil && n == 0 {
+		// A sign-in response still reached the provider.
+		reached = 1
+	}
+	settleErr := settleSpend(c.now(), id, reached, offline, c)
 	c.warnings(ctx, c.LocalStatus())
 	c.mu.Lock()
-	c.reads = append(c.reads, now)
-	ps.reads = append(ps.reads, now)
-	c.mu.Unlock()
-	values, n, err := p.Read(ctx, unique)
-	c.mu.Lock()
 	defer c.mu.Unlock()
+	if n > 0 {
+		c.reads = append(c.reads, now)
+		ps.reads = append(ps.reads, now)
+	}
 	c.status.Requests += n
 	ps.requests += n
 	ps.lastAt = now
@@ -391,11 +400,24 @@ func (c *Cache) resolveGroup(ctx context.Context, caller string, p Provider, ref
 			delete(c.entries, r.URI)
 		}
 		ps.lastOutcome = "error"
-		LogReadProvider(now, p.Scheme(), caller, p.Kind(), labels, "error")
+		kind := p.Kind()
+		if offline {
+			ps.lastOutcome = "offline"
+			if n == 0 {
+				kind = "offline"
+			}
+		}
+		LogReadProvider(now, p.Scheme(), caller, kind, labels, ps.lastOutcome)
+		if settleErr != nil {
+			return settleErr
+		}
 		return err
 	}
 	ps.lastOutcome = "ok"
 	LogReadProvider(now, p.Scheme(), caller, p.Kind(), labels, "ok")
+	if settleErr != nil {
+		return settleErr
+	}
 	ps.unclassified = 0
 	clearCooldownFor(p.Scheme(), now)
 	for _, r := range missing {
@@ -541,7 +563,7 @@ func (c *Cache) counters() Status {
 			row.Reachable = "yes"
 		case "rate_limited":
 			row.Reachable = "yes (throttled)"
-		case "error":
+		case "error", "offline":
 			row.Reachable = "no"
 		}
 		if now.Before(ps.reset) {
@@ -613,41 +635,53 @@ func (c *Cache) Status(ctx context.Context) Status {
 		c.mu.Unlock()
 		return c.withQuota(s)
 	}
-	if err := c.reserve(now, "hev secrets meter", "op", 1); err != nil {
+	id := cryptorand.Text()
+	if err := reserveSpend(ctx, now, "hev secrets meter", "op", 1, c, id); err != nil {
 		c.mu.Lock()
 		c.quotaError = "host budget refused meter check"
-		if c.clusterUsage() != nil {
+		if c.clusterUsage() != nil || errors.Is(err, errOffline) {
 			c.quotaError = err.Error()
 		}
 		c.mu.Unlock()
 		return c.withQuota(s)
 	}
-	c.mu.Lock()
-	c.status.Requests++
-	s.Requests = c.status.Requests
-	if ps := c.state["op"]; ps != nil {
-		ps.requests++
-		ps.lastAt = now
-		for i := range s.Providers {
-			if s.Providers[i].Scheme == "op" {
-				s.Providers[i].Requests = ps.requests
-			}
-		}
-	}
-	c.mu.Unlock()
-	cmd := exec.CommandContext(ctx, c.op, "service-account", "ratelimit", "--format=json")
+	meterCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(meterCtx, c.op, "service-account", "ratelimit", "--format=json")
 	cmd.Env = opEnv(token)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	b, err := cmd.Output()
-	outcome := "error"
+	lower := strings.ToLower(refPattern.ReplaceAllString(stderr.String(), ""))
+	offline := err != nil && (opOffline(lower, meterCtx.Err()) || cmd.Process == nil)
+	reached := 1
+	if offline {
+		reached = 0
+	}
+	settleErr := settleSpend(c.now(), id, reached, offline, c)
 	c.mu.Lock()
+	if !offline {
+		c.status.Requests++
+		s.Requests = c.status.Requests
+		if ps := c.state["op"]; ps != nil {
+			ps.requests++
+			ps.lastAt = now
+			for i := range s.Providers {
+				if s.Providers[i].Scheme == "op" {
+					s.Providers[i].Requests = ps.requests
+				}
+			}
+		}
+	}
+	kind, outcome := "ratelimit", "error"
 	c.quotaAt = now
 	c.quotaError = "meter command failed (unsupported CLI or provider error)"
-	if err != nil {
+	if offline {
+		kind, outcome = "offline", "offline"
+		c.quotaError = errOffline.Error()
+	} else if err != nil {
 		// A quota check is a request too: a rate-limit answer starts the
 		// same host-wide cooldown as a read.
-		lower := strings.ToLower(refPattern.ReplaceAllString(stderr.String(), ""))
 		if _, _, ok := c.rateLimit(now, lower); ok {
 			c.status.RateLimited++
 			c.state["op"].rateLimited++
@@ -670,9 +704,12 @@ func (c *Cache) Status(ctx context.Context) Status {
 			}
 		}
 	}
+	if settleErr != nil {
+		c.quotaError = settleErr.Error()
+	}
 	c.mu.Unlock()
 	c.saveMeter()
-	LogReadProvider(now, "op", "hev secrets status", "ratelimit", nil, outcome)
+	LogReadProvider(now, "op", "hev secrets status", kind, nil, outcome)
 	return c.withQuota(s)
 }
 

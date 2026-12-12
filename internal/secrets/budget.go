@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,18 +34,20 @@ type Policy struct {
 	Override string `json:"override_once"`
 }
 type Spend struct {
+	Pending  string    `json:"pending,omitempty"`
 	At       time.Time `json:"at"`
 	Caller   string    `json:"caller"`
 	Provider string    `json:"provider"`
 	Requests int       `json:"requests"`
 }
 type ledger struct {
-	Spends     []Spend         `json:"spends"`
-	Throttles  int             `json:"throttles"`
-	LastCaller string          `json:"last_caller,omitempty"`
-	Override   string          `json:"override,omitempty"`
-	Warnings   map[string]bool `json:"warnings"`
-	Waiters    []budgetWaiter  `json:"waiters,omitempty"`
+	OfflineUntil map[string]time.Time `json:"offline_until,omitempty"`
+	Spends       []Spend              `json:"spends"`
+	Throttles    int                  `json:"throttles"`
+	LastCaller   string               `json:"last_caller,omitempty"`
+	Override     string               `json:"override,omitempty"`
+	Warnings     map[string]bool      `json:"warnings"`
+	Waiters      []budgetWaiter       `json:"waiters,omitempty"`
 }
 
 type budgetWaiter struct {
@@ -161,6 +164,11 @@ func withLedgerContext(ctx context.Context, now time.Time, f func(*ledger) error
 	}
 	keep := l.Spends[:0]
 	for _, s := range l.Spends {
+		// A crashed caller may have reached the provider. Charge it after
+		// the bounded subprocess/HTTP deadline plus cleanup time.
+		if now.Sub(s.At) >= 2*time.Minute {
+			s.Pending = ""
+		}
 		if now.Sub(s.At) < 24*time.Hour {
 			keep = append(keep, s)
 		}
@@ -226,6 +234,49 @@ func waitForBudget(ctx context.Context, delay time.Duration) error {
 }
 
 func reserveWithContext(ctx context.Context, now time.Time, caller, provider string, n int, c *Cache) error {
+	return reserveSpend(ctx, now, caller, provider, n, c, "")
+}
+
+const offlineBackoff = 30 * time.Second
+
+var errOffline = errors.New("secret provider unreachable (network error)")
+
+// Pending spends hold local capacity without incrementing irreversible
+// cluster counters. Settle by ID even if callers and timestamps coincide.
+func settleSpend(now time.Time, id string, reached int, offline bool, c *Cache) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := withLedgerContext(ctx, now, func(l *ledger) error {
+		for i, s := range l.Spends {
+			if s.Pending != id || id == "" {
+				continue
+			}
+			if offline {
+				if l.OfflineUntil == nil {
+					l.OfflineUntil = make(map[string]time.Time)
+				}
+				l.OfflineUntil[s.Provider] = now.Add(offlineBackoff)
+			}
+			if reached == 0 {
+				l.Spends = slices.Delete(l.Spends, i, i+1)
+			} else {
+				l.Spends[i].Pending = ""
+				l.Spends[i].Requests = reached
+			}
+			return nil
+		}
+		return errors.New("missing reservation")
+	})
+	if err != nil {
+		return errors.New("secrets budget: cannot settle provider reservation")
+	}
+	if c != nil {
+		c.PublishCluster()
+	}
+	return nil
+}
+
+func reserveSpend(ctx context.Context, now time.Time, caller, provider string, n int, c *Cache, id string) error {
 	p, err := hostPolicy()
 	if err != nil {
 		return fmt.Errorf("secrets budget: %v", err)
@@ -233,6 +284,9 @@ func reserveWithContext(ctx context.Context, now time.Time, caller, provider str
 	caller = sanitizeField(caller, 96)
 	ticket, _ := ctx.Value(budgetTicketKey{}).(string)
 	err = withLedgerContext(ctx, now, func(l *ledger) error {
+		if until := l.OfflineUntil[provider]; now.Before(until) && until.Sub(now) <= offlineBackoff {
+			return errOffline
+		}
 		s := budgetView(p, l, now)
 		used := 0
 		var oldest time.Time
@@ -288,8 +342,8 @@ func reserveWithContext(ctx context.Context, now time.Time, caller, provider str
 				return &callerThrottle{retryAt: retryAt}
 			}
 		}
-		l.Spends = append(l.Spends, Spend{now, caller, provider, n})
-		if c != nil && c.clusterUsage() != nil {
+		l.Spends = append(l.Spends, Spend{At: now, Caller: caller, Provider: provider, Requests: n, Pending: id})
+		if id == "" && c != nil && c.clusterUsage() != nil {
 			_ = c.publishLedger(l, p, now)
 		}
 		return nil
@@ -297,6 +351,9 @@ func reserveWithContext(ctx context.Context, now time.Time, caller, provider str
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, errOffline) {
+			return err
 		}
 		if !IsBudgetError(err) {
 			err = fmt.Errorf("secrets budget: %v", err)
@@ -438,6 +495,21 @@ func (c *Cache) warnings(ctx context.Context, s Status) {
 	}
 }
 
-// ReserveDirect covers legacy kit call sites that own an op subprocess.
-// External op calls do not invoke it and escape kit's guard.
-func ReserveDirect(now time.Time, caller string) error { return reserve(now, caller, "op", 3) }
+// DirectReservation tracks a legacy layer-key call until op exits.
+type DirectReservation struct{ id string }
+
+func ReserveDirect(now time.Time, caller string) (DirectReservation, error) {
+	r := DirectReservation{id: rand.Text()}
+	return r, reserveSpend(context.Background(), now, caller, "op", 3, nil, r.id)
+}
+
+// Finish releases an unreachable call and retains the usual three-request
+// cost for any provider response.
+func (r DirectReservation) Finish(at time.Time, failed bool, stderr string, ctxErr error) (offline bool, err error) {
+	offline = failed && opOffline(strings.ToLower(refPattern.ReplaceAllString(stderr, "")), ctxErr)
+	n := 3
+	if offline {
+		n = 0
+	}
+	return offline, settleSpend(at, r.id, n, offline, nil)
+}

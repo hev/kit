@@ -248,11 +248,11 @@ func (p *azureKV) Read(ctx context.Context, uris []string) ([]string, int, error
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/json")
-		n++
 		resp, err := p.client.Do(req)
 		if err != nil {
-			return nil, n, errors.New("Azure Key Vault unreachable (network error)")
+			return nil, n, errOffline
 		}
+		n++
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
 		switch {

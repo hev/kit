@@ -114,8 +114,9 @@ func ReadKey() (string, error) {
 		return "", fmt.Errorf("read %s: %w", refVar, err)
 	}
 	// The fallback is never silent: one stderr line says the cache was missed.
-	fmt.Fprintf(os.Stderr, "%s (kit layer-key: no daemon serves this account at %s)\n", secrets.FallbackNotice, secrets.Endpoint())
-	if err := secrets.ReserveDirect(time.Now(), secrets.DefaultCaller("kit layer-key direct")); err != nil {
+	fmt.Fprintf(os.Stderr, "%s (kit layer-key: no daemon serves this account)\n", secrets.FallbackNotice)
+	reservation, err := secrets.ReserveDirect(time.Now(), secrets.DefaultCaller("kit layer-key direct"))
+	if err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -134,26 +135,32 @@ func ReadKey() (string, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	now := time.Now()
-	outcome := "ok"
+	offline, settleErr := reservation.Finish(now, err != nil, stderr.String(), ctx.Err())
+	kind, outcome := "read", "ok"
 	// op's diagnostic is classified only, never printed: it can echo a reference.
 	limitErr := secrets.NoteDirectResult(now, err == nil, stderr.String())
 	if limitErr != nil {
 		outcome = "rate_limited"
+	} else if offline {
+		kind, outcome = "offline", "offline"
 	} else if err != nil {
 		outcome = "error"
 	} else if strings.TrimSpace(string(out)) == "" {
 		outcome = "empty"
 	}
-	secrets.LogRead(now, secrets.DefaultCaller("kit layer-key direct"), "read", []string{secrets.Label("HEVLAYER_API_KEY", ref)}, outcome)
+	secrets.LogRead(now, secrets.DefaultCaller("kit layer-key direct"), kind, []string{secrets.Label("HEVLAYER_API_KEY", ref)}, outcome)
 	if limitErr != nil {
 		return "", fmt.Errorf("read %s: %w", refVar, limitErr)
+	}
+	if settleErr != nil {
+		return "", settleErr
 	}
 	if err != nil {
 		return "", fmt.Errorf("op read failed for %s", refVar)
 	}
 	key := strings.TrimSpace(string(out))
 	if key == "" {
-		return "", fmt.Errorf("op read %s returned nothing", ref)
+		return "", fmt.Errorf("op read returned nothing for %s", refVar)
 	}
 	return key, nil
 }
