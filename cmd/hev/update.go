@@ -244,7 +244,8 @@ func newHostUpdater(by string, out io.Writer) (*update.Updater, error) {
 		Home: home, Source: updateSource, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
 		Current: version.String(), Invoked: update.Invoked(), Exe: exe,
 		Extra: serviceBinaries(home), Config: cfg, ConfigPath: cfgPath,
-		Services: hostServices(home), Smoke: update.DefaultSmoke, Busy: dispatch.BusyWork,
+		Services: hostServices(home), Smoke: update.DefaultSmoke,
+		Busy: dispatch.UpdateBlockers, Running: dispatch.BusyWork, Pinned: dispatch.WorkExecutables,
 		SyncSkills: syncSkillsFrom(home), RunHook: update.DefaultRunHook,
 		By: by, Out: out,
 	}
@@ -260,15 +261,21 @@ var adjustUpdater = func(*update.Updater) {}
 // a daemon running outside any service manager is named, not killed.
 func runHostUpdate(ctx context.Context, u *update.Updater, q update.Request) (update.Report, error) {
 	// A manual update does not defer, but says when the daemon would have.
-	var warning string
+	// It also restarts the daemon's service, where the automatic update
+	// re-executes in place: say what runs here.
+	var warnings []string
 	if !q.Self && !q.Check {
-		if d := u.Deferral(); d.Deferred() {
-			warning = "warning: updating although the daemon's automatic update would defer: " + d.String()
+		d := u.Deferral()
+		if d.Deferred() {
+			warnings = append(warnings, "warning: updating although the daemon's automatic update would defer: "+d.String())
+		}
+		if len(d.Running) > 0 {
+			warnings = append(warnings, "warning: restarting the daemon's service while work runs here: "+strings.Join(d.Running, ", "))
 		}
 	}
 	r, err := u.Run(ctx, q)
-	if warning != "" {
-		r.Steps = append([]string{warning}, r.Steps...)
+	if len(warnings) > 0 {
+		r.Steps = append(warnings, r.Steps...)
 	}
 	if err == nil && r.Changed && !q.Self {
 		present := false
