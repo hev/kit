@@ -50,6 +50,32 @@ if request["action"] == "list":
         {"kind": "run", "name": "run-" + host, "workspace": workspace},
         {"kind": "orch", "name": "o-orch-" + host, "workspace": workspace}
     ]}))
+elif request["action"] == "show":
+    assert host == "oven" and request["name"] == "run-oven"
+    print(json.dumps({"files": {
+        "meta.json": json.dumps(dict(name="run-oven", host=host, repo="app", workspace=workspace)),
+        "result.json": json.dumps(dict(end="2026-01-01T00:00:00Z", head_sha="a"*40, branch="topic",
+                                       harness="codex", model=os.getenv("ACTUAL_MODEL", "implementation")))
+    }}))
+elif request["action"] == "validation-reserve":
+    assert host == "oven" and request["name"] == "run-oven"
+    assert request["meta"]["revision"] == "a"*40
+    assert request.get("orchestrator", "") == os.getenv("HEV_ORCHESTRATOR", "")
+    print(json.dumps({"message": "run-oven-v3"}))
+elif request["action"] == "validation-result":
+    record = request["validation_record"]
+    assert host == "oven" and request["name"] == "run-oven"
+    assert record["name"] == "run-oven-v3" and record["revision"] == "a"*40
+    assert record["host"] == "mini" and record["state"] == os.getenv("EXPECTED_STATE", "running")
+    print("{}")
+elif request["action"] == "start" and request["meta"].get("parent"):
+    m = request["meta"]
+    assert host == m["host"] == "mini" and m["workspace"] == workspace
+    assert m["parent_host_name"] == "oven" and m["parent"] == "run-oven"
+    assert m["name"] == "run-oven-v3" and m["revision"] == "a"*40 and m["branch"] == "topic"
+    assert m["model"] == "review" and m["implementer"]["model"] == "implementation"
+    assert not m.get("allow_same_model") and request.get("orchestrator", "") == os.getenv("HEV_ORCHESTRATOR", "")
+    print(json.dumps({"error": "orchestrator admission refused"} if os.getenv("EXPECTED_STATE") else {"message":"validating"}))
 elif request["action"] == "start":
     assert request["meta"]["workspace"] == workspace
     print(json.dumps({"message": "started " + request["name"]}))
@@ -123,6 +149,54 @@ else:
     run("-w", "bcc", "traces", "list")
     run("-w", "hev", "traces", "list")
 
+    # Refuse invalid selectors and either side of a boundary before any transport.
+    validate = ("-w", "hev", "dispatch", "validate")
+    qualified = "oven/run-oven"
+    before = journal.read_text()
+    for args, reason in [
+        ((qualified, "--host", "mini"), "disagree"),
+        ((qualified, "--host", "oven", "--validator-host", "mini"), "cannot combine"),
+        ((qualified, "--validator-host", "tower", "--validator-host", "mini"), "only one"),
+        (("run-oven", "--validator-host", "mini"), "SOURCE/NAME"),
+        ((qualified, "--validator-host="), "SOURCE/NAME"),
+        ((qualified, "--validator-host", "oven", "--allow-same-model"), "separate host"),
+        ((qualified, "--validator-host", "win-oven"), "workspace boundary"),
+        (("win-oven/run", "--validator-host", "mini"), "workspace boundary"),
+    ]:
+        run(*validate, *args, refusal=reason)
+    assert journal.read_text() == before
+
+    # An explicit validator overrides even a same-host default. No retries on
+    # denial, no inventory scan for a pinned source and no model fallback bypass.
+    specs = home / ".config/hev/orchestrators"
+    specs.mkdir(parents=True, exist_ok=True)
+    (specs / "round.md").write_text("---\nkind: orchestrator\nname: round\ngoal: test\nmode: once\nauthority: [validate]\nmanages:\n  runs: {names: [run-oven]}\n---\ntest\n")
+    orch = {"HEV_ORCHESTRATOR": "round"}
+    base = dispatch.read_text()
+    explicit = (qualified, "--validator-host", "mini")
+    for args, default, extra, refusal in [
+        (explicit, "oven", {}, None),
+        (explicit, "oven", orch, None),
+        ((qualified,), "mini", {}, None),
+        (("run-oven", "--host", "oven"), "mini", orch, None),
+        (("run-oven", "--host", "mini"), "oven", {}, None),
+        (explicit, "tower", orch | {"EXPECTED_STATE": "fail"}, "admission refused"),
+        (explicit, "tower", {"ACTUAL_MODEL": "review"}, "allow-same-model"),
+    ]:
+        dispatch.write_text(base + f'[validation]\nhost="{default}"\nharness="codex"\nmodel="review"\n')
+        before = journal.read_text()
+        output = run(*validate, *args, extra=extra, refusal=refusal)
+        calls = journal.read_text()[len(before):].splitlines()
+        if args[0] == "run-oven" and not extra:
+            assert set(calls[:3]) == {h + " list" for h in hosts["hev"]}, calls
+            calls = calls[3:]
+        expected = ["oven show"]
+        if "ACTUAL_MODEL" not in extra:
+            expected += ["oven validation-reserve", "mini start", "oven validation-result"]
+        assert calls == expected and (refusal or "validating" in output), (args, calls, output)
+
+    (specs / "round.md").unlink()
+
     # Bilateral host isolation when [workspaces.hev] leaves hosts unset/empty:
     # win-oven claimed by [workspaces.bcc] must still be excluded from hev.
     config.write_text("""
@@ -134,6 +208,9 @@ dir = "~/workspace/clients/bristlecone"
 hosts = ["win-oven"]
 login = "own"
 """)
+    before = journal.read_text()
+    run(*validate, qualified, "--validator-host", "unknown", refusal="unknown validation host")
+    assert journal.read_text() == before
     for action in ("ls", "hosts"):
         assert set(json.loads(run("-w", "hev", "dispatch", action, "--json"))) == hosts["hev"]
         assert set(json.loads(run("-w", "bcc", "dispatch", action, "--json"))) == hosts["bcc"]

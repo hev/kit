@@ -121,7 +121,17 @@ func validationRecords(dir string) []ValidationRecord {
 	return v
 }
 
-// Validate runs on either a caller or the implementer's supervisor host.
+// ValidateOn pins both routes without changing the configured validator model.
+func ValidateOn(ctx context.Context, c Config, address, target string, allow bool) (Response, error) {
+	source, name, err := SplitRunAddress(address)
+	if err != nil || source == "" || strings.TrimSpace(target) == "" {
+		return Response{}, fmt.Errorf("use validate SOURCE/NAME --validator-host TARGET")
+	}
+	caller := DetectCaller()
+	return validateAs(ctx, c, name, target, allow, source, &caller)
+}
+
+// Validate retains the legacy --host meaning: source in a round, validator elsewhere.
 func Validate(ctx context.Context, c Config, name, target string, allow bool) (Response, error) {
 	caller := DetectCaller()
 	if currentOrchestratorIdentity() != "" {
@@ -137,7 +147,11 @@ func validateFrom(ctx context.Context, c Config, name, target string, allow bool
 // recorded on the source run; without one it is the run's own follow-through.
 func validateAs(ctx context.Context, c Config, name, target string, allow bool, source string, caller *Caller) (Response, error) {
 	var empty Response
-	if label, run, err := SplitRunAddress(name); err == nil && label != "" {
+	label, run, err := SplitRunAddress(name)
+	if err != nil {
+		return empty, err
+	}
+	if label != "" {
 		if source != "" && source != label {
 			return empty, fmt.Errorf("validation source and run address disagree")
 		}
@@ -145,6 +159,9 @@ func validateAs(ctx context.Context, c Config, name, target string, allow bool, 
 	}
 	if target == "" {
 		target = c.Validation.Host
+		if target == "" {
+			return empty, fmt.Errorf("no validation host configured; set [validation].host or use SOURCE/NAME --validator-host TARGET")
+		}
 	}
 	if err := c.SelectedWorkspace.RequireHost(target); err != nil {
 		return empty, err
@@ -203,13 +220,16 @@ func validateAs(ctx context.Context, c Config, name, target string, allow bool, 
 	if err = json.Unmarshal([]byte(show.Files["result.json"]), &result); err != nil || (State(&result, false) != "done" && State(&result, false) != "needs-review") || OpenDecision(&result) {
 		return empty, fmt.Errorf("validation requires a done run")
 	}
+	if result.Head == "" {
+		return empty, fmt.Errorf("validation requires an implementation head")
+	}
 	if result.Harness != "" {
 		m.Harness, m.Model = result.Harness, result.Model
 	}
 	if err = CheckValidator(m.Order, c.Validation, allow); err != nil {
 		return empty, err
 	}
-	reservation, err := RPC(ctx, parent, Request{Action: "validation-reserve", Name: name, Caller: caller, Note: "Validate " + name + " against its Acceptance items."})
+	reservation, err := RPC(ctx, parent, Request{Action: "validation-reserve", Name: name, Meta: Meta{Revision: result.Head}, Caller: caller, Note: "Validate " + name + " against its Acceptance items."})
 	if err != nil {
 		return empty, err
 	}
