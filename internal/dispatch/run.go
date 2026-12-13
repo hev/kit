@@ -992,10 +992,7 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 		afterHalt(dir, m.Name, r)
 		if r.Halted && r.Interrupted {
 			r.Interrupted = false
-			if rec, ok := LoadRecoveryRecord(dir); ok && rec.Active != nil {
-				rec.Active.Interrupted = false
-				_ = saveRecoveryRecord(dir, &rec)
-			}
+			clearRecoveryInterrupted(dir)
 		}
 	}
 	if r.Session == "" {

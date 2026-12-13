@@ -70,8 +70,12 @@ positive interruption evidence:
     attempt's `result.json` (and one-shot `log`).
   - **No budget or schedule reset**: `m.Start` is preserved, one-shot `workerRemaining`
     caps remaining runtime against `m.Start + timeout`, repeating workers resume
-    their persisted `schedule.json` (`start`, `rounds`, `next_round`, `max_lifetime`),
-    and orchestrator `runs_per_day` ledgers (`budget*.json`) are not re-charged.
+    their persisted `schedule.json` (`start`, `rounds`, `next_round`, `max_lifetime`,
+    even if a prior round timed out before going to sleep), and orchestrator
+    `runs_per_day` ledgers (`budget*.json`) are not re-charged. Every `recovery.json`
+    read-modify-write and attempt transition is committed under the item directory
+    lock before launching a replacement supervisor so durable `attempts` / backoff
+    bounds and active leases cannot race.
   - **Avoiding duplicate external actions**: Recovered workers (`meta.recovered > 0`)
     receive an explicit prompt notice to inspect `../status.md`, `../inbox.md`,
     `../report.md`, `git status/log`, and any open PR before pushing, opening a PR,
@@ -99,8 +103,9 @@ Recovery unconditionally skips:
 - Halted runs or orchestrators (`hev steer --level halt`)
 - Decision, blocked, paused, or review waits (`needs-review`, `blocked`,
   `needs-decision`, `pause` file / `paused`)
-- Expired or exhausted work (`timeout`, `max_lifetime`, `until` deadline, or
-  `attempts >= max_attempts`)
+- Expired or exhausted work (one-shot `timeout`, repeating `schedule.end` /
+  `until-met.json` / `max_lifetime`, orchestrator `max_lifetime` / `until` deadline,
+  or `attempts >= max_attempts`)
 - Historical failures (`result.end` non-zero without confirmed interruption) and
   uncertain admissions (`launch-unconfirmed`, `admission_failed`, `.queue` partial
   entries, `uncertain` source receipts, or `scope-owner.json` registrations)

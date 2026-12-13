@@ -2,9 +2,11 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ func setupRecoveryEnv(t *testing.T, configTOML string) (setNow func(time.Time), 
 	}
 	t.Setenv("HEV_DISPATCH_CONFIG", cfgPath)
 
+	var envMu sync.RWMutex
 	clock := time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC)
 	boot := "boot-alpha-1111"
 
@@ -35,15 +38,31 @@ func setupRecoveryEnv(t *testing.T, configTOML string) (setNow func(time.Time), 
 	oldBoot := hostBootID
 	oldRunLauncher := runLauncher
 	oldOrchLauncher := recoveryOrchestratorLauncher
-	recoveryNow = func() time.Time { return clock }
-	hostBootID = func() string { return boot }
+	recoveryNow = func() time.Time {
+		envMu.RLock()
+		defer envMu.RUnlock()
+		return clock
+	}
+	hostBootID = func() string {
+		envMu.RLock()
+		defer envMu.RUnlock()
+		return boot
+	}
 	t.Cleanup(func() {
 		recoveryNow = oldNow
 		hostBootID = oldBoot
 		runLauncher = oldRunLauncher
 		recoveryOrchestratorLauncher = oldOrchLauncher
 	})
-	return func(next time.Time) { clock = next.UTC() }, func(id string) { boot = id }
+	return func(next time.Time) {
+			envMu.Lock()
+			clock = next.UTC()
+			envMu.Unlock()
+		}, func(id string) {
+			envMu.Lock()
+			boot = id
+			envMu.Unlock()
+		}
 }
 
 func initGitWorktreeFixture(t *testing.T, wt string, branch string) {
@@ -799,4 +818,539 @@ func TestOperatorControlsMemberAuthorizationAndSecretPathRedaction(t *testing.T)
 		t.Fatalf("re-enabled item did not recover: rep=%+v launches=%d", rep, launches)
 	}
 	_ = dir
+}
+
+func writeLockedDeadSupervisorRecord(t *testing.T, dir string, pid int) {
+	t.Helper()
+	unlock, err := lockDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	writeDeadSupervisorRecord(t, dir, pid)
+}
+
+func createInterruptedOrchestratorFixture(t *testing.T, name string, start time.Time, pid int) string {
+	t.Helper()
+	specText := strings.Replace(orchestratorExample, "name: release-train", "name: "+name, 1)
+	if _, err := ApplyOrchestrator(specText, false); err != nil {
+		t.Fatal(err)
+	}
+	dir := OrchestratorDir(name)
+	st, err := orchestratorState(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Start = start
+	st.Rounds = 1
+	st.State = "running"
+	if err := WriteJSON(filepath.Join(dir, "state.json"), st); err != nil {
+		t.Fatal(err)
+	}
+	writeDeadSupervisorRecord(t, dir, pid)
+	rec := RecoveryRecord{
+		Kind:        "orch",
+		Name:        name,
+		Status:      "active",
+		FirstSeenAt: start,
+		Active: &RecoveryLease{
+			BootID:       hostBootID(),
+			PID:          pid,
+			Created:      "dead-boot-token",
+			AttemptStart: start,
+			Phase:        "running",
+			Round:        1,
+			UpdatedAt:    start,
+		},
+	}
+	if err := saveRecoveryRecord(dir, &rec); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestRecoveryImmediateSupervisorLifecycleRacePreservesBoundsAndActiveLease(t *testing.T) {
+	t.Run("immediate_recordRecoveryActive_preserves_attempts_key_and_bounds", func(t *testing.T) {
+		cfg := "cap = 8\n[recovery]\nenabled = true\nmax_attempts = 2\nbackoff = \"30s\"\nmax_backoff = \"2m\"\n"
+		setNow, _ := setupRecoveryEnv(t, cfg)
+		start := time.Date(2026, 12, 13, 17, 0, 0, 0, time.UTC)
+		now := start.Add(5 * time.Minute)
+		setNow(now)
+
+		wDir := createInterruptedWorkerFixture(t, "race-active-worker", start, false)
+		oDir := createInterruptedOrchestratorFixture(t, "race-active-orch", start, 51101)
+
+		var wMetaBefore Meta
+		_ = readJSON(filepath.Join(wDir, "meta.json"), &wMetaBefore)
+		var wResBefore Result
+		_ = readJSON(filepath.Join(wDir, "result.json"), &wResBefore)
+		wRecBefore, _ := LoadRecoveryRecord(wDir)
+		wantWorkerKey := workerInterruptionKey(wMetaBefore, wResBefore, wRecBefore, filepath.Join(wDir, "supervisor.json"))
+
+		oStBefore, _ := orchestratorState("race-active-orch")
+		oRecBefore, _ := LoadRecoveryRecord(oDir)
+		wantOrchKey := orchestratorInterruptionKey(oDir, oStBefore, oRecBefore, filepath.Join(oDir, "supervisor.json"))
+
+		var wg sync.WaitGroup
+		var pidMu sync.Mutex
+		nextWorkerPID := 700101
+		nextOrchPID := 800101
+
+		runLauncher = func(d, name string) error {
+			pidMu.Lock()
+			pid := nextWorkerPID
+			nextWorkerPID++
+			pidMu.Unlock()
+			writeLockedDeadSupervisorRecord(t, d, pid)
+			var m Meta
+			_ = readJSON(filepath.Join(d, "meta.json"), &m)
+			// Call recordRecoveryActive both immediately in-line and concurrently
+			// in a racing goroutine while recoverWorkerLocked finalizes post-launch.
+			recordRecoveryActive(d, "run", name, m.Start, m.SpanID, "running", 0)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 8; i++ {
+					recordRecoveryActive(d, "run", name, m.Start, m.SpanID, "running", 0)
+				}
+			}()
+			return nil
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			d := OrchestratorDir(name)
+			pidMu.Lock()
+			pid := nextOrchPID
+			nextOrchPID++
+			pidMu.Unlock()
+			writeLockedDeadSupervisorRecord(t, d, pid)
+			st, _ := orchestratorState(name)
+			recordRecoveryActive(d, "orch", name, st.Start, "", "running", st.Rounds)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 8; i++ {
+					recordRecoveryActive(d, "orch", name, st.Start, "", "running", st.Rounds)
+				}
+			}()
+			return nil
+		}
+
+		rep, err := SweepRecovery(context.Background())
+		wg.Wait()
+		if err != nil || rep.Recovered != 2 {
+			t.Fatalf("attempt #1 sweep err=%v rep=%+v", err, rep)
+		}
+
+		wRec, ok := LoadRecoveryRecord(wDir)
+		if !ok || wRec.Attempts != 1 || wRec.LastInterruptionKey != wantWorkerKey || wRec.LastRecoveredAt.IsZero() ||
+			wRec.Active == nil || wRec.Active.PID != 700101 || wRec.Active.Created != "dead-boot-token" {
+			t.Fatalf("worker recovery.json lost attempt or active lease: %+v", wRec)
+		}
+		oRec, ok := LoadRecoveryRecord(oDir)
+		if !ok || oRec.Attempts != 1 || oRec.LastInterruptionKey != wantOrchKey || oRec.LastRecoveredAt.IsZero() ||
+			oRec.Active == nil || oRec.Active.PID != 800101 || oRec.Active.Created != "dead-boot-token" {
+			t.Fatalf("orchestrator recovery.json lost attempt or active lease: %+v", oRec)
+		}
+
+		// Simulate a second interruption 16s later (>15s launch grace, <30s backoff):
+		// because Attempts==1 was preserved, both MUST defer for 30s backoff.
+		var wMetaAfter1 Meta
+		_ = readJSON(filepath.Join(wDir, "meta.json"), &wMetaAfter1)
+		_ = WriteJSON(filepath.Join(wDir, "result.json"), Result{
+			Start:    now,
+			ExitCode: 1,
+			Branch:   wMetaAfter1.Branch,
+			SpanID:   wMetaAfter1.SpanID,
+		})
+		now = now.Add(16 * time.Second)
+		setNow(now)
+		repBackoff, err := SweepRecovery(context.Background())
+		wg.Wait()
+		if err != nil || repBackoff.Recovered != 0 || repBackoff.Deferred != 2 {
+			t.Fatalf("expected 2 backoff deferrals on attempt #2, got err=%v rep=%+v", err, repBackoff)
+		}
+
+		// Advance past 30s backoff (from 17:05:16 -> 17:05:47) -> attempt #2 recovers and reaches Attempts==2.
+		now = now.Add(31 * time.Second)
+		setNow(now)
+		rep2, err := SweepRecovery(context.Background())
+		wg.Wait()
+		if err != nil || rep2.Recovered != 2 {
+			t.Fatalf("expected 2 recoveries after backoff, got err=%v rep=%+v", err, rep2)
+		}
+		wRec2, _ := LoadRecoveryRecord(wDir)
+		oRec2, _ := LoadRecoveryRecord(oDir)
+		if wRec2.Attempts != 2 || wRec2.Active == nil || wRec2.Active.PID != 700102 ||
+			oRec2.Attempts != 2 || oRec2.Active == nil || oRec2.Active.PID != 800102 {
+			t.Fatalf("attempt #2 state corrupted: worker=%+v orch=%+v", wRec2, oRec2)
+		}
+
+		// Simulate a third interruption -> max_attempts (2) MUST be exhausted for both!
+		var wMetaAfter2 Meta
+		_ = readJSON(filepath.Join(wDir, "meta.json"), &wMetaAfter2)
+		_ = WriteJSON(filepath.Join(wDir, "result.json"), Result{
+			Start:    now,
+			ExitCode: 1,
+			Branch:   wMetaAfter2.Branch,
+			SpanID:   wMetaAfter2.SpanID,
+		})
+		now = now.Add(20 * time.Second)
+		setNow(now)
+		rep3, err := SweepRecovery(context.Background())
+		wg.Wait()
+		if err != nil || rep3.Recovered != 0 || rep3.Exhausted != 2 {
+			t.Fatalf("expected max_attempts exhaustion for both items, got err=%v rep=%+v", err, rep3)
+		}
+	})
+
+	t.Run("immediate_markRecoveryInterrupted_and_finishRecoveryActive_never_clobbered", func(t *testing.T) {
+		setNow, _ := setupRecoveryEnv(t, "cap = 8\n")
+		start := time.Date(2026, 12, 13, 17, 0, 0, 0, time.UTC)
+		now := start.Add(10 * time.Minute)
+		setNow(now)
+
+		wSigDir := createInterruptedWorkerFixture(t, "race-sigterm-worker", start, false)
+		wFinDir := createInterruptedWorkerFixture(t, "race-finish-worker", start, false)
+		oSigDir := createInterruptedOrchestratorFixture(t, "race-sigterm-orch", start, 52101)
+		oFinDir := createInterruptedOrchestratorFixture(t, "race-finish-orch", start, 52102)
+
+		var wg sync.WaitGroup
+		runLauncher = func(d, name string) error {
+			var m Meta
+			_ = readJSON(filepath.Join(d, "meta.json"), &m)
+			if strings.Contains(name, "sigterm") {
+				writeLockedDeadSupervisorRecord(t, d, 710101)
+				recordRecoveryActive(d, "run", name, m.Start, m.SpanID, "running", 0)
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					markRecoveryInterrupted(d, "run", name, m.Start, m.SpanID, "terminated", "running", 0)
+				}()
+				return nil
+			}
+			writeLockedDeadSupervisorRecord(t, d, 720101)
+			recordRecoveryActive(d, "run", name, m.Start, m.SpanID, "running", 0)
+			finishRecoveryActive(d)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				finishRecoveryActive(d)
+			}()
+			return nil
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			d := OrchestratorDir(name)
+			st, _ := orchestratorState(name)
+			if strings.Contains(name, "sigterm") {
+				writeLockedDeadSupervisorRecord(t, d, 810101)
+				recordRecoveryActive(d, "orch", name, st.Start, "", "running", st.Rounds)
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					markRecoveryInterrupted(d, "orch", name, st.Start, "", "terminated", "running", st.Rounds)
+				}()
+				return nil
+			}
+			writeLockedDeadSupervisorRecord(t, d, 820101)
+			recordRecoveryActive(d, "orch", name, st.Start, "", "running", st.Rounds)
+			finishRecoveryActive(d)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				finishRecoveryActive(d)
+			}()
+			return nil
+		}
+
+		rep, err := SweepRecovery(context.Background())
+		wg.Wait()
+		if err != nil || rep.Recovered != 4 {
+			t.Fatalf("unexpected sweep result: err=%v rep=%+v", err, rep)
+		}
+
+		for _, tc := range []struct {
+			label string
+			dir   string
+			pid   int
+		}{
+			{"worker-sigterm", wSigDir, 710101},
+			{"orch-sigterm", oSigDir, 810101},
+		} {
+			rec, ok := LoadRecoveryRecord(tc.dir)
+			if !ok || rec.Attempts != 1 || rec.LastInterruptionKey == "" ||
+				rec.Active == nil || rec.Active.PID != tc.pid || !rec.Active.Interrupted || rec.Active.Signal != "terminated" {
+				t.Fatalf("%s lost interrupted lease or attempt: %+v", tc.label, rec)
+			}
+		}
+
+		for _, tc := range []struct {
+			label string
+			dir   string
+		}{
+			{"worker-finish", wFinDir},
+			{"orch-finish", oFinDir},
+		} {
+			rec, ok := LoadRecoveryRecord(tc.dir)
+			if !ok || rec.Attempts != 1 || rec.LastInterruptionKey == "" || rec.Active != nil {
+				t.Fatalf("%s fast-finishing supervisor had Active resurrected or attempt lost: %+v", tc.label, rec)
+			}
+		}
+	})
+
+	t.Run("launch_failure_rollback_and_concurrent_controls_serialized", func(t *testing.T) {
+		cfg := "cap = 4\n[recovery]\nenabled = true\nmax_attempts = 2\nbackoff = \"15s\"\nmax_backoff = \"1m\"\n"
+		setNow, _ := setupRecoveryEnv(t, cfg)
+		start := time.Date(2026, 12, 13, 17, 0, 0, 0, time.UTC)
+		now := start.Add(5 * time.Minute)
+		setNow(now)
+
+		wDir := createInterruptedWorkerFixture(t, "rollback-worker", start, false)
+		oDir := createInterruptedOrchestratorFixture(t, "rollback-orch", start, 53101)
+
+		runLauncher = func(string, string) error { return errors.New("fork EAGAIN") }
+		recoveryOrchestratorLauncher = func(string) error { return errors.New("fork EAGAIN") }
+
+		repFail, err := SweepRecovery(context.Background())
+		if err == nil || repFail.Failed != 2 || repFail.Recovered != 0 {
+			t.Fatalf("expected 2 failed launches, got err=%v rep=%+v", err, repFail)
+		}
+		for _, d := range []string{wDir, oDir} {
+			rec, ok := LoadRecoveryRecord(d)
+			if !ok || rec.Attempts != 0 || rec.LastInterruptionKey != "" || rec.Status != "deferred" || rec.Active == nil {
+				t.Fatalf("failed launch did not roll back pre-committed attempt cleanly: %+v", rec)
+			}
+		}
+
+		// After backoff expires, working launchers recover cleanly as Attempt #1.
+		now = now.Add(20 * time.Second)
+		setNow(now)
+		runLauncher = func(d, name string) error {
+			unlock, err := lockDirectory(d)
+			if err != nil {
+				return err
+			}
+			err = writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+			unlock()
+			if err != nil {
+				return err
+			}
+			recordRecoveryActive(d, "run", name, start, "span-live", "running", 0)
+			return nil
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			d := OrchestratorDir(name)
+			unlock, err := lockDirectory(d)
+			if err != nil {
+				return err
+			}
+			err = writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+			unlock()
+			if err != nil {
+				return err
+			}
+			recordRecoveryActive(d, "orch", name, start, "", "running", 1)
+			return nil
+		}
+		repOK, err := SweepRecovery(context.Background())
+		if err != nil || repOK.Recovered != 2 {
+			t.Fatalf("expected recovery after transient launch failure, got err=%v rep=%+v", err, repOK)
+		}
+		for _, d := range []string{wDir, oDir} {
+			rec, _ := LoadRecoveryRecord(d)
+			if rec.Attempts != 1 || rec.LastInterruptionKey == "" || rec.Active == nil || rec.Active.PID != os.Getpid() {
+				t.Fatalf("expected Attempts==1 and live Active lease after retry: %+v", rec)
+			}
+		}
+
+		// Hammer ControlItemRecovery concurrently with recordRecoveryActive under -race.
+		var cwg sync.WaitGroup
+		cwg.Add(2)
+		go func() {
+			defer cwg.Done()
+			for i := 0; i < 16; i++ {
+				_, _ = ControlItemRecovery("rollback-worker", i%2 == 0, false, "operator toggle")
+			}
+		}()
+		go func() {
+			defer cwg.Done()
+			for i := 0; i < 16; i++ {
+				recordRecoveryActive(wDir, "run", "rollback-worker", start, "span-live", "running", i)
+			}
+		}()
+		cwg.Wait()
+		if _, err := ControlItemRecovery("rollback-worker", true, false, "final disable"); err != nil {
+			t.Fatal(err)
+		}
+		recordRecoveryActive(wDir, "run", "rollback-worker", start, "span-live", "running", 99)
+		finalRec, ok := LoadRecoveryRecord(wDir)
+		if !ok || !finalRec.Disabled || finalRec.Attempts != 1 || finalRec.Active == nil || finalRec.Active.Round != 99 {
+			t.Fatalf("concurrent ControlItemRecovery and recordRecoveryActive clobbered fields: %+v", finalRec)
+		}
+	})
+}
+
+func TestRepeatingWorkerInterruptedAsleepAfterRoundTimeoutRecoversWithoutResettingScheduleOrLifetime(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 8\n")
+	t0 := time.Date(2026, 12, 13, 16, 0, 0, 0, time.UTC)
+	round1End := t0.Add(10 * time.Minute)
+	nextWake := t0.Add(30 * time.Minute)
+	now := t0.Add(15 * time.Minute)
+	setNow(now)
+
+	makeRepeatingAfterTimeout := func(name string, customize func(dir string, m *Meta, sched *Schedule, r *Result, rec *RecoveryRecord)) string {
+		dir := createInterruptedWorkerFixture(t, name, t0, false)
+		var m Meta
+		if err := readJSON(filepath.Join(dir, "meta.json"), &m); err != nil {
+			t.Fatal(err)
+		}
+		m.Every = "30m"
+		m.MaxLifetime = "2h"
+		m.Timeout = 10
+		m.Until = "all checks green"
+		m.Start = t0
+
+		sched := Schedule{
+			Start:     t0,
+			Completed: round1End,
+			Rounds:    1,
+			Last:      t0,
+			Next:      nextWake,
+		}
+		r := Result{
+			Start:    t0,
+			End:      round1End,
+			ExitCode: 1,
+			Timeout:  true,
+			Branch:   m.Branch,
+			TraceID:  m.TraceID,
+			SpanID:   m.SpanID,
+		}
+		rec, _ := LoadRecoveryRecord(dir)
+		if rec.Active != nil {
+			rec.Active.Phase = "asleep"
+			rec.Active.Round = 1
+			rec.Active.UpdatedAt = round1End
+		}
+		if customize != nil {
+			customize(dir, &m, &sched, &r, &rec)
+		}
+		if err := WriteJSON(filepath.Join(dir, "meta.json"), m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Every != "" || !sched.Start.IsZero() {
+			if err := WriteJSON(filepath.Join(dir, "schedule.json"), sched); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := WriteJSON(filepath.Join(dir, "result.json"), r); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveRecoveryRecord(dir, &rec); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	// Positive cases: repeating worker interrupted while asleep after a timed-out round
+	// (both hard power loss across boot and orderly SIGTERM).
+	powerlossDir := makeRepeatingAfterTimeout("rep-timeout-asleep-powerloss", nil)
+	sigtermDir := makeRepeatingAfterTimeout("rep-timeout-asleep-sigterm", func(_ string, _ *Meta, _ *Schedule, _ *Result, rec *RecoveryRecord) {
+		rec.Active.Interrupted = true
+		rec.Active.Signal = "terminated"
+	})
+
+	// Negative cases: one-shot worker timeout remains terminal, and repeating worker
+	// expiry bounds (max_lifetime, sched.End, until-met.json) remain enforced.
+	_ = makeRepeatingAfterTimeout("neg-oneshot-timeout", func(dir string, m *Meta, sched *Schedule, _ *Result, _ *RecoveryRecord) {
+		m.Every = ""
+		m.MaxLifetime = ""
+		m.Until = ""
+		*sched = Schedule{}
+		_ = os.Remove(filepath.Join(dir, "schedule.json"))
+	})
+	_ = makeRepeatingAfterTimeout("neg-rep-lifetime-expired", func(_ string, m *Meta, _ *Schedule, _ *Result, _ *RecoveryRecord) {
+		m.MaxLifetime = "12m" // t0 + 12m <= now (t0 + 15m)
+	})
+	_ = makeRepeatingAfterTimeout("neg-rep-schedule-ended", func(_ string, _ *Meta, sched *Schedule, _ *Result, _ *RecoveryRecord) {
+		sched.End = t0.Add(12 * time.Minute)
+		sched.Next = time.Time{}
+		sched.Reason = "max_lifetime"
+	})
+	_ = makeRepeatingAfterTimeout("neg-rep-until-met", func(dir string, _ *Meta, _ *Schedule, _ *Result, _ *RecoveryRecord) {
+		_ = WriteJSON(filepath.Join(dir, "until-met.json"), map[string]any{"met": true, "reason": "goal reached"})
+	})
+
+	setBoot("boot-beta-2222")
+	var launched []string
+	runLauncher = func(d, name string) error {
+		launched = append(launched, name)
+		unlock, err := lockDirectory(d)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+
+	rep, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Recovered != 2 || strings.Join(launched, ",") != "rep-timeout-asleep-powerloss,rep-timeout-asleep-sigterm" {
+		t.Fatalf("unexpected recovery after round timeout: rep=%+v launched=%v", rep, launched)
+	}
+
+	for _, d := range []string{powerlossDir, sigtermDir} {
+		schedAfter := loadSchedule(d)
+		if !schedAfter.Start.Equal(t0) || schedAfter.Rounds != 1 || !schedAfter.Next.Equal(nextWake) || !schedAfter.End.IsZero() {
+			t.Fatalf("repeating schedule was reset or mutated for %s: %+v", filepath.Base(d), schedAfter)
+		}
+		var mAfter Meta
+		if err := readJSON(filepath.Join(d, "meta.json"), &mAfter); err != nil {
+			t.Fatal(err)
+		}
+		if !mAfter.Start.Equal(t0) || mAfter.MaxLifetime != "2h" || mAfter.Recovered != 1 {
+			t.Fatalf("repeating lifetime/start was reset for %s: %+v", filepath.Base(d), mAfter)
+		}
+	}
+
+	// Drive repeatRoundsNotify on the recovered worker to prove it sleeps until
+	// the preserved nextWake (t0+30m) without launching early, and terminates at
+	// the original max_lifetime deadline (t0+2h, not now+2h).
+	var mRecovered Meta
+	if err := readJSON(filepath.Join(powerlossDir, "meta.json"), &mRecovered); err != nil {
+		t.Fatal(err)
+	}
+	simClock := now // t0 + 15m
+	var roundStartTimes []time.Time
+	err = repeatRoundsNotify(
+		powerlossDir,
+		mRecovered,
+		make(chan os.Signal),
+		func() time.Time { return simClock },
+		func() { simClock = simClock.Add(time.Minute) },
+		func(string) error {
+			roundStartTimes = append(roundStartTimes, simClock)
+			simClock = simClock.Add(2 * time.Minute)
+			return WriteJSON(filepath.Join(powerlossDir, "result.json"), Result{
+				Start:    simClock.Add(-2 * time.Minute),
+				End:      simClock,
+				ExitCode: 0,
+				Branch:   mRecovered.Branch,
+			})
+		},
+		func(Meta, Result) error { return nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expected rounds after t0+15m with every=30m and max_lifetime=2h from t0:
+	// t0+30m (round 2), t0+60m (round 3), t0+90m (round 4), then max_lifetime at t0+120m!
+	if len(roundStartTimes) != 3 || !roundStartTimes[0].Equal(nextWake) {
+		t.Fatalf("unexpected resumed round times (want 3 rounds starting at %v): %v", nextWake, roundStartTimes)
+	}
+	finalSched := loadSchedule(powerlossDir)
+	if finalSched.Reason != "max_lifetime" || !finalSched.End.Equal(t0.Add(2*time.Hour)) {
+		t.Fatalf("expected max_lifetime bound at original t0+2h (%v), got %+v", t0.Add(2*time.Hour), finalSched)
+	}
 }

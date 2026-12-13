@@ -212,191 +212,424 @@ func appendRecoveryEvent(rec *RecoveryRecord, now time.Time, action, key string,
 	}
 }
 
-func readSupervisorLeaseIdentity(dir string) (int, string) {
+func readSupervisorFileIdentity(dir string) (int, string) {
 	var p pidRecord
 	if readJSON(filepath.Join(dir, "supervisor.json"), &p) == nil && p.PID > 0 {
 		return p.PID, fmt.Sprint(p.Created)
 	}
+	return 0, ""
+}
+
+func readCurrentSupervisorIdentity(dir string) (int, string) {
+	if pid, created := readSupervisorFileIdentity(dir); pid > 0 {
+		return pid, created
+	}
 	return os.Getpid(), ""
 }
 
-func recordRecoveryActive(dir, kind, name string, start time.Time, spanID, phase string, round int) {
+func cloneRecoveryLease(l *RecoveryLease) *RecoveryLease {
+	if l == nil {
+		return nil
+	}
+	cp := *l
+	return &cp
+}
+
+func cloneRecoveryRecord(rec RecoveryRecord) RecoveryRecord {
+	rec.Active = cloneRecoveryLease(rec.Active)
+	rec.LastEnded = cloneRecoveryLease(rec.LastEnded)
+	if len(rec.Events) > 0 {
+		rec.Events = append([]RecoveryEvent(nil), rec.Events...)
+	}
+	return rec
+}
+
+func loadRecoveryRecordLocked(dir string) (RecoveryRecord, bool) {
+	if !exists(dir) {
+		return RecoveryRecord{}, false
+	}
 	unlock, err := lockDirectory(dir)
 	if err != nil {
-		return
+		return LoadRecoveryRecord(dir)
 	}
 	defer unlock()
-	now := recoveryNow()
-	rec, _ := LoadRecoveryRecord(dir)
-	rec.Kind, rec.Name = kind, name
-	if rec.FirstSeenAt.IsZero() {
-		rec.FirstSeenAt = now
+	return LoadRecoveryRecord(dir)
+}
+
+func updateRecoveryRecord(dir string, fn func(rec *RecoveryRecord, existed bool) bool) (RecoveryRecord, error) {
+	unlock, err := lockDirectory(dir)
+	if err != nil {
+		return RecoveryRecord{}, err
 	}
-	pid, created := readSupervisorLeaseIdentity(dir)
-	boot := hostBootID()
-	rec.Active = &RecoveryLease{
-		BootID:       boot,
-		PID:          pid,
-		Created:      created,
-		AttemptStart: start.UTC(),
-		SpanID:       spanID,
-		Phase:        phase,
-		Round:        round,
-		UpdatedAt:    now,
+	defer unlock()
+	rec, ok := LoadRecoveryRecord(dir)
+	if !fn(&rec, ok) {
+		return rec, nil
 	}
-	rec.LastEnded = nil
-	rec.PendingKey = ""
-	rec.NextAttemptAt = time.Time{}
-	if rec.Status == "" || rec.Status == "deferred" || rec.Status == "held" {
-		if rec.Attempts > 0 {
-			rec.Status = "recovered"
-		} else {
-			rec.Status = "active"
+	if err := saveRecoveryRecord(dir, &rec); err != nil {
+		return rec, err
+	}
+	return rec, nil
+}
+
+func enrollLiveSupervisorRecovery(dir, kind, name string, start time.Time, spanID, phase string, round int) bool {
+	enrolled := false
+	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
+		if !supervisorLive(dir) {
+			return false
 		}
-	}
-	rec.UpdatedAt = now
-	_ = saveRecoveryRecord(dir, &rec)
+		if ok && rec.Active != nil {
+			return false
+		}
+		pid, created := readSupervisorFileIdentity(dir)
+		if pid <= 0 {
+			return false
+		}
+		now := recoveryNow()
+		rec.Kind, rec.Name = kind, name
+		if rec.FirstSeenAt.IsZero() {
+			rec.FirstSeenAt = now
+		}
+		rec.Active = &RecoveryLease{
+			BootID:       hostBootID(),
+			PID:          pid,
+			Created:      created,
+			AttemptStart: start.UTC(),
+			SpanID:       spanID,
+			Phase:        phase,
+			Round:        round,
+			UpdatedAt:    now,
+		}
+		rec.LastEnded = nil
+		rec.PendingKey = ""
+		rec.NextAttemptAt = time.Time{}
+		if !rec.Disabled && (rec.Status == "" || rec.Status == "deferred" || rec.Status == "held") {
+			if rec.Attempts > 0 {
+				rec.Status = "recovered"
+			} else {
+				rec.Status = "active"
+			}
+		}
+		rec.UpdatedAt = now
+		enrolled = true
+		return true
+	})
+	return enrolled
+}
+
+func recordRecoveryActive(dir, kind, name string, start time.Time, spanID, phase string, round int) {
+	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, _ bool) bool {
+		now := recoveryNow()
+		rec.Kind, rec.Name = kind, name
+		if rec.FirstSeenAt.IsZero() {
+			rec.FirstSeenAt = now
+		}
+		pid, created := readCurrentSupervisorIdentity(dir)
+		boot := hostBootID()
+		if rec.Active != nil && rec.Active.Interrupted && rec.Active.PID > 0 && rec.Active.PID == pid &&
+			rec.Active.BootID == boot && (rec.Active.Created == "" || created == "" || rec.Active.Created == created) {
+			if phase != "" {
+				rec.Active.Phase = phase
+			}
+			if round > 0 {
+				rec.Active.Round = round
+			}
+			rec.Active.UpdatedAt = now
+			rec.UpdatedAt = now
+			return true
+		}
+		rec.Active = &RecoveryLease{
+			BootID:       boot,
+			PID:          pid,
+			Created:      created,
+			AttemptStart: start.UTC(),
+			SpanID:       spanID,
+			Phase:        phase,
+			Round:        round,
+			UpdatedAt:    now,
+		}
+		rec.LastEnded = nil
+		rec.PendingKey = ""
+		rec.NextAttemptAt = time.Time{}
+		if !rec.Disabled && (rec.Status == "" || rec.Status == "deferred" || rec.Status == "held") {
+			if rec.Attempts > 0 {
+				rec.Status = "recovered"
+			} else {
+				rec.Status = "active"
+			}
+		}
+		rec.UpdatedAt = now
+		return true
+	})
 }
 
 func markRecoveryInterrupted(dir, kind, name string, start time.Time, spanID, sig, phase string, round int) {
-	unlock, err := lockDirectory(dir)
-	if err != nil {
-		return
-	}
-	defer unlock()
-	now := recoveryNow()
-	rec, _ := LoadRecoveryRecord(dir)
-	rec.Kind, rec.Name = kind, name
-	if rec.FirstSeenAt.IsZero() {
-		rec.FirstSeenAt = now
-	}
-	boot := hostBootID()
-	pid, created := readSupervisorLeaseIdentity(dir)
-	if rec.Active == nil {
-		rec.Active = &RecoveryLease{
-			BootID:       boot,
-			PID:          pid,
-			Created:      created,
-			AttemptStart: start.UTC(),
-			SpanID:       spanID,
+	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, _ bool) bool {
+		now := recoveryNow()
+		rec.Kind, rec.Name = kind, name
+		if rec.FirstSeenAt.IsZero() {
+			rec.FirstSeenAt = now
 		}
-	}
-	if rec.Active.BootID == "" {
-		rec.Active.BootID = boot
-	}
-	if !start.IsZero() && rec.Active.AttemptStart.IsZero() {
-		rec.Active.AttemptStart = start.UTC()
-	}
-	if spanID != "" && rec.Active.SpanID == "" {
-		rec.Active.SpanID = spanID
-	}
-	if phase != "" {
-		rec.Active.Phase = phase
-	}
-	if round > 0 {
-		rec.Active.Round = round
-	}
-	rec.Active.Interrupted = true
-	rec.Active.Signal = sig
-	rec.Active.UpdatedAt = now
-	rec.UpdatedAt = now
-	appendRecoveryEvent(&rec, now, "interrupted", "", rec.Attempts, boot, "supervisor interrupted by signal "+sig)
-	_ = saveRecoveryRecord(dir, &rec)
+		boot := hostBootID()
+		pid, created := readCurrentSupervisorIdentity(dir)
+		if rec.Active == nil {
+			rec.Active = &RecoveryLease{
+				BootID:       boot,
+				PID:          pid,
+				Created:      created,
+				AttemptStart: start.UTC(),
+				SpanID:       spanID,
+			}
+		}
+		if rec.Active.PID == 0 && pid > 0 {
+			rec.Active.PID = pid
+			rec.Active.Created = created
+		}
+		if rec.Active.Created == "" && created != "" && rec.Active.PID == pid {
+			rec.Active.Created = created
+		}
+		if rec.Active.BootID == "" {
+			rec.Active.BootID = boot
+		}
+		if !start.IsZero() && rec.Active.AttemptStart.IsZero() {
+			rec.Active.AttemptStart = start.UTC()
+		}
+		if spanID != "" && rec.Active.SpanID == "" {
+			rec.Active.SpanID = spanID
+		}
+		if phase != "" {
+			rec.Active.Phase = phase
+		}
+		if round > 0 {
+			rec.Active.Round = round
+		}
+		rec.Active.Interrupted = true
+		rec.Active.Signal = sig
+		rec.Active.UpdatedAt = now
+		rec.UpdatedAt = now
+		appendRecoveryEvent(rec, now, "interrupted", "", rec.Attempts, boot, "supervisor interrupted by signal "+sig)
+		return true
+	})
 }
 
 func markRecoveryChildSignaled(dir, kind, name string, start time.Time, spanID, sig, phase string, round int) {
-	unlock, err := lockDirectory(dir)
-	if err != nil {
-		return
-	}
-	defer unlock()
-	now := recoveryNow()
-	rec, ok := LoadRecoveryRecord(dir)
-	if !ok {
-		rec.Kind, rec.Name = kind, name
-		rec.FirstSeenAt = now
-	}
-	boot := hostBootID()
-	pid, created := readSupervisorLeaseIdentity(dir)
-	if rec.Active == nil {
-		rec.Active = &RecoveryLease{
-			BootID:       boot,
-			PID:          pid,
-			Created:      created,
-			AttemptStart: start.UTC(),
-			SpanID:       spanID,
+	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
+		now := recoveryNow()
+		if !ok {
+			rec.Kind, rec.Name = kind, name
+			rec.FirstSeenAt = now
+		} else {
+			rec.Kind, rec.Name = kind, name
 		}
-	}
-	if phase != "" {
-		rec.Active.Phase = phase
-	}
-	if round > 0 {
-		rec.Active.Round = round
-	}
-	rec.Active.ChildSignaled = true
-	rec.Active.Signal = sig
-	rec.Active.UpdatedAt = now
-	rec.UpdatedAt = now
-	_ = saveRecoveryRecord(dir, &rec)
+		boot := hostBootID()
+		pid, created := readCurrentSupervisorIdentity(dir)
+		if rec.Active == nil {
+			rec.Active = &RecoveryLease{
+				BootID:       boot,
+				PID:          pid,
+				Created:      created,
+				AttemptStart: start.UTC(),
+				SpanID:       spanID,
+			}
+		}
+		if rec.Active.PID == 0 && pid > 0 {
+			rec.Active.PID = pid
+			rec.Active.Created = created
+		}
+		if rec.Active.Created == "" && created != "" && rec.Active.PID == pid {
+			rec.Active.Created = created
+		}
+		if phase != "" {
+			rec.Active.Phase = phase
+		}
+		if round > 0 {
+			rec.Active.Round = round
+		}
+		rec.Active.ChildSignaled = true
+		rec.Active.Signal = sig
+		rec.Active.UpdatedAt = now
+		rec.UpdatedAt = now
+		return true
+	})
+}
+
+func clearRecoveryInterrupted(dir string) {
+	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
+		if !ok || rec.Active == nil || !rec.Active.Interrupted {
+			return false
+		}
+		now := recoveryNow()
+		rec.Active.Interrupted = false
+		rec.Active.Signal = ""
+		rec.Active.UpdatedAt = now
+		rec.UpdatedAt = now
+		return true
+	})
 }
 
 func finishRecoveryActive(dir string) {
-	unlock, err := lockDirectory(dir)
-	if err != nil {
-		return
-	}
-	defer unlock()
-	rec, ok := LoadRecoveryRecord(dir)
-	if !ok || rec.Active == nil {
-		return
-	}
-	if rec.Active.Interrupted {
-		return
-	}
-	now := recoveryNow()
-	if rec.Active.ChildSignaled {
-		ended := *rec.Active
-		ended.UpdatedAt = now
-		rec.LastEnded = &ended
-	} else {
-		rec.LastEnded = nil
-	}
-	rec.Active = nil
-	rec.PendingKey = ""
-	rec.NextAttemptAt = time.Time{}
-	rec.UpdatedAt = now
-	_ = saveRecoveryRecord(dir, &rec)
+	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
+		if !ok || rec.Active == nil || rec.Active.Interrupted {
+			return false
+		}
+		now := recoveryNow()
+		if rec.Active.ChildSignaled {
+			ended := *rec.Active
+			ended.UpdatedAt = now
+			rec.LastEnded = &ended
+		} else {
+			rec.LastEnded = nil
+		}
+		rec.Active = nil
+		rec.PendingKey = ""
+		rec.NextAttemptAt = time.Time{}
+		rec.UpdatedAt = now
+		return true
+	})
 }
 
 // resetRecoveryForOperatorRestart clears transient deferral/exhaustion state on
 // an explicit operator rework, retry, amend, or orchestrator apply.
 func resetRecoveryForOperatorRestart(dir, kind, name string, resetAttempts bool) {
-	rec, ok := LoadRecoveryRecord(dir)
-	if !ok && !resetAttempts {
+	if !exists(dir) {
 		return
 	}
-	if !ok {
-		return
-	}
-	rec.Kind, rec.Name = kind, name
-	rec.PendingKey = ""
-	rec.NextAttemptAt = time.Time{}
-	rec.Active = nil
-	rec.LastEnded = nil
-	if resetAttempts {
-		rec.Attempts = 0
-		rec.LastInterruptionKey = ""
-	}
-	if !rec.Disabled {
-		if rec.Attempts > 0 {
-			rec.Status = "recovered"
-		} else {
-			rec.Status = "active"
+	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
+		if !ok {
+			return false
 		}
-		rec.Reason = ""
-	}
-	rec.UpdatedAt = recoveryNow()
-	_ = saveRecoveryRecord(dir, &rec)
+		rec.Kind, rec.Name = kind, name
+		rec.PendingKey = ""
+		rec.NextAttemptAt = time.Time{}
+		rec.Active = nil
+		rec.LastEnded = nil
+		if resetAttempts {
+			rec.Attempts = 0
+			rec.LastInterruptionKey = ""
+		}
+		if !rec.Disabled {
+			if rec.Attempts > 0 {
+				rec.Status = "recovered"
+			} else {
+				rec.Status = "active"
+			}
+			rec.Reason = ""
+		}
+		rec.UpdatedAt = recoveryNow()
+		return true
+	})
+}
+
+type recoveryCommitSnapshot struct {
+	existed          bool
+	prev             RecoveryRecord
+	disabled         bool
+	disabledReason   string
+	alreadyRecovered bool
+	exhausted        bool
+	attempt          int
+}
+
+func commitRecoveryAttemptBeforeLaunch(dir, kind, name, interruptionKey, bootID, phase, spanID, reason string, attemptStart time.Time, round, maxAttempts int, now time.Time) (recoveryCommitSnapshot, error) {
+	var snap recoveryCommitSnapshot
+	_, err := updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
+		snap.existed = ok
+		snap.prev = cloneRecoveryRecord(*rec)
+		if rec.Disabled {
+			snap.disabled = true
+			snap.disabledReason = rec.DisabledReason
+			return false
+		}
+		if interruptionKey != "" && interruptionKey == rec.LastInterruptionKey {
+			snap.alreadyRecovered = true
+			return false
+		}
+		if rec.Attempts >= maxAttempts {
+			snap.exhausted = true
+			snap.attempt = rec.Attempts
+			return false
+		}
+		rec.Kind, rec.Name, rec.MaxAttempts = kind, name, maxAttempts
+		if rec.FirstSeenAt.IsZero() {
+			rec.FirstSeenAt = now
+		}
+		rec.Attempts++
+		snap.attempt = rec.Attempts
+		rec.LastInterruptionKey = interruptionKey
+		rec.PendingKey = ""
+		rec.NextAttemptAt = time.Time{}
+		rec.LastRecoveredAt = now
+		rec.LastEnded = nil
+		// PID 0 marks a committed recovery transition whose launched supervisor
+		// has not yet published its own active lease via recordRecoveryActive.
+		rec.Active = &RecoveryLease{
+			BootID:       bootID,
+			PID:          0,
+			Created:      "",
+			AttemptStart: attemptStart.UTC(),
+			SpanID:       spanID,
+			Phase:        phase,
+			Round:        round,
+			UpdatedAt:    now,
+		}
+		rec.Status, rec.Reason, rec.UpdatedAt = "recovered", reason, now
+		appendRecoveryEvent(rec, now, "recovered", interruptionKey, rec.Attempts, bootID, reason)
+		return true
+	})
+	return snap, err
+}
+
+func finalizeRecoveryAttemptAfterLaunch(dir string) {
+	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
+		if !ok || rec.Active == nil {
+			return false
+		}
+		if rec.Active.PID != 0 || rec.Active.Interrupted || rec.Active.ChildSignaled {
+			return false
+		}
+		pid, created := readSupervisorFileIdentity(dir)
+		if pid <= 0 {
+			return false
+		}
+		rec.Active.PID = pid
+		rec.Active.Created = created
+		return true
+	})
+}
+
+func rollbackRecoveryAttemptOnLaunchFailure(dir, kind, name, interruptionKey, bootID, failReason string, maxAttempts int, baseBackoff, maxBackoff time.Duration, now time.Time, snap recoveryCommitSnapshot, clearEvidence bool) {
+	_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+		disabled, disabledReason := cur.Disabled, cur.DisabledReason
+		cur.Kind, cur.Name, cur.MaxAttempts = kind, name, maxAttempts
+		if cur.FirstSeenAt.IsZero() {
+			if !snap.prev.FirstSeenAt.IsZero() {
+				cur.FirstSeenAt = snap.prev.FirstSeenAt
+			} else {
+				cur.FirstSeenAt = now
+			}
+		}
+		cur.Attempts = snap.prev.Attempts
+		cur.LastInterruptionKey = snap.prev.LastInterruptionKey
+		cur.LastRecoveredAt = snap.prev.LastRecoveredAt
+		cur.Events = append([]RecoveryEvent(nil), snap.prev.Events...)
+		if clearEvidence {
+			cur.Active = nil
+			cur.LastEnded = nil
+		} else {
+			cur.Active = cloneRecoveryLease(snap.prev.Active)
+			cur.LastEnded = cloneRecoveryLease(snap.prev.LastEnded)
+		}
+		cur.Disabled, cur.DisabledReason = disabled, disabledReason
+		delay := recoveryBackoffDuration(max(1, cur.Attempts+1), baseBackoff, maxBackoff)
+		cur.PendingKey = interruptionKey
+		cur.NextAttemptAt = now.Add(delay)
+		if !cur.Disabled {
+			cur.Status, cur.Reason = "deferred", failReason
+		}
+		cur.UpdatedAt = now
+		appendRecoveryEvent(cur, now, "failed", interruptionKey, cur.Attempts+1, bootID, failReason)
+		return true
+	})
 }
 
 // RecoverySummary formats a concise single-line operator summary, or "" when
@@ -558,46 +791,47 @@ func ControlItemRecovery(target string, disable, reset bool, reason string) (Rec
 			}
 		}
 	}
-	now := recoveryNow()
-	rec, _ := LoadRecoveryRecord(dir)
-	rec.Kind, rec.Name = kind, name
-	if rec.FirstSeenAt.IsZero() {
-		rec.FirstSeenAt = now
-	}
-	boot := hostBootID()
-	if disable {
-		rec.Disabled = true
-		rec.DisabledReason = scrubRecoveryReason(reason, dir)
-		if rec.DisabledReason == "" {
-			rec.DisabledReason = "disabled by operator"
-		}
-		rec.Status = "disabled"
-		rec.Reason = rec.DisabledReason
-		rec.NextAttemptAt = time.Time{}
-		appendRecoveryEvent(&rec, now, "disabled", "", rec.Attempts, boot, rec.DisabledReason)
-	} else {
-		rec.Disabled = false
-		rec.DisabledReason = ""
-		rec.NextAttemptAt = time.Time{}
-		if reset {
-			rec.Attempts = 0
-			rec.LastInterruptionKey = ""
-			rec.PendingKey = ""
-		}
-		if rec.Attempts > 0 {
-			rec.Status = "recovered"
-			rec.Reason = "recovery re-enabled by operator"
-		} else {
-			rec.Status = "active"
-			rec.Reason = ""
-		}
-		appendRecoveryEvent(&rec, now, "enabled", "", rec.Attempts, boot, "recovery enabled by operator")
-	}
-	rec.UpdatedAt = now
-	if err := saveRecoveryRecord(dir, &rec); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return RecoveryRecord{}, err
 	}
-	return rec, nil
+	now := recoveryNow()
+	boot := hostBootID()
+	return updateRecoveryRecord(dir, func(rec *RecoveryRecord, _ bool) bool {
+		rec.Kind, rec.Name = kind, name
+		if rec.FirstSeenAt.IsZero() {
+			rec.FirstSeenAt = now
+		}
+		if disable {
+			rec.Disabled = true
+			rec.DisabledReason = scrubRecoveryReason(reason, dir)
+			if rec.DisabledReason == "" {
+				rec.DisabledReason = "disabled by operator"
+			}
+			rec.Status = "disabled"
+			rec.Reason = rec.DisabledReason
+			rec.NextAttemptAt = time.Time{}
+			appendRecoveryEvent(rec, now, "disabled", "", rec.Attempts, boot, rec.DisabledReason)
+		} else {
+			rec.Disabled = false
+			rec.DisabledReason = ""
+			rec.NextAttemptAt = time.Time{}
+			if reset {
+				rec.Attempts = 0
+				rec.LastInterruptionKey = ""
+				rec.PendingKey = ""
+			}
+			if rec.Attempts > 0 {
+				rec.Status = "recovered"
+				rec.Reason = "recovery re-enabled by operator"
+			} else {
+				rec.Status = "active"
+				rec.Reason = ""
+			}
+			appendRecoveryEvent(rec, now, "enabled", "", rec.Attempts, boot, "recovery enabled by operator")
+		}
+		rec.UpdatedAt = now
+		return true
+	})
 }
 
 // RecoveryStatus returns the most recent persisted sweep summary plus current
@@ -984,24 +1218,27 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		return item, nil
 	}
 
-	rec, hasRec := LoadRecoveryRecord(dir)
+	rec, hasRec := loadRecoveryRecordLocked(dir)
 	rec.Kind, rec.Name, rec.MaxAttempts = "orch", name, maxAttempts
 
 	supPath := filepath.Join(dir, "supervisor.json")
 	if supervisorLive(dir) {
 		if !hasRec || rec.Active == nil {
-			if !dryRun {
-				phase := st.State
-				if phase == "" {
-					phase = "waiting"
-				}
-				recordRecoveryActive(dir, "orch", name, st.Start, "", phase, st.Rounds)
+			phase := st.State
+			if phase == "" {
+				phase = "waiting"
 			}
-			item.Action, item.Reason = "enrolled", "enrolled active orchestrator"
+			if dryRun || enrollLiveSupervisorRecovery(dir, "orch", name, st.Start, "", phase, st.Rounds) {
+				item.Action, item.Reason = "enrolled", "enrolled active orchestrator"
+				return item, nil
+			}
+		}
+		if supervisorLive(dir) {
+			item.Action = "active"
 			return item, nil
 		}
-		item.Action = "active"
-		return item, nil
+		rec, hasRec = loadRecoveryRecordLocked(dir)
+		rec.Kind, rec.Name, rec.MaxAttempts = "orch", name, maxAttempts
 	}
 	if processRecordMayBeLive(supPath) {
 		item.Action, item.Reason = "skipped", "ambiguous supervisor liveness; refusing duplicate launch"
@@ -1019,21 +1256,31 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 
 	markSkipped := func(reason string) (RecoveryItem, error) {
 		item.Action, item.Reason = "skipped", scrubRecoveryReason(reason, dir)
-		keepSameBootChildSignal := reason == "historical failure" &&
-			rec.LastEnded != nil && rec.LastEnded.ChildSignaled &&
-			rec.LastEnded.BootID == bootID &&
-			(rec.LastEnded.UpdatedAt.IsZero() || now.Sub(rec.LastEnded.UpdatedAt) <= sameBootShutdownWindow)
-		if !dryRun && hasRec && (rec.Active != nil || (rec.LastEnded != nil && !keepSameBootChildSignal) || rec.Status == "deferred" || rec.Status == "held") {
-			rec.Active = nil
-			if !keepSameBootChildSignal {
-				rec.LastEnded = nil
-			}
-			rec.PendingKey = ""
-			rec.NextAttemptAt = time.Time{}
-			rec.Status = "skipped"
-			rec.Reason = item.Reason
-			rec.UpdatedAt = now
-			_ = saveRecoveryRecord(dir, &rec)
+		if !dryRun && exists(recoveryRecordPath(dir)) {
+			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, ok bool) bool {
+				if !ok || supervisorLive(dir) {
+					return false
+				}
+				keepSameBootChildSignal := reason == "historical failure" &&
+					cur.LastEnded != nil && cur.LastEnded.ChildSignaled &&
+					cur.LastEnded.BootID == bootID &&
+					(cur.LastEnded.UpdatedAt.IsZero() || now.Sub(cur.LastEnded.UpdatedAt) <= sameBootShutdownWindow)
+				if cur.Active == nil && (cur.LastEnded == nil || keepSameBootChildSignal) && cur.Status != "deferred" && cur.Status != "held" {
+					return false
+				}
+				cur.Active = nil
+				if !keepSameBootChildSignal {
+					cur.LastEnded = nil
+				}
+				cur.PendingKey = ""
+				cur.NextAttemptAt = time.Time{}
+				if !cur.Disabled {
+					cur.Status = "skipped"
+					cur.Reason = item.Reason
+				}
+				cur.UpdatedAt = now
+				return true
+			})
 		}
 		return item, nil
 	}
@@ -1115,8 +1362,17 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		reason := "host recovery hold: " + hold.Reason
 		item.Action, item.Reason = "held", scrubRecoveryReason(reason, dir)
 		if !dryRun {
-			rec.Status, rec.Reason, rec.UpdatedAt = "held", item.Reason, now
-			_ = saveRecoveryRecord(dir, &rec)
+			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+				cur.Kind, cur.Name, cur.MaxAttempts = "orch", name, maxAttempts
+				if cur.FirstSeenAt.IsZero() {
+					cur.FirstSeenAt = now
+				}
+				if !cur.Disabled {
+					cur.Status, cur.Reason = "held", item.Reason
+				}
+				cur.UpdatedAt = now
+				return true
+			})
 		}
 		return item, nil
 	}
@@ -1125,40 +1381,56 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		reason := fmt.Sprintf("recovery attempts exhausted (%d/%d)", rec.Attempts, maxAttempts)
 		item.Action, item.Reason, item.Attempt = "exhausted", reason, rec.Attempts
 		if !dryRun {
-			if rec.FirstSeenAt.IsZero() {
-				rec.FirstSeenAt = now
-			}
-			rec.Status, rec.Reason = "exhausted", reason
-			rec.Active, rec.LastEnded = nil, nil
-			rec.PendingKey, rec.NextAttemptAt = "", time.Time{}
-			rec.UpdatedAt = now
-			appendRecoveryEvent(&rec, now, "exhausted", interruptionKey, rec.Attempts, bootID, reason)
-			_ = saveRecoveryRecord(dir, &rec)
+			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+				if supervisorLive(dir) {
+					return false
+				}
+				cur.Kind, cur.Name, cur.MaxAttempts = "orch", name, maxAttempts
+				if cur.FirstSeenAt.IsZero() {
+					cur.FirstSeenAt = now
+				}
+				if !cur.Disabled {
+					cur.Status, cur.Reason = "exhausted", reason
+				}
+				cur.Active, cur.LastEnded = nil, nil
+				cur.PendingKey, cur.NextAttemptAt = "", time.Time{}
+				cur.UpdatedAt = now
+				appendRecoveryEvent(cur, now, "exhausted", interruptionKey, cur.Attempts, bootID, reason)
+				return true
+			})
 		}
 		return item, nil
 	}
 
 	// Enforce exponential backoff across repeated interruptions.
 	if rec.Attempts > 0 {
-		if rec.PendingKey != interruptionKey || rec.NextAttemptAt.IsZero() {
+		nextAttempt := rec.NextAttemptAt
+		if rec.PendingKey != interruptionKey || nextAttempt.IsZero() {
 			delay := recoveryBackoffDuration(rec.Attempts, policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
 			base := now
 			if !rec.LastRecoveredAt.IsZero() && rec.LastRecoveredAt.After(base) {
 				base = rec.LastRecoveredAt
 			}
-			rec.PendingKey = interruptionKey
-			rec.NextAttemptAt = base.Add(delay)
+			nextAttempt = base.Add(delay)
 		}
-		if now.Before(rec.NextAttemptAt) {
-			reason := "backoff until " + rec.NextAttemptAt.UTC().Format(time.RFC3339)
-			item.Action, item.Reason, item.Attempt, item.NextAttempt = "deferred", reason, rec.Attempts+1, rec.NextAttemptAt
+		if now.Before(nextAttempt) {
+			reason := "backoff until " + nextAttempt.UTC().Format(time.RFC3339)
+			item.Action, item.Reason, item.Attempt, item.NextAttempt = "deferred", reason, rec.Attempts+1, nextAttempt
 			if !dryRun {
-				if rec.FirstSeenAt.IsZero() {
-					rec.FirstSeenAt = now
-				}
-				rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
-				appendRecoveryEvent(&rec, now, "deferred", interruptionKey, rec.Attempts+1, bootID, reason)
-				_ = saveRecoveryRecord(dir, &rec)
+				_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+					cur.Kind, cur.Name, cur.MaxAttempts = "orch", name, maxAttempts
+					if cur.FirstSeenAt.IsZero() {
+						cur.FirstSeenAt = now
+					}
+					cur.PendingKey = interruptionKey
+					cur.NextAttemptAt = nextAttempt
+					if !cur.Disabled {
+						cur.Status, cur.Reason = "deferred", reason
+					}
+					cur.UpdatedAt = now
+					appendRecoveryEvent(cur, now, "deferred", interruptionKey, cur.Attempts+1, bootID, reason)
+					return true
+				})
 			}
 			return item, nil
 		}
@@ -1188,13 +1460,25 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 	if !reaped {
 		reason := "waiting for orphaned round harness termination"
 		item.Action, item.Reason, item.Attempt = "deferred", reason, rec.Attempts+1
-		rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
-		appendRecoveryEvent(&rec, now, "deferred", interruptionKey, rec.Attempts+1, bootID, reason)
-		_ = saveRecoveryRecord(dir, &rec)
+		_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+			cur.Kind, cur.Name, cur.MaxAttempts = "orch", name, maxAttempts
+			if cur.FirstSeenAt.IsZero() {
+				cur.FirstSeenAt = now
+			}
+			if !cur.Disabled {
+				cur.Status, cur.Reason = "deferred", reason
+			}
+			cur.UpdatedAt = now
+			appendRecoveryEvent(cur, now, "deferred", interruptionKey, cur.Attempts+1, bootID, reason)
+			return true
+		})
 		return item, nil
 	}
 
-	// Re-check control markers right before launch under root lock.
+	// Re-check control markers and commit the recovery attempt transition under
+	// root -> directory lock before launching the detached supervisor so a fast
+	// supervisor calling recordRecoveryActive / finishRecoveryActive /
+	// markRecoveryInterrupted never loses Attempts or LastInterruptionKey.
 	unlock, err := lockRoot()
 	if err != nil {
 		return item, err
@@ -1210,6 +1494,41 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		item.Action, item.Reason = "skipped", "state became terminal before launch"
 		return item, nil
 	}
+	phase := latestSt.State
+	if wasMidRound {
+		phase = "running"
+	} else if phase == "" {
+		phase = "waiting"
+	}
+	reason := "resumed from checkpoint preserving schedule"
+	if wasMidRound {
+		reason = "resumed interrupted round from checkpoint"
+	}
+	snap, commitErr := commitRecoveryAttemptBeforeLaunch(dir, "orch", name, interruptionKey, bootID, phase, "", reason, latestSt.Start.UTC(), latestSt.Rounds, maxAttempts, now)
+	if commitErr != nil {
+		unlock()
+		return item, commitErr
+	}
+	if snap.disabled {
+		unlock()
+		item.Action, item.Reason = "disabled", snap.disabledReason
+		if item.Reason == "" {
+			item.Reason = "disabled by operator"
+		}
+		return item, nil
+	}
+	if snap.alreadyRecovered {
+		unlock()
+		item.Action, item.Reason = "skipped", "interruption already recovered"
+		return item, nil
+	}
+	if snap.exhausted {
+		unlock()
+		exReason := fmt.Sprintf("recovery attempts exhausted (%d/%d)", snap.attempt, maxAttempts)
+		item.Action, item.Reason, item.Attempt = "exhausted", exReason, snap.attempt
+		return item, nil
+	}
+	prevSupBytes, prevSupErr := os.ReadFile(supPath)
 	_ = os.Remove(supPath)
 	if crossBootChildSignal && latestSt.State == "failed" {
 		latestSt.State = "running"
@@ -1225,52 +1544,17 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 	unlock()
 
 	if err := recoveryOrchestratorLauncher(name); err != nil {
-		reason := scrubRecoveryReason("launch orchestrator: "+err.Error(), dir)
-		item.Action, item.Reason, item.Attempt = "failed", reason, rec.Attempts+1
-		if rec.FirstSeenAt.IsZero() {
-			rec.FirstSeenAt = now
+		if prevSupErr == nil && !exists(supPath) {
+			_ = os.WriteFile(supPath, prevSupBytes, 0600)
 		}
-		delay := recoveryBackoffDuration(max(1, rec.Attempts+1), policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
-		rec.PendingKey = interruptionKey
-		rec.NextAttemptAt = now.Add(delay)
-		rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
-		appendRecoveryEvent(&rec, now, "failed", interruptionKey, rec.Attempts+1, bootID, reason)
-		_ = saveRecoveryRecord(dir, &rec)
+		failReason := scrubRecoveryReason("launch orchestrator: "+err.Error(), dir)
+		rollbackRecoveryAttemptOnLaunchFailure(dir, "orch", name, interruptionKey, bootID, failReason, maxAttempts, policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault(), now, snap, false)
+		item.Action, item.Reason, item.Attempt = "failed", failReason, snap.prev.Attempts+1
 		return item, err
 	}
 
-	if rec.FirstSeenAt.IsZero() {
-		rec.FirstSeenAt = now
-	}
-	rec.Attempts++
-	rec.LastInterruptionKey = interruptionKey
-	rec.PendingKey = ""
-	rec.NextAttemptAt = time.Time{}
-	rec.LastRecoveredAt = now
-	rec.LastEnded = nil
-	pid, created := readSupervisorLeaseIdentity(dir)
-	phase := latestSt.State
-	if wasMidRound {
-		phase = "running"
-	}
-	rec.Active = &RecoveryLease{
-		BootID:       bootID,
-		PID:          pid,
-		Created:      created,
-		AttemptStart: latestSt.Start.UTC(),
-		Phase:        phase,
-		Round:        latestSt.Rounds,
-		UpdatedAt:    now,
-	}
-	reason := "resumed from checkpoint preserving schedule"
-	if wasMidRound {
-		reason = "resumed interrupted round from checkpoint"
-	}
-	rec.Status, rec.Reason, rec.UpdatedAt = "recovered", reason, now
-	appendRecoveryEvent(&rec, now, "recovered", interruptionKey, rec.Attempts, bootID, reason)
-	_ = saveRecoveryRecord(dir, &rec)
-
-	item.Action, item.Attempt, item.Reason = "recovered", rec.Attempts, reason
+	finalizeRecoveryAttemptAfterLaunch(dir)
+	item.Action, item.Attempt, item.Reason = "recovered", snap.attempt, reason
 	return item, nil
 }
 
@@ -1307,7 +1591,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		return item, nil
 	}
 
-	rec, hasRec := LoadRecoveryRecord(dir)
+	rec, hasRec := loadRecoveryRecordLocked(dir)
 	rec.Kind, rec.Name, rec.MaxAttempts = "run", name, maxAttempts
 
 	admPath := filepath.Join(dir, "admission.json")
@@ -1320,20 +1604,28 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 	}
 	if supervisorLive(dir) {
 		if !hasRec || rec.Active == nil {
-			if !dryRun {
-				var r Result
-				_ = readJSON(filepath.Join(dir, "result.json"), &r)
-				start := r.Start
-				if start.IsZero() {
-					start = m.Start
-				}
-				recordRecoveryActive(dir, "run", name, start, m.SpanID, "running", loadSchedule(dir).Rounds)
+			var r Result
+			_ = readJSON(filepath.Join(dir, "result.json"), &r)
+			start := r.Start
+			if start.IsZero() {
+				start = m.Start
 			}
-			item.Action, item.Reason = "enrolled", "enrolled active worker"
+			sched := loadSchedule(dir)
+			phase := "running"
+			if m.Every != "" && !sched.Next.IsZero() && now.Before(sched.Next) {
+				phase = "asleep"
+			}
+			if dryRun || enrollLiveSupervisorRecovery(dir, "run", name, start, m.SpanID, phase, sched.Rounds) {
+				item.Action, item.Reason = "enrolled", "enrolled active worker"
+				return item, nil
+			}
+		}
+		if supervisorLive(dir) {
+			item.Action = "active"
 			return item, nil
 		}
-		item.Action = "active"
-		return item, nil
+		rec, hasRec = loadRecoveryRecordLocked(dir)
+		rec.Kind, rec.Name, rec.MaxAttempts = "run", name, maxAttempts
 	}
 	if processRecordMayBeLive(supPath) {
 		item.Action, item.Reason = "skipped", "ambiguous supervisor liveness; refusing duplicate launch"
@@ -1350,21 +1642,31 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 
 	markSkipped := func(reason string) (RecoveryItem, error) {
 		item.Action, item.Reason = "skipped", scrubRecoveryReason(reason, dir)
-		keepSameBootChildSignal := reason == "historical failure" &&
-			rec.LastEnded != nil && rec.LastEnded.ChildSignaled &&
-			rec.LastEnded.BootID == bootID &&
-			(rec.LastEnded.UpdatedAt.IsZero() || now.Sub(rec.LastEnded.UpdatedAt) <= sameBootShutdownWindow)
-		if !dryRun && hasRec && (rec.Active != nil || (rec.LastEnded != nil && !keepSameBootChildSignal) || rec.Status == "deferred" || rec.Status == "held") {
-			rec.Active = nil
-			if !keepSameBootChildSignal {
-				rec.LastEnded = nil
-			}
-			rec.PendingKey = ""
-			rec.NextAttemptAt = time.Time{}
-			rec.Status = "skipped"
-			rec.Reason = item.Reason
-			rec.UpdatedAt = now
-			_ = saveRecoveryRecord(dir, &rec)
+		if !dryRun && exists(recoveryRecordPath(dir)) {
+			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, ok bool) bool {
+				if !ok || supervisorLive(dir) || processRecordMayBeLive(admPath) {
+					return false
+				}
+				keepSameBootChildSignal := reason == "historical failure" &&
+					cur.LastEnded != nil && cur.LastEnded.ChildSignaled &&
+					cur.LastEnded.BootID == bootID &&
+					(cur.LastEnded.UpdatedAt.IsZero() || now.Sub(cur.LastEnded.UpdatedAt) <= sameBootShutdownWindow)
+				if cur.Active == nil && (cur.LastEnded == nil || keepSameBootChildSignal) && cur.Status != "deferred" && cur.Status != "held" {
+					return false
+				}
+				cur.Active = nil
+				if !keepSameBootChildSignal {
+					cur.LastEnded = nil
+				}
+				cur.PendingKey = ""
+				cur.NextAttemptAt = time.Time{}
+				if !cur.Disabled {
+					cur.Status = "skipped"
+					cur.Reason = item.Reason
+				}
+				cur.UpdatedAt = now
+				return true
+			})
 		}
 		return item, nil
 	}
@@ -1377,14 +1679,16 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		return markSkipped("explicit stop file present")
 	}
 
+	crossBootChildSignal := rec.LastEnded != nil && rec.LastEnded.ChildSignaled && rec.LastEnded.BootID != "" && bootID != "" && rec.LastEnded.BootID != bootID
+
 	var r Result
 	hasResult := readJSON(filepath.Join(dir, "result.json"), &r) == nil
 	if !hasResult {
-		if !m.Start.IsZero() && now.Sub(m.Start) < diedLaunchGrace {
+		if !m.Start.IsZero() && now.Sub(m.Start) < diedLaunchGrace && !(rec.Active != nil && rec.Active.Interrupted) && !crossBootChildSignal {
 			item.Action, item.Reason = "deferred", "within initial launch grace"
 			return item, nil
 		}
-		if rec.Active == nil && !exists(supPath) {
+		if rec.Active == nil && !crossBootChildSignal && !exists(supPath) {
 			return markSkipped("uncertain admission without result record")
 		}
 	}
@@ -1404,7 +1708,9 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 	if r.Halted || r.HaltEscalated || workerHalted(dir, r.Start) {
 		return markSkipped("halted")
 	}
-	if r.Timeout {
+	// A single round timeout ends a one-shot worker, whereas repeating workers
+	// schedule s.Next and remain bounded by sched.End, until-met.json, and max_lifetime.
+	if m.Every == "" && r.Timeout {
 		return markSkipped("timed out")
 	}
 	if r.NeedsReview {
@@ -1423,8 +1729,6 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 			}
 		}
 	}
-
-	crossBootChildSignal := rec.LastEnded != nil && rec.LastEnded.ChildSignaled && rec.LastEnded.BootID != "" && bootID != "" && rec.LastEnded.BootID != bootID
 
 	if m.Every != "" {
 		sched := loadSchedule(dir)
@@ -1489,14 +1793,22 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		reason := "retry owned by swarm " + m.Swarm
 		item.Action, item.Reason = "delegated", reason
 		if !dryRun {
-			if rec.FirstSeenAt.IsZero() {
-				rec.FirstSeenAt = now
-			}
-			rec.Status, rec.Reason = "delegated", reason
-			rec.Active, rec.LastEnded = nil, nil
-			rec.UpdatedAt = now
-			appendRecoveryEvent(&rec, now, "delegated", "", rec.Attempts, bootID, reason)
-			_ = saveRecoveryRecord(dir, &rec)
+			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+				if supervisorLive(dir) || processRecordMayBeLive(admPath) {
+					return false
+				}
+				cur.Kind, cur.Name, cur.MaxAttempts = "run", name, maxAttempts
+				if cur.FirstSeenAt.IsZero() {
+					cur.FirstSeenAt = now
+				}
+				if !cur.Disabled {
+					cur.Status, cur.Reason = "delegated", reason
+				}
+				cur.Active, cur.LastEnded = nil, nil
+				cur.UpdatedAt = now
+				appendRecoveryEvent(cur, now, "delegated", "", cur.Attempts, bootID, reason)
+				return true
+			})
 		}
 		return item, nil
 	}
@@ -1526,8 +1838,17 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		reason := "host recovery hold: " + hold.Reason
 		item.Action, item.Reason = "held", scrubRecoveryReason(reason, dir)
 		if !dryRun {
-			rec.Status, rec.Reason, rec.UpdatedAt = "held", item.Reason, now
-			_ = saveRecoveryRecord(dir, &rec)
+			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+				cur.Kind, cur.Name, cur.MaxAttempts = "run", name, maxAttempts
+				if cur.FirstSeenAt.IsZero() {
+					cur.FirstSeenAt = now
+				}
+				if !cur.Disabled {
+					cur.Status, cur.Reason = "held", item.Reason
+				}
+				cur.UpdatedAt = now
+				return true
+			})
 		}
 		return item, nil
 	}
@@ -1536,15 +1857,23 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		reason := fmt.Sprintf("recovery attempts exhausted (%d/%d)", rec.Attempts, maxAttempts)
 		item.Action, item.Reason, item.Attempt = "exhausted", reason, rec.Attempts
 		if !dryRun {
-			if rec.FirstSeenAt.IsZero() {
-				rec.FirstSeenAt = now
-			}
-			rec.Status, rec.Reason = "exhausted", reason
-			rec.Active, rec.LastEnded = nil, nil
-			rec.PendingKey, rec.NextAttemptAt = "", time.Time{}
-			rec.UpdatedAt = now
-			appendRecoveryEvent(&rec, now, "exhausted", interruptionKey, rec.Attempts, bootID, reason)
-			_ = saveRecoveryRecord(dir, &rec)
+			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+				if supervisorLive(dir) || processRecordMayBeLive(admPath) {
+					return false
+				}
+				cur.Kind, cur.Name, cur.MaxAttempts = "run", name, maxAttempts
+				if cur.FirstSeenAt.IsZero() {
+					cur.FirstSeenAt = now
+				}
+				if !cur.Disabled {
+					cur.Status, cur.Reason = "exhausted", reason
+				}
+				cur.Active, cur.LastEnded = nil, nil
+				cur.PendingKey, cur.NextAttemptAt = "", time.Time{}
+				cur.UpdatedAt = now
+				appendRecoveryEvent(cur, now, "exhausted", interruptionKey, cur.Attempts, bootID, reason)
+				return true
+			})
 			if r.Interrupted {
 				deliverExhaustedInterruptedNotice(ctx, dir, m, r)
 			}
@@ -1553,25 +1882,33 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 	}
 
 	if rec.Attempts > 0 {
-		if rec.PendingKey != interruptionKey || rec.NextAttemptAt.IsZero() {
+		nextAttempt := rec.NextAttemptAt
+		if rec.PendingKey != interruptionKey || nextAttempt.IsZero() {
 			delay := recoveryBackoffDuration(rec.Attempts, policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
 			base := now
 			if !rec.LastRecoveredAt.IsZero() && rec.LastRecoveredAt.After(base) {
 				base = rec.LastRecoveredAt
 			}
-			rec.PendingKey = interruptionKey
-			rec.NextAttemptAt = base.Add(delay)
+			nextAttempt = base.Add(delay)
 		}
-		if now.Before(rec.NextAttemptAt) {
-			reason := "backoff until " + rec.NextAttemptAt.UTC().Format(time.RFC3339)
-			item.Action, item.Reason, item.Attempt, item.NextAttempt = "deferred", reason, rec.Attempts+1, rec.NextAttemptAt
+		if now.Before(nextAttempt) {
+			reason := "backoff until " + nextAttempt.UTC().Format(time.RFC3339)
+			item.Action, item.Reason, item.Attempt, item.NextAttempt = "deferred", reason, rec.Attempts+1, nextAttempt
 			if !dryRun {
-				if rec.FirstSeenAt.IsZero() {
-					rec.FirstSeenAt = now
-				}
-				rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
-				appendRecoveryEvent(&rec, now, "deferred", interruptionKey, rec.Attempts+1, bootID, reason)
-				_ = saveRecoveryRecord(dir, &rec)
+				_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+					cur.Kind, cur.Name, cur.MaxAttempts = "run", name, maxAttempts
+					if cur.FirstSeenAt.IsZero() {
+						cur.FirstSeenAt = now
+					}
+					cur.PendingKey = interruptionKey
+					cur.NextAttemptAt = nextAttempt
+					if !cur.Disabled {
+						cur.Status, cur.Reason = "deferred", reason
+					}
+					cur.UpdatedAt = now
+					appendRecoveryEvent(cur, now, "deferred", interruptionKey, cur.Attempts+1, bootID, reason)
+					return true
+				})
 			}
 			return item, nil
 		}
@@ -1594,70 +1931,85 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 	if !reaped {
 		reason := "waiting for orphaned harness termination"
 		item.Action, item.Reason, item.Attempt = "deferred", reason, rec.Attempts+1
-		rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
-		appendRecoveryEvent(&rec, now, "deferred", interruptionKey, rec.Attempts+1, bootID, reason)
-		_ = saveRecoveryRecord(dir, &rec)
+		_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+			cur.Kind, cur.Name, cur.MaxAttempts = "run", name, maxAttempts
+			if cur.FirstSeenAt.IsZero() {
+				cur.FirstSeenAt = now
+			}
+			if !cur.Disabled {
+				cur.Status, cur.Reason = "deferred", reason
+			}
+			cur.UpdatedAt = now
+			appendRecoveryEvent(cur, now, "deferred", interruptionKey, cur.Attempts+1, bootID, reason)
+			return true
+		})
 		return item, nil
 	}
 
-	deferredReason, skippedReason, err := recoverWorkerLocked(name, dir, policy, now)
-	if skippedReason != "" {
-		return markSkipped(skippedReason)
-	}
-	if deferredReason != "" {
-		reason := scrubRecoveryReason(deferredReason, dir)
-		item.Action, item.Reason, item.Attempt = "deferred", reason, rec.Attempts+1
-		if rec.FirstSeenAt.IsZero() {
-			rec.FirstSeenAt = now
+	outcome, err := recoverWorkerLocked(name, dir, interruptionKey, bootID, policy, now)
+	if outcome.disabled {
+		item.Action, item.Reason = "disabled", outcome.disabledReason
+		if item.Reason == "" {
+			item.Reason = "disabled by operator"
 		}
-		rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
-		appendRecoveryEvent(&rec, now, "deferred", interruptionKey, rec.Attempts+1, bootID, reason)
-		_ = saveRecoveryRecord(dir, &rec)
+		return item, nil
+	}
+	if outcome.exhausted {
+		exReason := fmt.Sprintf("recovery attempts exhausted (%d/%d)", outcome.attempt, maxAttempts)
+		item.Action, item.Reason, item.Attempt = "exhausted", exReason, outcome.attempt
+		return item, nil
+	}
+	if outcome.skippedReason != "" {
+		return markSkipped(outcome.skippedReason)
+	}
+	if outcome.deferredReason != "" {
+		reason := scrubRecoveryReason(outcome.deferredReason, dir)
+		item.Action, item.Reason, item.Attempt = "deferred", reason, rec.Attempts+1
+		_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+			cur.Kind, cur.Name, cur.MaxAttempts = "run", name, maxAttempts
+			if cur.FirstSeenAt.IsZero() {
+				cur.FirstSeenAt = now
+			}
+			if !cur.Disabled {
+				cur.Status, cur.Reason = "deferred", reason
+			}
+			cur.UpdatedAt = now
+			appendRecoveryEvent(cur, now, "deferred", interruptionKey, cur.Attempts+1, bootID, reason)
+			return true
+		})
 		return item, nil
 	}
 	if err != nil {
-		reason := scrubRecoveryReason("recover worker: "+err.Error(), dir)
-		item.Action, item.Reason, item.Attempt = "failed", reason, rec.Attempts+1
-		if rec.FirstSeenAt.IsZero() {
-			rec.FirstSeenAt = now
+		reason := outcome.failReason
+		if reason == "" {
+			reason = scrubRecoveryReason("recover worker: "+err.Error(), dir)
 		}
-		delay := recoveryBackoffDuration(max(1, rec.Attempts+1), policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
-		rec.PendingKey = interruptionKey
-		rec.NextAttemptAt = now.Add(delay)
-		rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
-		appendRecoveryEvent(&rec, now, "failed", interruptionKey, rec.Attempts+1, bootID, reason)
-		_ = saveRecoveryRecord(dir, &rec)
+		attempt := outcome.attempt
+		if attempt <= 0 {
+			attempt = rec.Attempts + 1
+		}
+		item.Action, item.Reason, item.Attempt = "failed", reason, attempt
+		if !outcome.rolledBack {
+			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, _ bool) bool {
+				cur.Kind, cur.Name, cur.MaxAttempts = "run", name, maxAttempts
+				if cur.FirstSeenAt.IsZero() {
+					cur.FirstSeenAt = now
+				}
+				delay := recoveryBackoffDuration(max(1, cur.Attempts+1), policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
+				cur.PendingKey = interruptionKey
+				cur.NextAttemptAt = now.Add(delay)
+				if !cur.Disabled {
+					cur.Status, cur.Reason = "deferred", reason
+				}
+				cur.UpdatedAt = now
+				appendRecoveryEvent(cur, now, "failed", interruptionKey, cur.Attempts+1, bootID, reason)
+				return true
+			})
+		}
 		return item, err
 	}
 
-	var refreshed Meta
-	_ = readJSON(filepath.Join(dir, "meta.json"), &refreshed)
-	if rec.FirstSeenAt.IsZero() {
-		rec.FirstSeenAt = now
-	}
-	rec.Attempts++
-	rec.LastInterruptionKey = interruptionKey
-	rec.PendingKey = ""
-	rec.NextAttemptAt = time.Time{}
-	rec.LastRecoveredAt = now
-	rec.LastEnded = nil
-	pid, created := readSupervisorLeaseIdentity(dir)
-	rec.Active = &RecoveryLease{
-		BootID:       bootID,
-		PID:          pid,
-		Created:      created,
-		AttemptStart: refreshed.Start.UTC(),
-		SpanID:       refreshed.SpanID,
-		Phase:        "running",
-		Round:        loadSchedule(dir).Rounds,
-		UpdatedAt:    now,
-	}
-	reason := "recovered in place preserving worktree, order, inbox, ownership, and remaining budget"
-	rec.Status, rec.Reason, rec.UpdatedAt = "recovered", reason, now
-	appendRecoveryEvent(&rec, now, "recovered", interruptionKey, rec.Attempts, bootID, reason)
-	_ = saveRecoveryRecord(dir, &rec)
-
-	item.Action, item.Attempt, item.Reason = "recovered", rec.Attempts, reason
+	item.Action, item.Attempt, item.Reason = "recovered", outcome.attempt, outcome.reason
 	return item, nil
 }
 
@@ -1729,13 +2081,25 @@ func checkManagingOrchestratorConcurrency(m Meta, live map[string]bool) (deferre
 	return "", ""
 }
 
+type workerRecoveryOutcome struct {
+	attempt        int
+	reason         string
+	deferredReason string
+	skippedReason  string
+	failReason     string
+	rolledBack     bool
+	disabled       bool
+	disabledReason string
+	exhausted      bool
+}
+
 // recoverWorkerLocked performs the atomic in-place relaunch of an interrupted
 // worker, preserving order.md, inbox.md, status.md, report.md, wt/, branch,
 // ownership, history.json, authority, and original timeout/lifetime budget.
-func recoverWorkerLocked(name, dir string, policy Config, now time.Time) (deferredReason, skippedReason string, err error) {
+func recoverWorkerLocked(name, dir, interruptionKey, bootID string, policy Config, now time.Time) (out workerRecoveryOutcome, err error) {
 	unlock, err := lockRoot()
 	if err != nil {
-		return "", "", err
+		return out, err
 	}
 	locked := true
 	releaseRoot := func() {
@@ -1746,61 +2110,152 @@ func recoverWorkerLocked(name, dir string, policy Config, now time.Time) (deferr
 	}
 	defer releaseRoot()
 
-	if processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
-		return "", "run became active before recovery", nil
+	supPath := filepath.Join(dir, "supervisor.json")
+	admPath := filepath.Join(dir, "admission.json")
+	if processRecordMayBeLive(supPath) || processRecordMayBeLive(admPath) {
+		out.skippedReason = "run became active before recovery"
+		return out, nil
 	}
 	if exists(filepath.Join(dir, "stop")) || exists(queuePath(name)) {
-		return "", "run state changed before recovery", nil
+		out.skippedReason = "run state changed before recovery"
+		return out, nil
 	}
 	if err := checkCheckoutIdle(dir); err != nil {
-		return "worktree checkout busy", "", nil
+		out.deferredReason = "worktree checkout busy"
+		return out, nil
 	}
 
 	var m Meta
 	if err := readJSON(filepath.Join(dir, "meta.json"), &m); err != nil {
-		return "", "unreadable run metadata", nil
+		out.skippedReason = "unreadable run metadata"
+		return out, nil
 	}
 	if m.Compacted || !exists(filepath.Join(dir, "wt")) {
-		return "", "worktree unavailable", nil
+		out.skippedReason = "worktree unavailable"
+		return out, nil
 	}
 	if m.Every == "" && !m.Start.IsZero() && m.Timeout > 0 && !now.Before(m.Start.Add(time.Duration(m.Timeout)*time.Minute)) {
-		return "", "timeout budget expired", nil
+		out.skippedReason = "timeout budget expired"
+		return out, nil
+	}
+	if m.Every != "" {
+		sched := loadSchedule(dir)
+		if !sched.End.IsZero() {
+			reason := "repeat ended"
+			if sched.Reason != "" {
+				reason += ": " + sched.Reason
+			}
+			out.skippedReason = reason
+			return out, nil
+		}
+		if m.Until != "" {
+			var met struct {
+				Met    bool   `json:"met"`
+				Reason string `json:"reason"`
+			}
+			if readJSON(filepath.Join(dir, "until-met.json"), &met) == nil && met.Met && met.Reason != "" {
+				out.skippedReason = "until condition already met"
+				return out, nil
+			}
+		}
+		start := sched.Start
+		if start.IsZero() {
+			start = m.Start
+		}
+		if m.MaxLifetime != "" && !start.IsZero() {
+			if life, err := time.ParseDuration(m.MaxLifetime); err == nil && life > 0 && !now.Before(start.Add(life)) {
+				out.skippedReason = "max_lifetime expired"
+				return out, nil
+			}
+		}
 	}
 	if err := admitTargetRepo(filepath.Join(dir, "wt"), m.Repo, m.Host); err != nil {
-		return "", "repository admission refused", nil
+		out.skippedReason = "repository admission refused"
+		return out, nil
 	}
 
 	live, err := liveNames()
 	if err != nil {
-		return "", "", err
+		return out, err
 	}
 	if err := addReservations(live); err != nil {
-		return "", "", err
+		return out, err
 	}
 	if live[name] {
-		return "", "run already live", nil
+		out.skippedReason = "run already live"
+		return out, nil
 	}
 	if err := CheckCap(len(live), policy.Cap); err != nil {
-		return err.Error(), "", nil
+		out.deferredReason = err.Error()
+		return out, nil
 	}
 	if err := admitClass(policy.Classes, m.Class, name, live); err != nil {
-		return err.Error(), "", nil
+		out.deferredReason = err.Error()
+		return out, nil
 	}
 	if def, skip := checkManagingOrchestratorConcurrency(m, live); def != "" || skip != "" {
-		return def, skip, nil
+		out.deferredReason, out.skippedReason = def, skip
+		return out, nil
 	}
 
 	cfg, err := loadTarget(m.ConfigPath, m.Host)
 	if err != nil && (!os.IsNotExist(err) || m.ConfigPath != "") {
-		return "", "", err
+		return out, err
 	}
 	pro, err := workspacePro(policy.WorkspacePolicy)
 	if err != nil {
-		return "", "", err
+		return out, err
 	}
 	m.WorkspaceCap = 0
 	if pro {
 		m.WorkspaceCap = policy.Cap
+	}
+
+	resolveLaunch(&m, cfg)
+	if err := reserve(dir); err != nil {
+		return out, err
+	}
+	defer os.Remove(admPath)
+
+	releaseRoot()
+	if err := awaitUpdateSwitch(); err != nil {
+		out.deferredReason = err.Error()
+		return out, nil
+	}
+
+	unlockLaunch, err := lockRoot()
+	if err != nil {
+		return out, err
+	}
+	defer unlockLaunch()
+	if processRecordMayBeLive(supPath) {
+		out.skippedReason = "run became active before launch"
+		return out, nil
+	}
+	if exists(filepath.Join(dir, "stop")) {
+		out.skippedReason = "explicit stop file written before launch"
+		return out, nil
+	}
+	if hold, herr := CurrentRecoveryHold(now); herr == nil && hold != nil {
+		out.deferredReason = "host recovery hold: " + hold.Reason
+		return out, nil
+	}
+	maxAttempts := policy.Recovery.MaxAttemptsOrDefault()
+	if latestRec, ok := loadRecoveryRecordLocked(dir); ok {
+		if latestRec.Disabled {
+			out.disabled = true
+			out.disabledReason = latestRec.DisabledReason
+			return out, nil
+		}
+		if interruptionKey != "" && interruptionKey == latestRec.LastInterruptionKey {
+			out.skippedReason = "interruption already recovered"
+			return out, nil
+		}
+		if latestRec.Attempts >= maxAttempts {
+			out.exhausted = true
+			out.attempt = latestRec.Attempts
+			return out, nil
+		}
 	}
 
 	// Bind the interrupted attempt's result onto history.json before archiving
@@ -1815,44 +2270,25 @@ func recoverWorkerLocked(name, dir string, policy Config, now time.Time) (deferr
 		p := filepath.Join(dir, file)
 		if exists(p) {
 			if err := os.Rename(p, p+"."+stamp); err != nil {
-				return "", "", err
+				return out, err
 			}
 		}
 	}
 	if m.Parent != "" {
 		_ = os.Remove(filepath.Join(dir, "verdict.json"))
 	}
-
-	resolveLaunch(&m, cfg)
-	if err := reserve(dir); err != nil {
-		return "", "", err
-	}
-	defer os.Remove(filepath.Join(dir, "admission.json"))
-
-	releaseRoot()
-	if err := awaitUpdateSwitch(); err != nil {
-		return err.Error(), "", nil
-	}
-
-	unlockLaunch, err := lockRoot()
-	if err != nil {
-		return "", "", err
-	}
-	defer unlockLaunch()
-	if exists(filepath.Join(dir, "stop")) {
-		return "", "explicit stop file written before launch", nil
-	}
-	_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+	prevSupBytes, prevSupErr := os.ReadFile(supPath)
+	_ = os.Remove(supPath)
 
 	m.Recovered++
 	beginAttempt(&m, "")
 	orderText, err := os.ReadFile(filepath.Join(dir, "order.md"))
 	if err != nil {
-		return "", "", err
+		return out, err
 	}
 	contextErr := prepareContext(dir, &m, string(orderText))
 	if err := WriteJSON(filepath.Join(dir, "meta.json"), m); err != nil {
-		return "", "", err
+		return out, err
 	}
 	priorHistory.Attempts = append(priorHistory.Attempts, Attempt{
 		Number:   len(priorHistory.Attempts) + 1,
@@ -1860,22 +2296,59 @@ func recoverWorkerLocked(name, dir string, policy Config, now time.Time) (deferr
 		Meta:     m,
 	})
 	if err := WriteJSON(filepath.Join(dir, "history.json"), priorHistory); err != nil {
-		return "", "", err
+		return out, err
 	}
 	if contextErr != nil {
 		failAttempt(dir, m, contextErr)
-		return "", "", contextErr
+		return out, contextErr
 	}
 	if m.Sandbox {
 		_ = os.Remove(filepath.Join(dir, "sandbox.json"))
 	}
-	if err := runLauncher(dir, name); err != nil {
-		if errors.Is(err, errLaunchUnconfirmed) {
-			recordUnconfirmed(dir, m, err)
-		}
-		return "", "", err
+
+	sched := loadSchedule(dir)
+	workerPhase := "running"
+	if m.Every != "" && !sched.Next.IsZero() && now.Before(sched.Next) {
+		workerPhase = "asleep"
 	}
-	return "", "", nil
+	reason := "recovered in place preserving worktree, order, inbox, ownership, and remaining budget"
+	snap, commitErr := commitRecoveryAttemptBeforeLaunch(dir, "run", name, interruptionKey, bootID, workerPhase, m.SpanID, reason, m.Start.UTC(), sched.Rounds, maxAttempts, now)
+	if commitErr != nil {
+		return out, commitErr
+	}
+	if snap.disabled {
+		out.disabled = true
+		out.disabledReason = snap.disabledReason
+		return out, nil
+	}
+	if snap.alreadyRecovered {
+		out.skippedReason = "interruption already recovered"
+		return out, nil
+	}
+	if snap.exhausted {
+		out.exhausted = true
+		out.attempt = snap.attempt
+		return out, nil
+	}
+
+	if err := runLauncher(dir, name); err != nil {
+		unconfirmed := errors.Is(err, errLaunchUnconfirmed)
+		if unconfirmed {
+			recordUnconfirmed(dir, m, err)
+		} else if prevSupErr == nil && !exists(supPath) {
+			_ = os.WriteFile(supPath, prevSupBytes, 0600)
+		}
+		out.failReason = scrubRecoveryReason("recover worker: "+err.Error(), dir)
+		out.attempt = snap.prev.Attempts + 1
+		out.rolledBack = true
+		rollbackRecoveryAttemptOnLaunchFailure(dir, "run", name, interruptionKey, bootID, out.failReason, maxAttempts, policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault(), now, snap, unconfirmed)
+		return out, err
+	}
+
+	finalizeRecoveryAttemptAfterLaunch(dir)
+	out.attempt = snap.attempt
+	out.reason = reason
+	return out, nil
 }
 
 func deliverExhaustedInterruptedNotice(ctx context.Context, dir string, m Meta, r Result) {
