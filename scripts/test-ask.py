@@ -25,7 +25,18 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # All discovery must work before setup, independent of local instructions.
     guide = run("ask")
-    assert "hev ask" in run("--help") and "hev ask tree" in guide
+    assert "hev ask" in run("--help")
+    intro, tasks = guide.split("\n### Agent task guide\n\n")
+    positioning = (
+        "hev kit is becoming the **Software Factory OS**. Pick up work across agents and machines. "
+        "Search traces for what others tried, check the board for decisions, coordinate with peers, "
+        "then dispatch the next task and verify the evidence."
+    )
+    assert intro.startswith(f"## Explore Kit offline\n\n{positioning}\n\nRun `hev ask`")
+    assert guide.count("Software Factory OS") == 1
+    assert "no login, daemon, model or network" in " ".join(intro.split())
+    for example in ["hev ask tree", 'hev ask grep "search"', "hev ask cat dispatch"]:
+        assert example in intro, example
     tree = run("ask", "tree")
     assert "dispatch" in tree and "_meta" not in tree
     assert not list(home.iterdir()) and not list(cwd.iterdir())
@@ -54,6 +65,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Pin the examples to the installed command surface, including manual parsers.
     del env["HEV_WORKSPACE"]
     assert "--order" not in guide and "hev peers show" not in guide
+    assert "brew upgrade hev/tap/hev" in tasks
     for command, example, tokens in [
         ("peers", "peers read SESSION", ["peers read"]),
         ("traces search", "traces search --since 7d", ["--since"]),
@@ -68,7 +80,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("skills search", "skills search", []),
         ("update", "update --check", ["--check"]),
     ]:
-        assert "hev " + example in guide, example
+        assert "hev " + example in tasks, example
         help_text = run(*command.split(), "--help")
         for token in [command, *tokens]:
             assert token in help_text, (command, token)

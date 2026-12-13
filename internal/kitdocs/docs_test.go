@@ -25,7 +25,7 @@ func TestOnlyReviewedDigestIsShipped(t *testing.T) {
 			t.Fatal("topic unavailable or too large")
 		}
 	}
-	if d.ContentHash != ask.SHA256Hex(source.String()) || d.ContentHash != "21aa6d6e320fd6389e02b2d160936d90cdf5f1ae45b9d05ae941e82606aa9bf3" {
+	if d.ContentHash != ask.SHA256Hex(source.String()) || d.ContentHash != "853e6dc08376f62fc8f1c254878172bfb127b057f1a17808b9afcd3facb7ba0b" {
 		t.Fatal("public excerpt drift: review and refresh the digest")
 	}
 	for _, f := range ask.DigestTreeFiles(d) {
