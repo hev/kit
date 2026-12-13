@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/hev/kit/internal/codesearch"
 	"github.com/hev/kit/internal/layerenv"
 	"github.com/hev/kit/internal/platformops"
 	"github.com/hev/kit/internal/skillsources"
@@ -21,6 +22,8 @@ import (
 	"github.com/hev/kit/internal/version"
 	"github.com/hev/kit/internal/workspace"
 )
+
+const defaultLayerNamespace = "hev-traces"
 
 type Config struct {
 	captureTargets []captureTarget
@@ -160,6 +163,7 @@ type localFileConfig struct {
 }
 
 type fileConfig struct {
+	Code         *codesearch.Config             `toml:"code,omitempty"`
 	Kit          *KitConfig                     `toml:"kit,omitempty"`
 	KitPrior     *layerConfig                   `toml:"kit_prior,omitempty"`
 	Workspaces   map[string]workspace.Workspace `toml:"workspaces,omitempty"`
@@ -232,7 +236,7 @@ func loadConfig(forDaemon bool) (*Config, error) {
 
 	c := &Config{
 		ConfigPath:     DefaultConfigPath(),
-		LayerNamespace: "hev-traces",
+		LayerNamespace: defaultLayerNamespace,
 		Local: LocalConfig{
 			Image:     DefaultLocalImage,
 			Port:      DefaultLocalPort,

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "context": {
+    "workspace_id": "workspace-demo",
+    "repo_id": "repo-demo",
+    "host_id": "host-demo",
+    "worktree_id": "worktree-demo"
+  },
+  "generation": 1,
+  "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "branch": "main",
+  "session_id": "session-demo",
+  "observed_at": 1797184800,
+  "expires_at": 1797185700,
+  "complete": true,
+  "files": [
+    {
+      "path": "src/demo.rs",
+      "content": "pub fn greeting() -> &'static str { \"hello\" }\n",
+      "dirty": true,
+      "content_hash": "31a5512526912a5ad0a04eadb7c45f979b131ea9b35080ed9e7c618535aa5ec3"
+    }
+  ]
+}

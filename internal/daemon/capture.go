@@ -174,6 +174,12 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 			drainer.Run(ctx)
 		}()
 	}
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		runCodePublications(ctx, cfg, primary, home, logger)
+	}()
+
 	cycle := captureCycle{state: index.LoadState()}
 	cycle.options.FilterTurns = primaryFilterTurns(cfg.workspaces)
 	run := func() {
