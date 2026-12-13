@@ -145,9 +145,17 @@ func newCodeSearchCommand() *cobra.Command {
 		Use: "search QUERY", Short: "Search the current worktree or widen with --scope workspace",
 		Long: `Search admitted snapshots from this Git worktree. With --branch, --commit
 or --history, search committed versions of this repository. Filters narrow
-the selected scope. Verify the path, version and current bytes before editing.
+the selected scope.
+
+Lexical search is the default. Hybrid combines lexical and vector ranking.
+Hybrid and vector send the query to Layer for embedding and may wake a worker.
+Kit never retries automatically or falls back to another mode.
+
+Verify the path, version and current bytes before editing.
 Check hev peers and coordinate with anyone working on the same files.`,
-		Args: cobra.ExactArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Args:          cobra.ExactArgs(1),
 		RunE: countCodeCall(func(cmd *cobra.Command, args []string, counts *codesearch.Counters, _ string) error {
 			counts.Searches = 1
 			switch {
@@ -164,6 +172,9 @@ Check hev peers and coordinate with anyone working on the same files.`,
 			}
 			if disappointing {
 				counts.Disappointing = 1
+			}
+			if sel.Mode == "" {
+				return codesearch.ErrMode
 			}
 			for _, name := range []string{"scope", "repo", "branch", "commit", "worktree", "host", "agent"} {
 				if cmd.Flags().Changed(name) && cmd.Flags().Lookup(name).Value.String() == "" {
@@ -211,6 +222,7 @@ Check hev peers and coordinate with anyone working on the same files.`,
 		}),
 	}
 	f := search.Flags()
+	f.StringVar(&sel.Mode, "mode", "lexical", "Search mode: lexical, hybrid or vector")
 	f.StringVar(&sel.Scope, "scope", "worktree", "Search scope: worktree or workspace")
 	f.StringVar(&sel.Repo, "repo", "", "Intersect repository ID")
 	f.StringVar(&sel.Branch, "branch", "", "Select a committed branch")

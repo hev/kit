@@ -5,6 +5,13 @@ Git worktree. Run it from that checkout, including a subdirectory. Missing
 context, denial, expiry and an unreachable gateway fail closed. An empty
 result means the request succeeded and no authorized match was returned.
 
+- Search is lexical by default. Use `--mode hybrid` to combine lexical and
+  vector ranking or `--mode vector` for vector ranking alone. Both require
+  Layer to embed the query using its configured provider and can wake a
+  sleeping worker. If Kit reports a worker warming up, wait at least five
+  seconds before trying again. For other availability errors, check the
+  snapshot and provider. Kit never automatically retries a search, changes
+  modes, widens scope or enables publication.
 - Use `--scope workspace` to widen to fresh, readable worktrees. Narrow with
   `--repo ID`, `--host ID`, `--worktree ID` and `--agent SESSION`. These filters
   intersect. Conflicting values for a repeated filter are refused. Filters

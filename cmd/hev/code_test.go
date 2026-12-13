@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -44,18 +46,32 @@ func TestCodeSearchPinnedFixtureCLI(t *testing.T) {
 	if e != nil || json.Unmarshal(raw, &expected) != nil {
 		t.Fatal("invalid pinned request")
 	}
-	calls := 0
+	searches := []struct {
+		flags       []string
+		mode, scope string
+	}{
+		{[]string{"--json"}, "lexical", "worktree"},
+		{[]string{"--scope", "workspace", "--scope=workspace"}, "lexical", "workspace"},
+		{[]string{"--mode=lexical"}, "lexical", "worktree"},
+		{[]string{"--mode", "hybrid", "--mode=hybrid", "--json"}, "hybrid", "worktree"},
+		{[]string{"--mode", "vector", "--scope", "workspace"}, "vector", "workspace"},
+	}
+	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		i := int(calls.Add(1)) - 1
+		if i >= len(searches) {
+			t.Error("unexpected request")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		if r.URL.Path != "/v2/git/search" || r.Header.Get("Authorization") != "Bearer synthetic-key" {
 			t.Error("wrong transport")
 		}
 		var req map[string]any
 		json.NewDecoder(r.Body).Decode(&req)
-		if calls == 2 {
-			expected["scope"] = "workspace"
-		}
-		if !reflect.DeepEqual(req, expected) {
+		want := maps.Clone(expected)
+		want["mode"], want["scope"] = searches[i].mode, searches[i].scope
+		if !reflect.DeepEqual(req, want) {
 			t.Error("CLI request differs from pinned selection or caller")
 		}
 		w.Write(fixture)
@@ -75,13 +91,21 @@ func TestCodeSearchPinnedFixtureCLI(t *testing.T) {
 		err := cmd.Execute()
 		return out.String(), err
 	}
-	for _, flags := range [][]string{{"--json"}, {"--scope", "workspace", "--scope=workspace"}} {
-		out, err := execute(append([]string{"search", "greeting"}, flags...)...)
+	help, err := execute("search", "--help")
+	if err != nil || !strings.Contains(help, "--mode") || !strings.Contains(help, `lexical, hybrid or vector (default "lexical")`) {
+		t.Fatal("search help must describe the opt-in modes and lexical default")
+	}
+	for _, search := range searches {
+		out, err := execute(append([]string{"search", "greeting"}, search.flags...)...)
 		if err != nil || !strings.Contains(out, "greeting") || !strings.Contains(out, "repo-demo") {
 			t.Fatal("missing authorized provenance")
 		}
 	}
 	for _, flags := range [][]string{
+		{"--mode"}, {"--mode="}, {"--mode", "HYBRID"}, {"--mode", " vector"},
+		{"--mode", "/private-canary"}, {"--mode=hybrid", "--mode", "lexical"},
+		{"--mode", "vector", "--history", "--scope", "workspace"},
+		{"--mode", "hybrid", "--worktree", "other"},
 		{"--scope", "workspace", "--branch", "main"}, {"--branch="}, {"--scope", "bad"}, {"--worktree", "other"},
 		{"--unknown-private-canary"}, {"--agent", "/private-canary"}, {"--commit", "bad"},
 		{"--scope=worktree", "--scope", "workspace"}, {"--repo", "other", "--repo=repo-demo"},
@@ -90,13 +114,13 @@ func TestCodeSearchPinnedFixtureCLI(t *testing.T) {
 		{"--worktree=other", "--worktree=worktree-demo"},
 	} {
 		out, err := execute(append([]string{"search", "private-canary"}, flags...)...)
-		if err == nil || calls != 2 || strings.Contains(out+err.Error(), "private-canary") {
+		if err == nil || int(calls.Load()) != len(searches) || strings.Contains(out+err.Error(), "private-canary") {
 			t.Fatal("invalid input reached transport or leaked into diagnostics")
 		}
 	}
 	t.Chdir(home)
-	out, err := execute("search", "private-canary", "--scope", "workspace")
-	if err == nil || calls != 2 || strings.Contains(out, "private-canary") || strings.Contains(out, home) {
+	out, err := execute("search", "private-canary", "--scope", "workspace", "--mode", "hybrid")
+	if err == nil || int(calls.Load()) != len(searches) || strings.Contains(out, "private-canary") || strings.Contains(out, home) {
 		t.Fatal("missing current context disclosed input or widened scope")
 	}
 	counters, err := os.ReadFile(filepath.Join(home, ".hev", "code", "usage.json"))
