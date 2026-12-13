@@ -53,7 +53,7 @@ class Element {
   }
   function testReviewLiteralMarkerPosition() {
     const marker = '[image image/png 1x1 70 B sha256:aaaaaaaaaaaa]';
-    const quoted = 'Quoted ' + marker + ' before actual image ';
+    const quoted = '🧪 open [local path] and [REDACTED] then ' + marker + ' quoted ';
     const tail = ' after, quoted again ' + marker;
     const node = render(new Element(), quoted + marker + tail, [
       {...image, marker, marker_offset: quoted.length}]);

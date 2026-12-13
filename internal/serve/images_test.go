@@ -190,3 +190,78 @@ func TestTraceImageViewPositions(t *testing.T) {
 		t.Fatalf("missing attachment consumed quoted text: %v", got)
 	}
 }
+
+type positionedImageRows struct {
+	Reader
+	rows []trace.BlockRow
+}
+
+func (r positionedImageRows) ListBlockRows(string) ([]trace.BlockRow, error) {
+	return r.rows, nil
+}
+
+// The dashboard must place each thumbnail after redaction without exposing
+// private text or consuming a quoted marker or trailing text.
+func TestReviewWorkspacePlacement(t *testing.T) {
+	store, blobs, _, _ := imageArchive(t)
+	rows, err := store.ListBlockRows("imgs0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rawPrefix = "🧪 open /synthetic/very/long/filename.png and private-fixture then "
+	const cleanPrefix = "🧪 open [local path] and [REDACTED] then "
+	const suffix = " suffix 🧪 "
+	prompt, tool := rows[0].Images[0].Marker(), rows[3].Images[0].Marker()
+	quoted := rows[0]
+	quoted.ID, quoted.Images, quoted.Text = "quoted", nil, rawPrefix+prompt+" quoted "
+	rows[3].Images[0].MarkerOccurrence = 1
+	rows[3].Text = rawPrefix + tool + " quoted " + tool + suffix + tool
+	for i := range rows {
+		rows[i].Seq++
+	}
+	h := New(positionedImageRows{store, append([]trace.BlockRow{quoted}, rows...)}).
+		WithImages(blobs).WithWorkspace(Workspace{Tier: OSS, Secrets: []string{"private-fixture"}}).Handler()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/session/imgs0001", nil))
+	var got struct {
+		Turns []struct {
+			Prompt string
+			Items  []struct {
+				Result string
+			}
+		}
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 || len(got.Turns) != 1 || len(got.Turns[0].Items) < 1 {
+		t.Fatalf("session response: status %d, decode %v", rec.Code, err)
+	}
+	if strings.Contains(rec.Body.String(), "/synthetic/") || strings.Contains(rec.Body.String(), "private-fixture") {
+		t.Fatal("workspace response exposed private text")
+	}
+	if got.Turns[0].Prompt != cleanPrefix+prompt+" quoted "+prompt+rows[1].Text ||
+		got.Turns[0].Items[0].Result != cleanPrefix+tool+" quoted "+tool+suffix+tool {
+		t.Fatal("workspace response changed quoted or trailing text")
+	}
+	views := sessionImages(t, rec.Body.Bytes())
+	if len(views) != 2 {
+		t.Fatalf("want two image views, got %d", len(views))
+	}
+	for i, marker := range []string{prompt, tool} {
+		want := float64(utf16Len(cleanPrefix + marker + " quoted "))
+		if views[i]["marker_offset"] != want || views[i]["local"] != true {
+			t.Errorf("image %d offset = %v, want %v and available", i, views[i]["marker_offset"], want)
+		}
+	}
+}
+
+func TestWorkspaceRedactsThroughImageMarker(t *testing.T) {
+	server := New(nil).WithWorkspace(Workspace{Tier: OSS})
+	raw := []byte(`{"result":"Authorization: Bearer synthetic [one] private-suffix","images":[{"marker":"[one]","marker_offset":32}]}`)
+	body, err := server.RedactJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "synthetic") || strings.Contains(string(body), "private-suffix") ||
+		!strings.Contains(string(body), `"marker_offset":-1`) {
+		t.Fatal("overlapping redaction must mask the entire credential and invalidate the position")
+	}
+}

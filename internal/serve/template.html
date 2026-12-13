@@ -1021,7 +1021,7 @@ function renderTool(it, nested){
   }
   const res = (it.result||'').trimEnd();
   if (it.images?.length){
-    wrap.append(inlineImages(el('div',{class:'res open'}),res,it.images));
+    wrap.append(inlineImages(el('div',{class:'res open'}),it.result||'',it.images));
   } else if (res){
     const lines = res.split('\n');
     const r = el('div',{class:'res'+(it.error?' err':'')});
