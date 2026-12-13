@@ -99,7 +99,11 @@ func codeClient(policy codesearch.Config) (codesearch.Client, error) {
 	if err != nil {
 		return codesearch.Client{}, codesearch.ErrUnavailable
 	}
-	return daemon.CodeClient(cfg, policy, workspaceFlag, nil)
+	client, err := daemon.CodeClient(cfg, policy, workspaceFlag, nil)
+	if err != nil || !policy.Current(cfg.ConfigPath) {
+		return codesearch.Client{}, codesearch.ErrUnavailable
+	}
+	return client, nil
 }
 
 func codePublish(cmd *cobra.Command, _ []string, _ *codesearch.Counters, dir string) error {

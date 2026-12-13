@@ -243,6 +243,75 @@ func TestIncompleteScanPreservesPriorManifestAndDoesNotBlockWithdrawal(t *testin
 	}
 }
 
+func TestMissingRetainedRootAllowsOnlyUnambiguousRemoval(t *testing.T) {
+	ctx := context.Background()
+	a, b := committedRepo(t), committedRepo(t)
+	p, requests := recorder(t)
+	cfg := Config{Enabled: true, WorkspaceID: "demo", HostID: "host", Worktrees: []Worktree{{Root: a}, {Root: b}}}
+	if err := p.Cycle(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	first, second := nextRequest(t, requests), nextRequest(t, requests)
+	if err := os.Rename(a, filepath.Join(t.TempDir(), "offline")); err != nil {
+		t.Fatal(err)
+	}
+	// An explicit reassignment to the missing root is ambiguous. Keep both
+	// until the root can be checked or the operator clarifies the mapping.
+	cfg.Worktrees = []Worktree{{Root: a, WorktreeID: second.Context.WorktreeID}}
+	if err := p.Cycle(ctx, cfg); err != ErrScan || len(requests) != 0 {
+		t.Fatal("a missing root or potentially rebound scope was treated as deleted")
+	}
+	cfg.Worktrees = []Worktree{{Root: a}}
+	if err := p.Cycle(ctx, cfg); err != ErrScan {
+		t.Fatal("the retained checkout is still unavailable")
+	}
+	retired := nextRequest(t, requests)
+	if !retired.Withdraw || len(retired.Files) != 0 || retired.Context != second.Context ||
+		retired.Generation <= second.Generation || len(requests) != 0 {
+		t.Fatal("only the unambiguously removed worktree should be withdrawn")
+	}
+	l, err := p.load()
+	if err != nil || len(l.Active) != 1 {
+		t.Fatal("expected the retained checkout's receipt")
+	}
+	for _, r := range l.Active {
+		if r.Context != first.Context || r.Digest == "" {
+			t.Fatal("an unavailable checkout lost its last acknowledged snapshot")
+		}
+	}
+}
+
+func TestPublicationRechecksTheWholeConfigurationBeforeSend(t *testing.T) {
+	root := committedRepo(t)
+	p, requests := recorder(t)
+	dir := t.TempDir()
+	p.ConfigPath = filepath.Join(dir, "config.toml")
+	config := func(endpoint string) {
+		put(t, dir, "config.toml", fmt.Sprintf(`[layer]
+endpoint = %q
+[code]
+enabled = true
+workspace_id = "workspace"
+host_id = "host"
+[[code.worktrees]]
+root = %q
+`, endpoint, root))
+	}
+	config(p.Client.Endpoint)
+	cfg, err := Load(p.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config("https://new-target.invalid")
+	if err := p.Cycle(context.Background(), cfg); err != errPolicy || len(requests) != 0 {
+		t.Fatal("an endpoint edit outside the code table reached the old target")
+	}
+	config(p.Client.Endpoint)
+	if err := p.Cycle(context.Background(), cfg); err != nil || nextRequest(t, requests).Generation != 1 {
+		t.Fatal("restoring consent did not allow a fresh generation")
+	}
+}
+
 func TestOnlyExactAcknowledgementsSuppressRepublication(t *testing.T) {
 	ctx := context.Background()
 	d := committedRepo(t)

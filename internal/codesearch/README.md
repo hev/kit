@@ -56,6 +56,12 @@ resolve `HEVLAYER_API_KEY_REF`. The primary daemon has separate bootstrap
 rules. No bearer belongs in a repository, command argument or report.
 A hosted Kit login alone does not configure a Git gateway.
 
+The daemon opens the primary target at startup. If its effective endpoint,
+credential, namespace or store changes, code publication to that primary
+stops. Verify the new target and admission, then restart the daemon.
+Changing only the opt-in policy takes effect on the next scan. A change to
+the configuration during a scan cancels the pending upload.
+
 After admission and consent, `enabled = true` opts these entries into hevd
 publication on the capture scan interval. Keep that interval at five minutes
 or less. `hev code publish` runs the same cycle once for the configuration.
@@ -77,6 +83,9 @@ To withdraw, keep publication enabled and set `no_upload = true` on `[code]`
 or `withdraw = true` on one entry. Run a publication cycle before disabling
 the publisher. Removing an entry from an enabled configuration also withdraws
 its previous receipt. Only that configuration can retire its entries.
+A missing checkout keeps its previous snapshot until expiry. A different
+entry removed from the configuration still withdraws if its identity cannot
+belong to a remaining checkout.
 Withdrawal also blocks local searches from that checkout immediately.
 Disabling the publisher stops all sends. If the gateway cannot be reached,
 previous observations age out. Server-side revocation takes effect separately.

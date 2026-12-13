@@ -23,6 +23,8 @@ import (
 	"github.com/hev/kit/internal/workspace"
 )
 
+const defaultLayerNamespace = "hev-traces"
+
 type Config struct {
 	captureTargets []captureTarget
 	workspaces     workspace.Config
@@ -231,7 +233,7 @@ func loadConfig(forDaemon bool) (*Config, error) {
 
 	c := &Config{
 		ConfigPath:     DefaultConfigPath(),
-		LayerNamespace: "hev-traces",
+		LayerNamespace: defaultLayerNamespace,
 		Local: LocalConfig{
 			Image:     DefaultLocalImage,
 			Port:      DefaultLocalPort,

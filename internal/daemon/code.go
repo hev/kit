@@ -5,11 +5,27 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/hev/kit/internal/codesearch"
+	"github.com/hev/kit/internal/layer"
 	"github.com/hev/kit/internal/workspace"
 )
+
+// The daemon's primary connection is opened once. Reapply the same file and
+// environment precedence before using it for newly enabled code publication.
+// Neither an old connection nor a credential copied to a new destination is
+// safe after a target change.
+func codePrimaryCurrent(cfg *Config, active *layer.Client) bool {
+	current := &Config{ConfigPath: cfg.ConfigPath, Host: cfg.Host, LayerNamespace: defaultLayerNamespace}
+	if active == nil || applyConfigFile(current, true) != nil || applyEnvOverrides(current) != nil ||
+		current.Kit.SignedIn() || current.LayerStore != cfg.LayerStore || current.LayerNamespace != cfg.LayerNamespace {
+		return false
+	}
+	endpoint, key, err := LayerWorkIdentityCredentials(current)
+	return err == nil && key != "" && key == active.APIKey && strings.TrimRight(endpoint, "/") == active.Endpoint
+}
 
 // CodeClient reuses the admitted workspace's Layer transport. A worktree in
 // isolated storage must never borrow the primary credential. The wire ID can
@@ -60,6 +76,9 @@ func CodeClient(cfg *Config, policy codesearch.Config, selected string, primary 
 	case w.IsolatedStorage():
 		target, err = OpenWorkspaceTarget(w, "")
 	case primary != nil:
+		if !codePrimaryCurrent(cfg, primary.Layer) {
+			return codesearch.Client{}, deny
+		}
 		target = *primary
 	case cfg.Kit.SignedIn():
 		return codesearch.Client{}, deny

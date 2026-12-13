@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -27,6 +28,9 @@ type Config struct {
 	WorkspaceID string     `toml:"workspace_id"`
 	HostID      string     `toml:"host_id"`
 	Worktrees   []Worktree `toml:"worktrees"`
+	// In-memory only. Consent also depends on the surrounding workspace,
+	// destination and credential settings in the same configuration file.
+	revision string
 }
 
 type Worktree struct {
@@ -107,7 +111,15 @@ func Load(path string) (Config, error) {
 			return Config{}, errPolicy
 		}
 	}
+	doc.Code.revision = digest(data)
 	return doc.Code, nil
+}
+
+// Current rejects a configuration replacement during caller resolution or a
+// scan, even if the operator changed only the destination outside [code].
+func (cfg Config) Current(path string) bool {
+	current, err := Load(path)
+	return err == nil && reflect.DeepEqual(current, cfg)
 }
 
 type binding struct {

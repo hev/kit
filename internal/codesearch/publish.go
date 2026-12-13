@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"time"
 
 	"github.com/hev/kit/internal/platformops"
@@ -88,6 +87,29 @@ func (r receipt) id() string {
 	return digest(append(raw, r.Destination...))
 }
 
+// When Git cannot resolve a sibling, only retire a receipt if neither its
+// root nor its effective tuple could still be configured. The default
+// worktree ID is the hash of the exact root, even for linked checkouts.
+func (cfg Config) removed(r receipt) bool {
+	for _, w := range cfg.Worktrees {
+		if !filepath.IsAbs(w.Root) || filepath.Clean(w.Root) != w.Root {
+			return false
+		}
+		root := digest([]byte(w.Root))
+		if root == r.RootHash {
+			return false
+		}
+		id := w.WorktreeID
+		if id == "" {
+			id = root
+		}
+		if id == r.Context.WorktreeID && (w.RepoID == "" || w.RepoID == r.Context.RepoID) {
+			return false
+		}
+	}
+	return true
+}
+
 func (p Publisher) save(l *ledger) error {
 	raw, err := json.Marshal(l)
 	if err != nil || platformops.WriteFileAtomic(p.ledgerPath(), raw, 0600) != nil {
@@ -154,9 +176,9 @@ func (p Publisher) Cycle(ctx context.Context, cfg Config) error {
 		return failure
 	}
 
-	entries, err := cfg.bindings(ctx)
-	if err != nil {
-		return err
+	entries, bindErr := cfg.bindings(ctx)
+	if bindErr != nil && bindErr != ErrScan {
+		return bindErr
 	}
 	// A removed or rebound entry can only withdraw from its original target.
 	active := make(map[Scope]bool)
@@ -164,11 +186,14 @@ func (p Publisher) Cycle(ctx context.Context, cfg Config) error {
 		active[entry.Scope] = true
 	}
 	for _, r := range l.Active {
-		if owned(r) && !active[r.Context] && !withdraw[r.RootHash] {
+		if owned(r) && !active[r.Context] && !withdraw[r.RootHash] && (bindErr == nil || cfg.removed(r)) {
 			if err := p.withdraw(ctx, cfg, l, r); err != nil {
 				failure = err
 			}
 		}
+	}
+	if bindErr != nil {
+		return bindErr
 	}
 	for _, entry := range entries {
 		if entry.Withdraw {
@@ -249,12 +274,8 @@ func (p Publisher) one(ctx context.Context, cfg Config, entry binding, l *ledger
 }
 
 func (p Publisher) send(ctx context.Context, cfg Config, l *ledger, r receipt, req snapshot, hash string) error {
-	if p.ConfigPath != "" {
-		// A no-upload or withdrawal written while the scan ran wins.
-		current, err := Load(p.ConfigPath)
-		if err != nil || !reflect.DeepEqual(current, cfg) {
-			return errPolicy
-		}
+	if p.ConfigPath != "" && !cfg.Current(p.ConfigPath) {
+		return errPolicy
 	}
 	if ctx.Err() != nil || l.Generation == ^uint64(0) {
 		return ErrUnavailable
