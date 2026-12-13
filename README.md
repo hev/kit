@@ -150,6 +150,13 @@ semantic search on [hev layer](https://hevlayer.com).
 
 ## Coordination
 
+- **Workspace picker and agent wall** — `hev pick` opens the tmux session picker.
+  Use `hev pick --emit-list` for a snapshot or `hev wall [COLSxROWS]` for live
+  panes and dispatch logs across workspaces. Enter zooms a dispatch tile.
+  Homebrew installs `hev-pick`, tmux, fzf and gum on macOS and Linux. For a
+  source build, run `cargo build --release --locked --manifest-path pick/Cargo.toml`
+  and put `pick/target/release/hev-pick` beside `hev` or on PATH.
+
 - **Separate workspaces:** A workspace sets the access boundary for your work.
   It ties subscriptions and authentication to a home folder and a private
   network. The cluster is the set of machines running `hevd` on that network.
