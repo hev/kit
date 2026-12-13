@@ -160,6 +160,15 @@ func CheckValidation(ctx context.Context, c Config, address, target string, allo
 	return validateAsMode(ctx, c, name, target, allow, source, nil, true)
 }
 
+// CheckValidationLegacy is the read-only twin of Validate: --host means the
+// source inside an orchestrator and the validator target outside one.
+func CheckValidationLegacy(ctx context.Context, c Config, name, host string, allow bool) (Response, error) {
+	if currentOrchestratorIdentity() != "" {
+		return validateAsMode(ctx, c, name, "", allow, host, nil, true)
+	}
+	return validateAsMode(ctx, c, name, host, allow, "", nil, true)
+}
+
 func validateAsMode(ctx context.Context, c Config, name, target string, allow bool, source string, caller *Caller, dry bool) (Response, error) {
 	var empty Response
 	label, run, err := SplitRunAddress(name)

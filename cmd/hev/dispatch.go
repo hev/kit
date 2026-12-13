@@ -215,11 +215,11 @@ func newDispatchCommand() *cobra.Command {
 				var r dispatch.Response
 				if checkOnly {
 					// Read-only: reports whether validate would be admitted; launches nothing.
-					addr := args[0]
-					if source == "" && host != "" {
-						addr = host + "/" + addr
+					if target != "" {
+						r, err = dispatch.CheckValidation(ctx, cfg, args[0], target, allowSame)
+					} else {
+						r, err = dispatch.CheckValidationLegacy(ctx, cfg, args[0], host, allowSame)
 					}
-					r, err = dispatch.CheckValidation(ctx, cfg, addr, target, allowSame)
 				} else if target != "" {
 					r, err = dispatch.ValidateOn(ctx, cfg, args[0], target, allowSame)
 				} else {

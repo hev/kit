@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hev/kit/internal/workspace"
 )
 
 // preflightFixture makes a finished implementation run "impl-run" on the local
@@ -108,6 +110,21 @@ func TestValidatorPreflightHosts(t *testing.T) {
 	}
 	if issue := preflightHosts(cfg, "mini", ""); issue == nil || issue.Code != PreflightNoHost {
 		t.Fatalf("%v", issue)
+	}
+	// Workspace scope: a validator (or source) host outside the selected workspace is refused.
+	scoped := preflightCfg("gpt-review")
+	scoped.SelectedWorkspace = workspace.Selection{Name: "w"}
+	scoped.SelectedWorkspace.Hosts = []string{"mini"}
+	if issue := preflightHosts(scoped, "mini", "oven"); issue == nil || issue.Code != PreflightHostScope {
+		t.Fatalf("validator outside workspace: %v", issue)
+	}
+	scoped.SelectedWorkspace.Hosts = []string{"oven"}
+	if issue := preflightHosts(scoped, "mini", "oven"); issue == nil || issue.Code != PreflightHostScope {
+		t.Fatalf("source outside workspace: %v", issue)
+	}
+	scoped.SelectedWorkspace.Hosts = []string{"mini", "oven"}
+	if issue := preflightHosts(scoped, "mini", "oven"); issue != nil {
+		t.Fatalf("both inside workspace refused: %v", issue)
 	}
 	cfg.Hosts["oven"] = Host{OS: "windows", SSH: "x"}
 	if issue := preflightHosts(cfg, "mini", "oven"); issue == nil || issue.Code != PreflightWindowsHost {
