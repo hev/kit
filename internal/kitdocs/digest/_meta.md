@@ -1,7 +1,7 @@
 ---
 version: 2
 generatedAt: "2026-12-13T00:00:00.000Z"
-contentHash: "21aa6d6e320fd6389e02b2d160936d90cdf5f1ae45b9d05ae941e82606aa9bf3"
+contentHash: "853e6dc08376f62fc8f1c254878172bfb127b057f1a17808b9afcd3facb7ba0b"
 suggestions: []
 ---
 
@@ -11,6 +11,8 @@ Selected public guides from https://hevkit.com/docs
 ## Overview
 
 ## Explore Kit offline
+
+hev kit is becoming the **Software Factory OS**. Pick up work across agents and machines. Search traces for what others tried, check the board for decisions, coordinate with peers, then dispatch the next task and verify the evidence.
 
 Run `hev ask` in any directory for a task guide. The guide and selected
 public docs ship inside the binary. Reading them needs no login, daemon,

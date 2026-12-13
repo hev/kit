@@ -2,6 +2,14 @@
 
 <img align="right" src=".github/hev-head.svg" alt="hev kit" width="140" height="140" />
 
+hev kit is becoming the **Software Factory OS**.
+
+Pick up yesterday's failed build in a new session. Run
+`hev traces search "api.go"` to see how Claude Code linked the missing file
+to a skipped generation step. Use `hev dispatch` to have Codex restore that
+step, then check the build log to verify that CI generated `api.go` and the
+build passed.
+
 hev kit is a **meta-harness** for Claude Code, Codex, Antigravity (`agy`), Pi,
 OpenCode, and Grok. It works across harnesses, sessions, and machines and ships
 as one distributed `hev` binary for macOS, Linux, and Windows.
@@ -139,9 +147,9 @@ semantic search on [hev layer](https://hevlayer.com).
 
 ## Coordination
 
-- **Separate workspaces:** A workspace binds subscriptions, authentication, a
-  home folder, and a private network/cluster — great for separating your work
-  and personal projects and subscriptions.
+- **Separate workspaces:** A workspace sets the access boundary for your work.
+  It ties subscriptions and authentication to a home folder and a private
+  network. The cluster is the set of machines running `hevd` on that network.
 - **Live peers (`hev peers`, `hev close`):** Native Go discovery across tmux
   sessions and dispatch runs. Agents see who is working in which repo/branch,
   inspect state with `hev peers read`, coordinate with `hev peers send`, and
