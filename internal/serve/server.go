@@ -2,6 +2,7 @@ package serve
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,8 @@ type Server struct {
 	// images is this host's blob store for transcript images; nil shows
 	// every image as a marker naming the host that captured it.
 	images        *blob.Store
+	imageReader   func(context.Context, string) ([]byte, error)
+	imageURLs     bool
 	factoryConfig *FactoryConfig
 	// board feeds the Board tab; nil hides it (hosted wrappers).
 	board *Board
@@ -77,26 +80,42 @@ func (s *Server) WithCacheTTL(ttl time.Duration) *Server {
 // them inline in the session view.
 func (s *Server) WithImages(store *blob.Store) *Server { s.images = store; return s }
 
-// image serves one image by hash. The bytes never change, so they are cached
-// for good; the type is the sniffed one and the browser may not guess.
+// WithImageReader enables scoped previews without fetching bytes while
+// building the session. A wrapper may serve the same path itself.
+func (s *Server) WithImageReader(read func(context.Context, string) ([]byte, error), urls bool) *Server {
+	s.imageReader, s.imageURLs = read, urls || read != nil
+	return s
+}
+
 func (s *Server) image(w http.ResponseWriter, r *http.Request) {
-	if s.images == nil {
+	hash := r.PathValue("sha256")
+	w.Header().Set("Cache-Control", "private, no-store")
+	if !blob.ValidHash(hash) {
 		http.NotFound(w, r)
 		return
 	}
-	b, m, err := s.images.Get(r.PathValue("sha256"))
-	if err != nil {
-		if errors.Is(err, blob.ErrNotFound) {
-			http.NotFound(w, r)
-			return
+	var b []byte
+	var m blob.Meta
+	var err error
+	switch {
+	case s.imageReader != nil:
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		b, err = s.imageReader(ctx, hash)
+		if err == nil {
+			m, err = blob.New("", 0).Check(b)
 		}
-		http.Error(w, "image unavailable", http.StatusInternalServerError)
+	case s.images != nil:
+		b, m, err = s.images.Get(hash)
+	}
+	if err != nil || m.SHA256 != hash {
+		http.NotFound(w, r)
 		return
 	}
 	h := w.Header()
 	h.Set("Content-Type", m.Type)
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "private, max-age=31536000, immutable")
+
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	h.Set("ETag", `"`+m.SHA256+`"`)
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b))
@@ -104,6 +123,9 @@ func (s *Server) image(w http.ResponseWriter, r *http.Request) {
 
 // imageLocal reports whether this host holds an image's bytes.
 func (s *Server) imageLocal(h string) bool {
+	if s.imageURLs {
+		return blob.ValidHash(h)
+	}
 	if s.images == nil || !blob.ValidHash(h) {
 		return false
 	}
@@ -113,10 +135,11 @@ func (s *Server) imageLocal(h string) bool {
 
 // imageViews describes a block's images for the page: inline when the bytes
 // are on this host, otherwise a marker naming the host that captured them.
-func imageViews(images trace.Images, host string, local func(string) bool) []map[string]any {
+func imageViews(row trace.BlockRow, host string, local func(string) bool) []map[string]any {
+	images := row.Images
 	out := make([]map[string]any, 0, len(images))
 	for _, im := range images {
-		v := map[string]any{"index": im.Index, "sha256": im.SHA256, "type": im.Type, "width": im.Width, "height": im.Height,
+		v := map[string]any{"seq": row.Seq, "block_id": row.ID, "turn_uuid": row.TurnUUID, "role": row.Role, "block_type": row.BlockType, "tool_name": row.ToolName, "index": im.Index, "sha256": im.SHA256, "type": im.Type, "width": im.Width, "height": im.Height,
 			"size": im.Size, "skipped": im.Skipped, "marker": im.Marker(), "host": host, "local": false}
 		if im.Stored() && local != nil && local(im.SHA256) {
 			v["local"] = true
@@ -149,7 +172,7 @@ func (s *Server) Handler() http.Handler {
 		"GET /api/board/{path...}": (*Server).boardAPI,
 	} {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			request := &Server{links: s.links, reviewEnabled: s.reviewEnabled, reader: s.reader, images: s.images, baselines: s.baselines, archive: s.archive, factoryConfig: s.factoryConfig, board: s.board, tabs: s.tabs, workspace: s.workspace}
+			request := &Server{links: s.links, reviewEnabled: s.reviewEnabled, reader: s.reader, images: s.images, imageReader: s.imageReader, imageURLs: s.imageURLs, baselines: s.baselines, archive: s.archive, factoryConfig: s.factoryConfig, board: s.board, tabs: s.tabs, workspace: s.workspace}
 			timing := &layer.Timing{}
 			if c, ok := s.reader.(*layer.Client); ok {
 				request.reader = c.WithContext(r.Context()).WithTiming(timing)
@@ -613,7 +636,7 @@ func buildSessionImages(s trace.SessionRow, rows []trace.BlockRow, local func(st
 			turnMap[b.TurnUUID] = current.uuid
 			current.prompt += b.Text
 			if len(b.Images) > 0 {
-				current.images = append(current.images, imageViews(b.Images, s.Host, local)...)
+				current.images = append(current.images, imageViews(b, s.Host, local)...)
 			}
 			continue
 		}
@@ -639,8 +662,10 @@ func buildSessionImages(s trace.SessionRow, rows []trace.BlockRow, local func(st
 				tool["error"] = !b.OK
 				tool["end"] = b.End
 				if len(b.Images) > 0 {
-					tool["images"] = imageViews(b.Images, s.Host, local)
+					tool["images"] = imageViews(b, s.Host, local)
 				}
+			} else if len(b.Images) > 0 {
+				t.items = append(t.items, map[string]any{"kind": "prompt", "uuid": b.TurnUUID, "text": b.Text, "images": imageViews(b, s.Host, local)})
 			}
 		}
 		if b.Role == "assistant" && (b.BlockType == "text" || b.BlockType == "thinking" || b.BlockType == "tool_use") {
@@ -666,7 +691,11 @@ func buildSessionImages(s trace.SessionRow, rows []trace.BlockRow, local func(st
 				blocks = append(blocks, map[string]any{"type": "tool_use", "ts": b.Start, "tool": b.ToolUseID})
 				req["tools"] = append(req["tools"].([]string), b.ToolUseID)
 			} else {
-				blocks = append(blocks, map[string]any{"type": b.BlockType, "ts": b.End, "text": b.Text, "uuid": b.TurnUUID})
+				block := map[string]any{"type": b.BlockType, "ts": b.End, "text": b.Text, "uuid": b.TurnUUID}
+				if len(b.Images) > 0 {
+					block["images"] = imageViews(b, s.Host, local)
+				}
+				blocks = append(blocks, block)
 			}
 			req["blocks"] = blocks
 		}
@@ -713,6 +742,17 @@ func buildSessionImages(s trace.SessionRow, rows []trace.BlockRow, local func(st
 	}
 	allUsage := map[string]int64{"input": s.InputTokens, "output": s.OutputTokens, "cache_read": s.CacheReadTokens, "cache_write": s.CacheCreationTokens}
 	session := map[string]any{"id": s.SessionID, "title": strings.TrimSpace(s.Summary), "summary": strings.TrimSpace(s.Summary), "summary_reason": s.MissingSummaryReason(), "first_prompt": s.FirstPrompt, "prompt_ts": nonNil(s.PromptTS), "skill_loads": nonNil(skillLoads), "skills": nonNil(s.Skills), "tool_names": nonNil(s.ToolNames), "project": projectName(s.RepoURL), "repo_url": s.RepoURL, "branch": s.Branch, "harness": s.Harness, "model": s.Model, "host": s.Host, "author_id": s.AuthorID, "author_name": s.AuthorName, "size": 0, "start": s.Start, "end": s.End, "wall_ms": s.WallMS, "model_ms": s.APIMS, "tool_ms": sumToolMS(rows), "idle_ms": s.IdleMS, "agent_ms": int64(0), "usage": allUsage, "agent_usage": map[string]int64{}, "cost": s.Cost, "rates_known": s.RatesKnown(), "n_requests": s.RequestCount, "n_tools": s.ToolCount, "n_prompts": s.PromptCount, "n_edits": countEdits(rows), "turn_map": turnMap, "turns": nonNil(turnOut), "requests": nonNil(requestsOut), "agents": nonNil(agents), "commits": []any{}, "serial_reads": []any{}, "tool_table": nonNil(toolTable(rows)), "model_table": nonNil(modelTable(s))}
+	// The CLI needs each original reference exactly once, including nested
+	// agents and orphan results, independent of presentation grouping.
+	var refs []map[string]any
+	for _, row := range rows {
+		if len(row.Images) > 0 {
+			refs = append(refs, imageViews(row, s.Host, nil)...)
+		}
+	}
+	if len(refs) > 0 {
+		session["image_refs"] = refs
+	}
 	if s.Evaluation != nil && s.Evaluation.Valid() {
 		session["evaluation"] = s.Evaluation
 	}
@@ -761,19 +801,24 @@ func buildAgents(groups map[string][]trace.BlockRow, host string, local func(str
 					tool["error"] = !r.OK
 					tool["end"] = r.End
 					if len(r.Images) > 0 {
-						tool["images"] = imageViews(r.Images, host, local)
+						tool["images"] = imageViews(r, host, local)
 					}
+				} else if len(r.Images) > 0 {
+					items = append(items, map[string]any{"kind": "prompt", "uuid": r.TurnUUID, "text": r.Text, "images": imageViews(r, host, local)})
 				}
 			}
 			if r.Role == "user" && r.BlockType == "text" {
 				prompt := map[string]any{"kind": "prompt", "ts": r.Start, "uuid": r.TurnUUID, "text": r.Text}
 				if len(r.Images) > 0 {
-					prompt["images"] = imageViews(r.Images, host, local)
+					prompt["images"] = imageViews(r, host, local)
 				}
 				items = append(items, prompt)
 			}
 			if r.Role == "assistant" && (r.BlockType == "text" || r.BlockType == "thinking" || r.BlockType == "tool_use") {
 				block := map[string]any{"type": r.BlockType, "ts": r.End, "text": r.Text, "uuid": r.TurnUUID}
+				if len(r.Images) > 0 {
+					block["images"] = imageViews(r, host, local)
+				}
 				if r.BlockType == "tool_use" {
 					block = map[string]any{"type": "tool_use", "ts": r.Start, "tool": r.ToolUseID}
 				}

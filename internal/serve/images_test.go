@@ -132,7 +132,7 @@ func TestServeShowsSessionImages(t *testing.T) {
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, httptest.NewRequest("GET", "/", nil))
 	body := page.Body.String()
-	for _, want := range []string{"function renderImages", "el('img',{src:im.url", "renderImages(it.images)", "renderImages(t.images)"} {
+	for _, want := range []string{"function inlineImages", "loading:'lazy'", "img.addEventListener('error'", "res,it.images", "t.prompt||'',t.images", "target:'_blank'"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("page does not render images: missing %q", want)
 		}
