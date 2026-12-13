@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/hev/kit/internal/codesearch"
 	"github.com/hev/kit/internal/layerenv"
 	"github.com/hev/kit/internal/platformops"
 	"github.com/hev/kit/internal/skillsources"
@@ -158,6 +159,7 @@ type localFileConfig struct {
 }
 
 type fileConfig struct {
+	Code         *codesearch.Config             `toml:"code,omitempty"`
 	Kit          *KitConfig                     `toml:"kit,omitempty"`
 	KitPrior     *layerConfig                   `toml:"kit_prior,omitempty"`
 	Workspaces   map[string]workspace.Workspace `toml:"workspaces,omitempty"`
