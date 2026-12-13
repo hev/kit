@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,5 +110,36 @@ func TestDaemonWithoutTeamIDHoldsOutbox(t *testing.T) {
 	}
 	if s.LastError != "" || s.LastRun.IsZero() {
 		t.Fatalf("status %+v", s)
+	}
+}
+
+func TestSignedInCaptureStartupRedactsLocalPaths(t *testing.T) {
+	path := kitDaemonHome(t, "[kit]\nservice='http://127.0.0.1:1'\napi='http://127.0.0.1:1'\nkey='hk_fixture'\nkey_id='k'\nteam_id='t'\nteam_slug='acme'\n[capture]\nscan_interval='1h'\n")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&log, nil))
+	primary, err := openPrimary(cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if primary.Kit == nil {
+		t.Fatal("missing signed-in capture target")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := runCapture(ctx, cfg, filepath.Dir(filepath.Dir(path)), primary, nil, nil, logger); err != nil {
+		t.Fatal(err)
+	}
+	out := log.String()
+	if !strings.Contains(out, "signed in to hevmind.com service") || !strings.Contains(out, `"team":"acme"`) {
+		t.Fatal("missing signed-in startup notice")
+	}
+	for _, private := range []string{primary.Files.Dir(), primary.Kit.Outbox.Dir(), "hk_fixture"} {
+		if strings.Contains(out, private) {
+			t.Fatal("startup log disclosed private capture configuration")
+		}
 	}
 }

@@ -161,3 +161,32 @@ func TestServeImagesFromAnotherHost(t *testing.T) {
 		t.Fatalf("image route without a store = %d", r.Code)
 	}
 }
+
+// Rendered offsets refer to the attachment's own block and count UTF-16 units
+// even when a literal copy appears in the same block or earlier prompt text.
+func TestTraceImageViewPositions(t *testing.T) {
+	im := trace.Image{SHA256: strings.Repeat("a", 64), Type: "image/png", Width: 1, Height: 1, Size: 70}
+	marker := im.Marker()
+	prefix := "🧪 " + marker + " quoted "
+	quoted := trace.BlockRow{Seq: 0, TurnUUID: "turn", Role: "user", BlockType: "text", Text: prefix}
+	attachment := trace.BlockRow{Seq: 1, TurnUUID: "turn", Role: "user", BlockType: "text", Text: marker, Images: trace.Images{im}}
+	session := buildSession(trace.SessionRow{}, []trace.BlockRow{quoted, attachment})
+	raw, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	views := sessionImages(t, raw)
+	want := float64(len(prefix) - 2) // four UTF-8 bytes, two UTF-16 code units
+	if len(views) != 1 || views[0]["marker_offset"] != want {
+		t.Fatalf("attachment did not keep its block position: %+v", views)
+	}
+	attachment.Text = prefix + marker
+	attachment.Images[0].MarkerOccurrence = 1
+	if got := imageViews(attachment, "", nil)[0]["marker_offset"]; got != int(want) {
+		t.Fatalf("attachment did not skip quoted marker: %v", got)
+	}
+	attachment.Text = prefix
+	if got := imageViews(attachment, "", nil)[0]["marker_offset"]; got != -1 {
+		t.Fatalf("missing attachment consumed quoted text: %v", got)
+	}
+}

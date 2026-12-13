@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -352,5 +353,59 @@ func TestImageStoreFailureKeepsTextAndRedactsPath(t *testing.T) {
 	text := turns[0].Blocks[0].Text
 	if err != nil || stats.Skipped != 1 || strings.Contains(text, root) || !strings.HasPrefix(text, "before") || !strings.HasSuffix(text, "after") {
 		t.Fatal("media error leaked or interrupted ingestion")
+	}
+}
+
+// A timestamp and empty text are insufficient to identify an image echo.
+func TestReviewDistinctImageTurns(t *testing.T) {
+	a, b := synthPNG(t, 1, 1), synthPNG(t, 2, 2)
+	for _, tc := range []struct {
+		name, eventID string
+		image         []byte
+		want          int
+	}{
+		{"different images", "turn2", b, 2},
+		{"same image, different IDs", "turn2", a, 2},
+		{"different images, unknown ID", "", b, 2},
+		{"confirmed echo", "turn1", a, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			raw := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"review"}}
+{"timestamp":"2026-12-01T12:00:00Z","type":"response_item","payload":{"type":"message","id":"first","turn_id":"turn1","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,%s"}]}}
+{"timestamp":"2026-12-01T12:00:00Z","type":"event_msg","payload":{"type":"user_message","turn_id":%q,"message":"","images":["data:image/png;base64,%s"]}}
+`, b64(a), tc.eventID, b64(tc.image))
+			if err := os.WriteFile(filepath.Join(root, "rollout.jsonl"), []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			turns := readAll(t, &CodexSource{Root: root})
+			blocks := imageBlocks(turns)
+			if len(turns) != tc.want || len(blocks) != tc.want || blocks[0].Images[0].SHA256 != sum(a) ||
+				(tc.want == 2 && blocks[1].Images[0].SHA256 != sum(tc.image)) {
+				t.Fatal("image turns were lost, duplicated or reordered")
+			}
+		})
+	}
+}
+
+// Literal copies of a marker before and after an attachment remain text,
+// including when capture replaces the actual marker with a skip reason.
+func TestToolImageMarkerOccurrence(t *testing.T) {
+	png := synthPNG(t, 1, 1)
+	marker := decodeImage(0, png).Marker()
+	raw := fmt.Sprintf(`[{"type":"input_text","text":%q},{"type":"input_image","image_url":"data:image/png;base64,%s"},{"type":"input_text","text":%q},{"type":"input_image","image_url":"data:image/png;base64,%s"}]`, marker, b64(png), marker, b64(png))
+	text, images := codexOutput(json.RawMessage(raw))
+	if len(images) != 2 || images[0].MarkerOccurrence != 1 || images[1].MarkerOccurrence != 1 {
+		t.Fatalf("lost attachment placement: %+v", images)
+	}
+	turns := []Turn{{Blocks: []Block{{Text: text, Images: images}}}}
+	if _, err := CaptureImages(turns, &ImageCapture{Off: true}); err != nil {
+		t.Fatal(err)
+	}
+	got := turns[0].Blocks[0]
+	skipped := got.Images[0].Marker()
+	if got.Text != strings.Join([]string{marker, skipped, marker, skipped}, "\n") ||
+		got.Images[0].MarkerOccurrence != 0 || got.Images[1].MarkerOccurrence != 0 {
+		t.Fatalf("capture off rewrote quoted text or moved attachments: %q", got.Text)
 	}
 }

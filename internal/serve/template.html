@@ -975,11 +975,14 @@ function md(s){
 // resource, even when a remote session supplies its own URL.
 function inlineImages(parent, text, images){
   let from=0;
+  const unplaced=[];
   for (const im of images||[]){
-    const at=im.marker ? text.indexOf(im.marker,from) : -1;
-    const end=at<0 ? text.length : at;
-    parent.append(text.slice(from,end));
-    from=at<0 ? end : end+im.marker.length;
+    const at=im.marker_offset ?? (im.marker ? text.indexOf(im.marker,from) : -1);
+    const matched=im.marker && Number.isInteger(at) && at>=from && text.startsWith(im.marker,at);
+    if (matched){
+      parent.append(text.slice(from,at));
+      from=at+im.marker.length;
+    }
     const box=el('div',{class:'imgs'});
     const fallback=()=>box.replaceChildren(el('span',{class:'imgmark'},
       'Image unavailable · '+(im.skipped || im.marker || 'missing image')));
@@ -990,9 +993,10 @@ function inlineImages(parent, text, images){
       img.src=path;
       box.append(el('a',{href:path,target:'_blank',rel:'noopener noreferrer'},img));
     } else fallback();
-    parent.append(box);
+    if (matched) parent.append(box);
+    else unplaced.push(box);
   }
-  parent.append(text.slice(from));
+  parent.append(text.slice(from),...unplaced);
   return parent;
 }
 function renderTool(it, nested){

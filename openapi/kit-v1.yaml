@@ -2074,6 +2074,7 @@ components:
       required: [index, size]
       properties:
         index: {type: integer, description: 'Position among the block''s content parts.'}
+        marker_occurrence: {type: integer, minimum: 0, default: 0, description: 'Number of identical literal markers since the previous attachment or block start.'}
         sha256: {$ref: '#/components/schemas/Sha256'}
         type: {type: string, examples: [image/png]}
         size: {type: integer, format: int64}

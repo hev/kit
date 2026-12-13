@@ -51,6 +51,17 @@ class Element {
     const box = render(new Element(), '[one]', [{...image,...patch}]).children[1];
     assert.match(box.children[0].children[0], /Image unavailable/);
   }
+  function testReviewLiteralMarkerPosition() {
+    const marker = '[image image/png 1x1 70 B sha256:aaaaaaaaaaaa]';
+    const quoted = 'Quoted ' + marker + ' before actual image ';
+    const tail = ' after, quoted again ' + marker;
+    const node = render(new Element(), quoted + marker + tail, [
+      {...image, marker, marker_offset: quoted.length}]);
+    assert.equal(node.children[0], quoted);
+    assert.equal(node.children[1].children[0].attrs.href, '/api/image/' + image.sha256);
+    assert.equal(node.children[2], tail);
+  }
+  testReviewLiteralMarkerPosition();
   const start = html.indexOf('const darkMQ=matchMedia');
   const theme = html.slice(start, html.indexOf('function workspaceView()', start));
   for (const tier of ['oss', 'pro', 'hosted']) {

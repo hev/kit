@@ -136,11 +136,37 @@ func (s *Server) imageLocal(h string) bool {
 // imageViews describes a block's images for the page: inline when the bytes
 // are on this host, otherwise a marker naming the host that captured them.
 func imageViews(row trace.BlockRow, host string, local func(string) bool) []map[string]any {
-	images := row.Images
-	out := make([]map[string]any, 0, len(images))
-	for _, im := range images {
+	return imageViewsAt(row, host, local, 0)
+}
+
+// JS string positions count UTF-16 code units. Calculate them per original
+// block, before prompt text from several blocks is joined for display.
+func utf16Len(text string) int {
+	n := 0
+	for _, r := range text {
+		n++
+		if r > 0xffff {
+			n++
+		}
+	}
+	return n
+}
+
+func imageViewsAt(row trace.BlockRow, host string, local func(string) bool, offset int) []map[string]any {
+	out := make([]map[string]any, 0, len(row.Images))
+	from := 0
+	for _, im := range row.Images {
 		v := map[string]any{"seq": row.Seq, "block_id": row.ID, "turn_uuid": row.TurnUUID, "role": row.Role, "block_type": row.BlockType, "tool_name": row.ToolName, "index": im.Index, "sha256": im.SHA256, "type": im.Type, "width": im.Width, "height": im.Height,
 			"size": im.Size, "skipped": im.Skipped, "marker": im.Marker(), "host": host, "local": false}
+		at := im.MarkerIndex(row.Text, from)
+		v["marker_offset"] = -1
+		if at >= 0 {
+			offset += utf16Len(row.Text[from:at])
+			v["marker_offset"] = offset
+			marker := im.Marker()
+			offset += utf16Len(marker)
+			from = at + len(marker)
+		}
 		if im.Stored() && local != nil && local(im.SHA256) {
 			v["local"] = true
 			v["url"] = "/api/image/" + im.SHA256
@@ -610,6 +636,7 @@ func buildSessionImages(s trace.SessionRow, rows []trace.BlockRow, local func(st
 		uuid            string
 		ts              int64
 		prompt          string
+		promptLen       int
 		items           []any
 		requests        map[string]map[string]any
 		cost            float64
@@ -634,10 +661,11 @@ func buildSessionImages(s trace.SessionRow, rows []trace.BlockRow, local func(st
 				turns = append(turns, current)
 			}
 			turnMap[b.TurnUUID] = current.uuid
-			current.prompt += b.Text
 			if len(b.Images) > 0 {
-				current.images = append(current.images, imageViews(b, s.Host, local)...)
+				current.images = append(current.images, imageViewsAt(b, s.Host, local, current.promptLen)...)
 			}
+			current.prompt += b.Text
+			current.promptLen += utf16Len(b.Text)
 			continue
 		}
 		if current == nil {

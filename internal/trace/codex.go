@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -136,6 +137,8 @@ func (s *CodexSource) Read(u Unit) ([]Turn, error) {
 		cumulative codexTokens
 		start      StartContext
 	)
+	structuredUserIndex := -1
+	var structuredTurnID string
 	for sc.Scan() {
 		lineNo++
 		line := sc.Bytes()
@@ -224,17 +227,22 @@ func (s *CodexSource) Read(u Unit) ([]Turn, error) {
 		if rec.Type == "response_item" && p.Type == "message" && (p.Role == "developer" || p.Role == "user") {
 			codexStartMessage(p.Role, codexText(p.Content), &start)
 		}
-		// Current rollouts can echo a structured user message as an
-		// event. Prefer the original content order over the event's flat list.
-		if rec.Type == "event_msg" && p.Type == "user_message" && len(turns) > 0 {
-			prev := turns[len(turns)-1]
-			if prev.Role == "user" && prev.TS == rec.Timestamp && prev.TS != "" && hasMessageImage(prev.Blocks) && codexUserText(prev.Blocks) == p.Message {
-				continue
-			}
-		}
 		role, uuid, blocks := codexBlocks(rec.Type, p)
 		if len(blocks) == 0 {
 			continue
+		}
+		// Prefer structured ordering only when the event echoes that
+		// message. Adjacent turns can share a timestamp and empty text.
+		if rec.Type == "event_msg" && p.Type == "user_message" && structuredUserIndex >= 0 && structuredUserIndex == len(turns)-1 {
+			prev := turns[structuredUserIndex]
+			idsAgree := structuredTurnID == "" || p.TurnID == "" || structuredTurnID == p.TurnID
+			if idsAgree && prev.TS != "" && prev.TS == rec.Timestamp && codexUserText(prev.Blocks) == p.Message &&
+				codexSameImages(prev.Blocks, blocks) {
+				continue
+			}
+		}
+		if rec.Type == "response_item" && p.Type == "message" && role == "user" {
+			structuredUserIndex, structuredTurnID = len(turns), p.TurnID
 		}
 		if uuid == "" {
 			uuid = p.TurnID
@@ -270,13 +278,21 @@ func (s *CodexSource) Read(u Unit) ([]Turn, error) {
 	return CaptureSkills(selectParsedRequests(turns)), nil
 }
 
-func hasMessageImage(blocks []Block) bool {
-	for _, b := range blocks {
-		if b.imageOnly() {
-			return true
+func codexSameImages(a, b []Block) bool {
+	digests := func(blocks []Block) []string {
+		var out []string
+		for _, block := range blocks {
+			for _, im := range block.Images {
+				if im.SHA256 == "" {
+					return nil // an unresolved reference cannot prove an echo
+				}
+				out = append(out, im.SHA256)
+			}
 		}
+		return out
 	}
-	return false
+	first := digests(a)
+	return len(first) > 0 && slices.Equal(first, digests(b))
 }
 
 func codexUserText(blocks []Block) string {
@@ -438,15 +454,15 @@ func codexOutput(raw json.RawMessage) (string, []Image) {
 		return codexText(raw), nil
 	}
 	var (
-		parts  []string
-		images []Image
+		parts         []string
+		images        []Image
+		firstTextPart int
 	)
 	for i, item := range items {
 		switch {
 		case item.Type == "input_image":
 			im := dataURLImage(i, item.ImageURL)
-			images = append(images, im)
-			parts = append(parts, im.Marker())
+			parts, images = appendImagePart(parts, images, im, &firstTextPart)
 		case item.Text != "":
 			parts = append(parts, item.Text)
 		}
