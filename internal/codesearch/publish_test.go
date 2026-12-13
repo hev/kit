@@ -177,6 +177,15 @@ func TestOnlyExactAbsoluteRootsAndUniqueEffectiveBindingsCanPublishOrSearch(t *t
 	if req.Context != scope || req.SessionID != "agent-a" || req.Files[0].Dirty || req.ExpiresAt-req.ObservedAt != 900 {
 		t.Fatal("publication and caller binding diverged")
 	}
+	cfg.NoUpload = true
+	if _, err := Match(ctx, cfg, a); err != ErrUnavailable {
+		t.Fatal("pending global withdrawal still allowed a query")
+	}
+	cfg.NoUpload = false
+	cfg.Worktrees[0].Withdraw = true
+	if _, err := Match(ctx, cfg, a); err != ErrUnavailable {
+		t.Fatal("pending worktree withdrawal still allowed a query")
+	}
 }
 
 func TestIncompleteScanPreservesPriorManifestAndDoesNotBlockWithdrawal(t *testing.T) {

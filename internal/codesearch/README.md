@@ -7,7 +7,8 @@ result means the request succeeded and no authorized match was returned.
 
 - Use `--scope workspace` to widen to fresh, readable worktrees. Narrow with
   `--repo ID`, `--host ID`, `--worktree ID` and `--agent SESSION`. These filters
-  intersect. They never change the caller's identity.
+  intersect. Conflicting values for a repeated filter are refused. Filters
+  never change the caller's identity.
 - Use exactly one of `--branch main`, `--commit FULL_SHA` or `--history` for
   committed code in this repository. History searches retained commit pins.
   Committed selectors exclude workspace scope and live host, worktree or
@@ -43,6 +44,7 @@ IDs. Linked worktrees share the repository ID. These defaults hash the Git
 common directory and checkout root, so configure stable IDs explicitly for
 multiple clones or moves. `session_id` is optional. Configure at most 32 exact
 absolute Git roots. Never point an entry at a subdirectory or a symlink.
+A checkout must not enclose a different Kit workspace, even an archived one.
 
 The gateway must independently admit the authenticated Layer identity for
 each exact workspace, repository, host and worktree tuple. A named Kit
@@ -60,9 +62,9 @@ or less. `hev code publish` runs the same cycle once for the configuration.
 Kit reads tracked worktree bytes including staged additions and subsequent
 unstaged edits. Untracked files require an exact relative name. Ignore rules
 apply even to force-added files. The scanner excludes secret-bearing files,
-binary data, links, unsafe paths and files over 256 KiB. It refuses to
-publish a partial inventory. A snapshot is limited to 4,096 eligible files
-and a 16 MiB encoded request.
+including those containing `op://` references, binary data, links, unsafe
+paths and files over 256 KiB. It refuses to publish a partial inventory.
+A snapshot is limited to 4,096 eligible files and a 16 MiB encoded request.
 
 The client skips unchanged manifests until the first scan at least 120
 seconds after publication. Wire v1 sends the complete eligible inventory
@@ -75,6 +77,7 @@ To withdraw, keep publication enabled and set `no_upload = true` on `[code]`
 or `withdraw = true` on one entry. Run a publication cycle before disabling
 the publisher. Removing an entry from an enabled configuration also withdraws
 its previous receipt. Only that configuration can retire its entries.
+Withdrawal also blocks local searches from that checkout immediately.
 Disabling the publisher stops all sends. If the gateway cannot be reached,
 previous observations age out. Server-side revocation takes effect separately.
 

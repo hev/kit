@@ -46,6 +46,14 @@ func CodeClient(cfg *Config, policy codesearch.Config, selected string, primary 
 		if owner != name && !(owner == "" && name == workspace.Default) {
 			return codesearch.Client{}, deny
 		}
+		// Git can track a subtree assigned to a separate Kit workspace.
+		// Refuse the enclosing checkout before a complete snapshot or a
+		// query can carry data across that boundary, even for archived roots.
+		for other, candidate := range owners.Workspaces {
+			if other != name && workspace.Contains(entry.Root, candidate.Dir) {
+				return codesearch.Client{}, deny
+			}
+		}
 	}
 	var target Target
 	switch {

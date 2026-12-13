@@ -49,6 +49,8 @@ func TestPublisherConsumesPinnedSnapshotAndReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	put(t, d, want.Files[0].Path, "initial\n")
+	put(t, d, "guide.md", "Read op://Synthetic/Demo/field for this example.\n")
+	put(t, d, "short.md", "xOxZ-\n")
 	runGit(t, d, "add", ".")
 	runGit(t, d, "commit", "-m", "fixture")
 	put(t, d, want.Files[0].Path, want.Files[0].Content)

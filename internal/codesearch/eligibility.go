@@ -18,10 +18,23 @@ var scrubber = sync.OnceValues(func() (*redact.Scrubber, error) {
 	return redact.New(make([]byte, 32))
 })
 
-var (
-	credential = regexp.MustCompile(`(?i)-----BEGIN [^\n]*PRIVATE KEY|gh[pousr]_|github_pat_|AKIA|sk-proj-|xox[baprs]-|\bbearer[ \t]+[a-z0-9._-]+|(?:password|passwd|secret|token|authorization|api[_-]?key)["']?\s*[:=]\s*["']?(?:bearer[ ]+)?[a-z0-9_+./=-]{8,}`)
-	shaPattern = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
-)
+// Match the gateway's case-insensitive exclusions before sending bytes.
+// Kit's general scrubber has different boundaries and deliberately preserves
+// well-formed vault references. Keep this stricter policy local to code search.
+const whitespace = `[\s\v\x85\p{Z}]`
+
+var credential = regexp.MustCompile(`(?i)` + strings.Join([]string{
+	`op://`, `ops_[a-z0-9_+/-]{16,}`,
+	`(?:whsec_|tpuf_|hk_|sk-)[a-z0-9_-]{16,}`, `(?:hev|hvl)_[a-z0-9]{24,}`,
+	`eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+`,
+	`-----BEGIN [^\n]*(?:PRIVATE KEY|CERTIFICATE)`,
+	`[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@`,
+	`gh[pousr]_`, `github_pat_`, `AKIA`, `sk-proj-`, `xox[a-z]-`,
+	`bearer` + whitespace + `+\S+`,
+	`(?:password|passwd|secret|token|authorization|api[_-]?key)["']?` + whitespace + `*[:=]` + whitespace + `*["']?[a-z0-9_+./=-]{8,}`,
+}, "|"))
+
+var shaPattern = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 
 func objectID(id string) bool { return shaPattern.MatchString(id) }
 

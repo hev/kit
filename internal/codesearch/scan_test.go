@@ -82,6 +82,78 @@ func TestSafePathRequiresRelativeCleanNonSecretPaths(t *testing.T) {
 	}
 }
 
+func TestGatewayExclusionsApplyToMetadataAndContents(t *testing.T) {
+	for suffix := 'A'; suffix <= 'Z'; suffix++ {
+		prefix := "xOx" + string(suffix) + "-"
+		if !sensitive(prefix) || validID(prefix) || safePath("docs/"+prefix+".md") || validBranch("topic/"+prefix) {
+			t.Fatal("an abbreviated mixed-case token prefix was accepted")
+		}
+	}
+	for _, prefix := range []string{"OPS_", "WhSec_", "TPUF_", "HK_", "SK-", "HEV_", "HVL_"} {
+		length := 16
+		if prefix == "HEV_" || prefix == "HVL_" {
+			length = 24
+		}
+		token := prefix + strings.Repeat("a", length)
+		if !sensitive(token) || validID(token) || validRepo("owner/"+token) ||
+			validBranch("feature/"+token) || safePath("docs/"+token+".md") {
+			t.Fatal("a credential-like value was eligible in metadata or content")
+		}
+	}
+	for _, text := range []string{
+		"op://Synthetic/Demo/field", "read OP://Synthetic/Demo/field", "EYJtest.data.sig",
+		"-----BEGIN CERTIFICATE-----", "-----BEGIN EC PRIVATE KEY-----",
+		"https://reader:synthetic@example.invalid", "Bearer\t@value", "passwd\u00a0= 'synthetic'",
+	} {
+		if !sensitive(text) {
+			t.Fatal("gateway-ineligible content was accepted")
+		}
+	}
+	if validRepo("ops_" + strings.Repeat("a", 15) + "/repo") {
+		t.Fatal("the repository separator hid a credential")
+	}
+	for _, ok := range []string{"setup_guide", "hev_dispatch", "operations", "sk-example", "xox-example", "agent-a"} {
+		if sensitive(ok) || !validID(ok) || !validRepo("owner/"+ok) || !validBranch("feature/"+ok) || !safePath(ok+".md") {
+			t.Fatal("ordinary identifiers became ineligible")
+		}
+	}
+}
+
+func TestCandidateDistinguishesExclusionFromIncompleteRead(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "file", "initial")
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	info, err := dir.Lstat("file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := candidate{path: "file", info: info}
+	if b, eligible, err := readCandidate(dir, item); err != nil || !eligible || string(b) != "initial" {
+		t.Fatal("a stable regular file was omitted")
+	}
+	if err := os.Link(filepath.Join(root, "file"), filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if b, eligible, err := readCandidate(dir, item); err != nil || eligible || b != nil {
+		t.Fatal("a confirmed hard link was included or blocked its peers")
+	}
+	if err := os.Remove(filepath.Join(root, "file")); err != nil {
+		t.Fatal(err)
+	}
+	for _, replacement := range []bool{false, true} {
+		if replacement {
+			put(t, root, "file", "changed")
+		}
+		if b, eligible, err := readCandidate(dir, item); err != ErrScan || eligible || b != nil {
+			t.Fatal("a missing or replaced file became a deletion")
+		}
+	}
+}
+
 func TestSnapshotRefusesSecretContentAndLinksButKeepsSameContentPaths(t *testing.T) {
 	d := repo(t)
 	put(t, d, "one.go", "same\n")
@@ -116,6 +188,9 @@ func TestLayerIneligiblePathsAndBytesNeverPoisonEligiblePeers(t *testing.T) {
 	put(t, d, "control.bin", "hello\x01world")
 	put(t, d, "invalid.bin", "\xff\xfe")
 	put(t, d, "ordinary.txt", "token = \"synthetic-demo\"\n")
+	put(t, d, "reference.md", "Read op://Synthetic/Demo/field when needed.\n")
+	put(t, d, "example.md", "OP://Synthetic/Demo/field\n")
+	put(t, d, "short.md", "xOxZ-\n")
 	put(t, d, "opaque.txt", "sk-"+strings.Repeat("v", 20))
 	put(t, d, "gh.txt", "gho_test")
 	outside := t.TempDir()

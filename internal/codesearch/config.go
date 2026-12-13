@@ -57,7 +57,7 @@ func validID(id string) bool {
 // A repository may also use its stable owner/name slug.
 func validRepo(id string) bool {
 	if owner, name, ok := strings.Cut(id, "/"); ok {
-		return len(id) <= 256 && validID(owner) && validID(name)
+		return len(id) <= 256 && validID(owner) && validID(name) && !sensitive(id)
 	}
 	return validID(id)
 }
@@ -174,6 +174,11 @@ func (cfg Config) bindings(ctx context.Context) ([]binding, error) {
 // Match resolves the caller from its actual Git worktree, independent of any
 // filters. No enclosing configured worktree or other repository is a fallback.
 func Match(ctx context.Context, cfg Config, cwd string) (Scope, error) {
+	// A pending global withdrawal excludes the same callers as marking
+	// each entry withdrawn, even before the gateway receives that change.
+	if cfg.NoUpload {
+		return Scope{}, ErrUnavailable
+	}
 	root, err := gitRoot(ctx, cwd)
 	if err != nil {
 		return Scope{}, err

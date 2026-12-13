@@ -179,6 +179,35 @@ func sameFile(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.Mode() == b.Mode() && a.ModTime().Equal(b.ModTime())
 }
 
+// A hard link can alias a file outside the checkout, even under os.Root.
+// An unreadable or changing link count invalidates the scan. Only confirmed
+// ineligible entries may be omitted from a complete replacement.
+func readCandidate(dir *os.Root, item candidate) ([]byte, bool, error) {
+	f, err := dir.OpenFile(filepath.FromSlash(item.path), readFlags, 0)
+	if err != nil {
+		return nil, false, ErrScan
+	}
+	defer f.Close()
+	check := func() (bool, error) {
+		info, err := f.Stat()
+		if err != nil || !sameFile(item.info, info) {
+			return false, ErrScan
+		}
+		return singleLink(f, info)
+	}
+	if ok, err := check(); err != nil || !ok {
+		return nil, false, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	if err != nil || int64(len(b)) != item.info.Size() {
+		return nil, false, ErrScan
+	}
+	if ok, err := check(); err != nil || !ok {
+		return nil, false, ErrScan
+	}
+	return b, true, nil
+}
+
 // Compare raw worktree bytes to the index without running checkout filters
 // or external diff drivers. This also catches assume-unchanged edits.
 func matchesBlob(oid string, b []byte) bool {
@@ -216,25 +245,12 @@ func Scan(ctx context.Context, root string, untracked []string) ([]File, error) 
 		if ctx.Err() != nil {
 			return nil, ErrScan
 		}
-		f, err := dir.OpenFile(filepath.FromSlash(item.path), readFlags, 0)
+		b, eligible, err := readCandidate(dir, item)
 		if err != nil {
-			return nil, ErrScan
+			return nil, err
 		}
-		opened, err := f.Stat()
-		if err != nil || !sameFile(item.info, opened) {
-			f.Close()
-			return nil, ErrScan
-		}
-		// A hard link can alias a file outside the checkout, even under os.Root.
-		if !singleLink(f, opened) {
-			f.Close()
+		if !eligible {
 			continue
-		}
-		b, readErr := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
-		after, statErr := f.Stat()
-		f.Close()
-		if readErr != nil || statErr != nil || !sameFile(item.info, after) || int64(len(b)) != item.info.Size() {
-			return nil, ErrScan
 		}
 		total += len(b)
 		if total > MaxSnapshotBytes {

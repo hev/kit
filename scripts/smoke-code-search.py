@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -96,7 +97,7 @@ root = {json.dumps(str(cwd))}
 repo_id = "repo-demo"
 worktree_id = {json.dumps(worktree)}
 session_id = {json.dumps(name)}
-untracked = ["opted.rs", "ignored.rs", ".env", "binary.rs", "vendor/skip.rs", "link.rs"]
+untracked = ["opted.rs", "ignored.rs", ".env", "binary.rs", "vendor/skip.rs", "link.rs", "large.rs", "opaque.rs"]
 """)
         temporary.chmod(0o600)
         temporary.replace(config)
@@ -163,7 +164,9 @@ untracked = ["opted.rs", "ignored.rs", ".env", "binary.rs", "vendor/skip.rs", "l
     symbol = "fixture_scale_" + secrets.token_hex(5)
     definition = f"pub fn {symbol}(n: i32) -> i32 {{ n * 7 }}\n"
     (a / "staged.rs").write_text("pub fn staged_marker() {}\n")
-    git(a, "add", "staged.rs")
+    (a / "guide.md").write_text("reference_canary op://Synthetic/Demo/field\n")
+    (a / "short.md").write_text("prefix_canary xOxZ-\n")
+    git(a, "add", "staged.rs", "guide.md", "short.md")
     (a / "api.rs").write_text(definition)
     (a / "opted.rs").write_text("pub fn explicitly_included() {}\n")
     (a / "vendor").mkdir()
@@ -171,6 +174,8 @@ untracked = ["opted.rs", "ignored.rs", ".env", "binary.rs", "vendor/skip.rs", "l
         (a / path).write_text("private_canary\n")
     (a / "binary.rs").write_bytes(b"private_canary\x00")
     (a / "link.rs").symlink_to("omitted.rs")
+    (a / "large.rs").write_text("private_canary" + "x" * (256 * 1024))
+    (a / "opaque.rs").write_text("private_canary " + "sk-" + "a" * 24)
     check(git(a, "rev-parse", "HEAD").strip() == sha, "A changed the commit")
     check(" M api.rs" in git(a, "status", "--porcelain") and
           "M  staged.rs" in git(a, "status", "--porcelain"), "A edits are not staged and unstaged")
@@ -196,8 +201,16 @@ untracked = ["opted.rs", "ignored.rs", ".env", "binary.rs", "vendor/skip.rs", "l
     try:
         generation = receipt()
         check(not search("fixture_scale_"), "B default exposed A")
+        # Keep the port allocated without a listener. An offline request
+        # must fail even when B's own tracked bytes contain the search term.
+        with socket.socket() as offline:
+            offline.bind(("127.0.0.1", 0))
+            unavailable = dict(bob, HEVLAYER_ENDPOINT=f"http://127.0.0.1:{offline.getsockname()[1]}")
+            code(unavailable, b, "search", "surviving_ref", "--json", refused=True)
         check(not search("fixture_scale_", "--branch", "main"), "branch leaked a worktree")
         check(not search("private_canary", *wide), "excluded bytes were searchable")
+        check(not search("reference_canary", *wide), "a vault reference was searchable")
+        check(not search("prefix_canary", *wide), "an abbreviated token prefix was searchable")
         check(len(search("explicitly_included", *wide)) == 1, "eligible new file missing")
         check(search("staged_marker", *wide)[0]["versions"][0]["dirty"], "staged edit missing")
         check(not json.loads(code(alice, a, "search", "baseline_only", "--json"))["results"],
@@ -291,13 +304,15 @@ untracked = ["opted.rs", "ignored.rs", ".env", "binary.rs", "vendor/skip.rs", "l
         for file in [store / "hev.log", store / "code/usage.json", store / "code/generations.json"]:
             if file.exists():
                 value = file.read_text()
-                for canary in [symbol, "fixture_scale_", "missing_marker", "private_canary", key,
+                for canary in [symbol, "fixture_scale_", "missing_marker", "private_canary", "reference_canary",
+                               "prefix_canary", key,
                                str(a) + "/", str(b) + "/", "pub fn ", "dependent.rs"]:
                     check(canary not in value, "private material in log or local state")
     print(json.dumps(dict(
         roles="two scripted agents in linked worktrees", publisher="hev daemon",
         no_commit=True, default_hits=0, workspace_hits=1, dependent_tests_passed=1,
-        checks=["staged", "unstaged", "explicit-untracked", "exclusions", "per-version-paths",
+        checks=["staged", "unstaged", "explicit-untracked", "exclusions", "vault-reference", "short-prefix",
+                "offline", "per-version-paths",
                 "repo-host-worktree-agent-intersection", "branch", "commit", "history",
                 "unadmitted-read-write", "revoked-hit-and-provenance", "partial", "replay",
                 "rename", "deletion", "same-content-survivor", "withdrawal", "expiry",

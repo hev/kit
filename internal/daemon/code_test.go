@@ -57,6 +57,38 @@ api_key_ref = "env://SYNTHETIC_CODE_KEY"
 	}
 }
 
+func TestCodeCheckoutCannotEncloseAnotherWorkspace(t *testing.T) {
+	root := t.TempDir()
+	private, public := filepath.Join(root, "private"), filepath.Join(root, "public")
+	for _, dir := range []string{private, public} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(public)
+	t.Setenv("HEV_WORKSPACE", "")
+	cfg, _ := isolate(t, fmt.Sprintf(`
+[workspaces.hev]
+dir = %q
+[workspaces.private]
+dir = %q
+archived = true
+`, root, private))
+	t.Setenv("HEVLAYER_API_KEY", "primary-key")
+	primary := Target{Layer: layer.New("https://primary.invalid", "primary-key", "traces", "")}
+	policy := codesearch.Config{WorkspaceID: "demo", HostID: "host", Worktrees: []codesearch.Worktree{{Root: root}}}
+	for _, daemon := range []*Target{nil, &primary} {
+		policy.Worktrees[0].Root = root
+		if _, err := CodeClient(cfg, policy, "hev", daemon); err != codesearch.ErrUnavailable {
+			t.Fatal("an enclosing checkout could expose another workspace's files")
+		}
+		policy.Worktrees[0].Root = public
+		if _, err := CodeClient(cfg, policy, "hev", daemon); err != nil {
+			t.Fatal("a separate checkout in the same parent should remain eligible")
+		}
+	}
+}
+
 func TestCodePublicationReloadsOptInAndHidesConfiguration(t *testing.T) {
 	cfg, _ := isolate(t, "")
 	var output bytes.Buffer

@@ -13,6 +13,7 @@ import (
 	"github.com/hev/kit/internal/daemon"
 	"github.com/hev/kit/internal/harness"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 func init() { rootCmd.AddCommand(newCodeCommand()) }
@@ -119,6 +120,20 @@ func codePublish(cmd *cobra.Command, _ []string, _ *codesearch.Counters, dir str
 	return p.Cycle(cmd.Context(), policy)
 }
 
+// pflag normally keeps the last value. A second scope or selector must
+// never silently discard a constraint supplied earlier in the command.
+type codeFilterValue struct {
+	pflag.Value
+	flag *pflag.Flag
+}
+
+func (v codeFilterValue) Set(raw string) error {
+	if v.flag.Changed && raw != v.String() {
+		return codesearch.ErrSelection
+	}
+	return v.Value.Set(raw)
+}
+
 func newCodeSearchCommand() *cobra.Command {
 	var sel codesearch.Selection
 	var jsonOut, disappointing bool
@@ -200,6 +215,9 @@ Check hev peers and coordinate with anyone working on the same files.`,
 	f.StringVar(&sel.Host, "host", "", "Intersect host ID")
 	f.StringVar(&sel.Agent, "agent", "", "Intersect agent session ID")
 	f.BoolVar(&sel.History, "history", false, "Explicitly select retained committed history of current repo")
+	f.VisitAll(func(flag *pflag.Flag) {
+		flag.Value = codeFilterValue{Value: flag.Value, flag: flag}
+	})
 	f.BoolVar(&jsonOut, "json", false, "Print JSON")
 	f.BoolVar(&disappointing, "disappointing", false, "Count an explicitly disappointing outcome locally")
 	return search

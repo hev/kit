@@ -75,7 +75,7 @@ func TestCodeSearchPinnedFixtureCLI(t *testing.T) {
 		err := cmd.Execute()
 		return out.String(), err
 	}
-	for _, flags := range [][]string{{"--json"}, {"--scope", "workspace"}} {
+	for _, flags := range [][]string{{"--json"}, {"--scope", "workspace", "--scope=workspace"}} {
 		out, err := execute(append([]string{"search", "greeting"}, flags...)...)
 		if err != nil || !strings.Contains(out, "greeting") || !strings.Contains(out, "repo-demo") {
 			t.Fatal("missing authorized provenance")
@@ -84,6 +84,10 @@ func TestCodeSearchPinnedFixtureCLI(t *testing.T) {
 	for _, flags := range [][]string{
 		{"--scope", "workspace", "--branch", "main"}, {"--branch="}, {"--scope", "bad"}, {"--worktree", "other"},
 		{"--unknown-private-canary"}, {"--agent", "/private-canary"}, {"--commit", "bad"},
+		{"--scope=worktree", "--scope", "workspace"}, {"--repo", "other", "--repo=repo-demo"},
+		{"--branch=main", "--branch=other"}, {"--history", "--history=false"},
+		{"--agent=private-canary", "--agent=agent-a"}, {"--host=other", "--host=host-demo"},
+		{"--worktree=other", "--worktree=worktree-demo"},
 	} {
 		out, err := execute(append([]string{"search", "private-canary"}, flags...)...)
 		if err == nil || calls != 2 || strings.Contains(out+err.Error(), "private-canary") {
