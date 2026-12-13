@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/hev/kit/internal/foh"
+	"github.com/hev/kit/internal/kitdocs"
 	"github.com/hev/kit/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -12,12 +13,7 @@ import (
 var rootCmd = &cobra.Command{
 	Use:   "hev",
 	Short: "A distributed meta-harness for coding agents",
-	Long: `hev kit is a meta-harness for coding agents such as Claude Code, Codex, and
-agy. It works across harnesses, sessions, and machines and ships as one
-distributed hev binary for macOS, Linux, and Windows.
-
-https://hevkit.com/docs`,
-	Args: cobra.NoArgs,
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			return runOverview(cmd, args)
@@ -31,11 +27,30 @@ func init() {
 agy. It works across harnesses, sessions, and machines and ships as one
 distributed hev binary for macOS, Linux, and Windows.
 
+Run "hev ask" for the offline task guide and searchable Kit docs.
 %s`, foh.DefaultDocsURL)
 	rootCmd.Version = version.String()
 	rootCmd.SetVersionTemplate("{{.Version}}\n")
 	rootCmd.AddCommand(&cobra.Command{Use: "version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { fmt.Fprintln(cmd.OutOrStdout(), version.String()) }})
 	rootCmd.Flags().Bool("json", false, "Print structured operational overview")
+	rootCmd.AddCommand(&cobra.Command{
+		Use:     "ask [tree | grep QUERY | cat TOPIC]",
+		Short:   "Explore Kit tasks and bundled docs offline",
+		Example: "  hev ask tree\n  hev ask grep search\n  hev ask cat dispatch",
+		// Treat queries as data, including flag names. Skip workspace selection.
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+				return cmd.Help()
+			}
+			out, err := kitdocs.Read(args...)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), out)
+			return err
+		},
+	})
 	rootCmd.AddCommand(dCmd)
 	rootCmd.AddCommand(sCmd)
 	rootCmd.AddCommand(stopCmd)

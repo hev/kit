@@ -57,6 +57,9 @@ jobs:
           go build ./...
           go build -o "$RUNNER_TEMP/hev" ./cmd/hev
 
+      - name: Offline discovery with the binary alone
+        run: python3 scripts/test-ask.py "$RUNNER_TEMP/hev"
+
       - name: Watch and intake Cobra routing
         run: go test -count=1 ./cmd/hev -run TestWatchAndIntakeCLICompatibility
 
