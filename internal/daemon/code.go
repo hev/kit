@@ -3,30 +3,101 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/hev/kit/internal/codesearch"
+	"github.com/hev/kit/internal/workspace"
 )
 
-// Reload eligibility every cycle so no-upload/withdrawal applies without a
-// daemon restart. Errors deliberately contain no local path or remote body.
+// CodeClient reuses the admitted workspace's Layer transport. A worktree in
+// isolated storage must never borrow the primary credential. The wire ID can
+// be opaque for the default workspace. A named workspace uses its own name.
+func CodeClient(cfg *Config, policy codesearch.Config, selected string, primary *Target) (codesearch.Client, error) {
+	deny := codesearch.ErrUnavailable
+	owners, err := workspace.Read(cfg.ConfigPath)
+	if err != nil || policy.WorkspaceID == "" || policy.HostID == "" {
+		return codesearch.Client{}, deny
+	}
+	name := workspace.Default
+	if _, ok := owners.Workspaces[policy.WorkspaceID]; ok {
+		name = policy.WorkspaceID
+	}
+	w, err := owners.Select(name, "code")
+	if err != nil || !w.AllowsHost(cfg.Host) || w.Kit != nil {
+		return codesearch.Client{}, deny
+	}
+	if primary == nil {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return codesearch.Client{}, deny
+		}
+		caller, err := owners.Resolve(selected, cwd)
+		if err != nil || caller.Name != name {
+			return codesearch.Client{}, deny
+		}
+	}
+	for _, entry := range policy.Worktrees {
+		if entry.Withdraw || policy.NoUpload {
+			continue
+		}
+		owner := owners.DirectoryOwner(entry.Root, true)
+		if owner != name && !(owner == "" && name == workspace.Default) {
+			return codesearch.Client{}, deny
+		}
+	}
+	var target Target
+	switch {
+	case w.IsolatedStorage():
+		target, err = OpenWorkspaceTarget(w, "")
+	case primary != nil:
+		target = *primary
+	case cfg.Kit.SignedIn():
+		return codesearch.Client{}, deny
+	default:
+		target, err = OpenTargetRead(cfg, "")
+	}
+	if err != nil || target.Layer == nil || target.Retired || target.Kit != nil {
+		return codesearch.Client{}, deny
+	}
+	c := target.Layer
+	return codesearch.Client{Endpoint: c.Endpoint, Key: c.APIKey, HTTP: c.HTTP}, nil
+}
+
+// Run independently of trace capture so slow Git or gateway requests cannot
+// block the dispatch sweep. Reload opt-in policy every cycle without a watcher.
+func runCodePublications(ctx context.Context, cfg *Config, primary Target, home string, logger *slog.Logger) {
+	ticker := time.NewTicker(cfg.ScanInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		runCodePublication(ctx, cfg, primary, home, logger)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func runCodePublication(ctx context.Context, cfg *Config, primary Target, home string, logger *slog.Logger) {
-	policy, e := codesearch.Load(cfg.ConfigPath)
-	if e != nil {
+	policy, err := codesearch.Load(cfg.ConfigPath)
+	if err != nil {
 		logger.Warn("code publication configuration invalid")
 		return
 	}
 	if !policy.Enabled {
 		return
 	}
-	key := cfg.LayerAPIKey
-	endpoint := cfg.LayerEndpoint
-	if primary.Layer != nil {
-		key = primary.Layer.APIKey
-		endpoint = primary.Layer.Endpoint
+	c, err := CodeClient(cfg, policy, "", &primary)
+	if err == nil {
+		if c.HTTP != nil && (primary.Layer == nil || c.HTTP != primary.Layer.HTTP) {
+			defer c.HTTP.CloseIdleConnections()
+		}
+		p := codesearch.Publisher{Client: c, StateDir: filepath.Join(home, ".hev", "code"), ConfigPath: cfg.ConfigPath}
+		err = p.Cycle(ctx, policy)
 	}
-	p := codesearch.Publisher{Client: codesearch.Client{Endpoint: endpoint, Key: key}, StateDir: filepath.Join(home, ".hev", "code")}
-	if p.Cycle(ctx, policy) != nil {
+	if err != nil && ctx.Err() == nil {
 		logger.Warn("code publication unavailable or access denied")
 	}
 }

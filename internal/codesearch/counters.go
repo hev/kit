@@ -10,11 +10,17 @@ import (
 )
 
 // Counters are local, bounded session aggregates. They contain no query,
-// content, path, raw session ID, or reporting destination. Denominator is
-// explicit code-tool invocations, not inferred agent activity.
+// content, path, raw session ID, or reporting destination. Sessions with a
+// publication provide a denominator independent of search adoption.
 type Counters struct {
+	Publications     uint64 `json:"publications"`
 	Invocations      uint64 `json:"invocations"`
 	Searches         uint64 `json:"searches"`
+	Worktree         uint64 `json:"worktree"`
+	Branch           uint64 `json:"branch"`
+	Commit           uint64 `json:"commit"`
+	History          uint64 `json:"history"`
+	FreshnessSamples uint64 `json:"freshness_samples"`
 	Workspace        uint64 `json:"workspace"`
 	Failures         uint64 `json:"failures"`
 	Empty            uint64 `json:"empty"`
@@ -31,8 +37,9 @@ func boundedAdd(a, b uint64) uint64 {
 	}
 	return a + b
 }
+
 func Record(dir, session string, delta Counters) {
-	if os.MkdirAll(dir, 0700) != nil {
+	if platformops.MkdirAll(dir, 0700) != nil {
 		return
 	}
 	unlock, e := platformops.LockPath(filepath.Join(dir, "usage.lock"), true)
@@ -42,8 +49,8 @@ func Record(dir, session string, delta Counters) {
 	defer unlock()
 	path := filepath.Join(dir, "usage.json")
 	rows := map[string]Counters{}
-	if b, e := os.ReadFile(path); e == nil {
-		if len(b) > 32768 || json.Unmarshal(b, &rows) != nil {
+	if b, e := readBounded(path, 64<<10); e == nil {
+		if json.Unmarshal(b, &rows) != nil || rows == nil {
 			return
 		}
 	} else if !os.IsNotExist(e) {
@@ -51,7 +58,7 @@ func Record(dir, session string, delta Counters) {
 	}
 	now := time.Now().Unix()
 	for id, row := range rows {
-		if now-row.Updated > 86400 {
+		if len(id) != 64 || !objectID(id) || now-row.Updated > 86400 || row.Updated > now {
 			delete(rows, id)
 		}
 	}
@@ -71,8 +78,14 @@ func Record(dir, session string, delta Counters) {
 		delete(rows, oldest)
 	}
 	row := rows[id]
+	row.Publications = boundedAdd(row.Publications, delta.Publications)
 	row.Invocations = boundedAdd(row.Invocations, delta.Invocations)
 	row.Searches = boundedAdd(row.Searches, delta.Searches)
+	row.Worktree = boundedAdd(row.Worktree, delta.Worktree)
+	row.Branch = boundedAdd(row.Branch, delta.Branch)
+	row.Commit = boundedAdd(row.Commit, delta.Commit)
+	row.History = boundedAdd(row.History, delta.History)
+	row.FreshnessSamples = boundedAdd(row.FreshnessSamples, delta.FreshnessSamples)
 	row.Workspace = boundedAdd(row.Workspace, delta.Workspace)
 	row.Failures = boundedAdd(row.Failures, delta.Failures)
 	row.Empty = boundedAdd(row.Empty, delta.Empty)

@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,8 @@ import (
 func TestCodeSearchPinnedFixtureCLI(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HEV_WORKSPACE", "")
 	t.Setenv("HEV_SESSION_ID", "synthetic-session")
 	t.Setenv("HEVLAYER_API_KEY", "synthetic-key")
 	root := t.TempDir()
@@ -33,6 +37,13 @@ func TestCodeSearchPinnedFixtureCLI(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// Preserve the pinned wire example while keeping the observation fresh.
+	fixture = bytes.ReplaceAll(fixture, []byte("1797184800"), []byte(strconv.FormatInt(time.Now().Unix(), 10)))
+	raw, e := os.ReadFile(filepath.Join(codeSourceDir(t), "internal", "codesearch", "testdata", "v1", "search.request.json"))
+	var expected map[string]any
+	if e != nil || json.Unmarshal(raw, &expected) != nil {
+		t.Fatal("invalid pinned request")
+	}
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -41,12 +52,11 @@ func TestCodeSearchPinnedFixtureCLI(t *testing.T) {
 		}
 		var req map[string]any
 		json.NewDecoder(r.Body).Decode(&req)
-		if req["scope"] != "workspace" || req["query"] != "greeting" || req["version"] != float64(1) {
-			t.Errorf("wire mismatch: %v", req)
+		if calls == 2 {
+			expected["scope"] = "workspace"
 		}
-		ctx := req["context"].(map[string]any)
-		if ctx["repo_id"] != "repo-demo" || ctx["worktree_id"] != "worktree-demo" {
-			t.Error("context mismatch")
+		if !reflect.DeepEqual(req, expected) {
+			t.Error("CLI request differs from pinned selection or caller")
 		}
 		w.Write(fixture)
 	}))
@@ -56,25 +66,46 @@ func TestCodeSearchPinnedFixtureCLI(t *testing.T) {
 	b, _ := json.Marshal(root)
 	os.WriteFile(config, []byte("[code]\nworkspace_id='workspace-demo'\nhost_id='host-demo'\n[[code.worktrees]]\nroot="+string(b)+"\nrepo_id='repo-demo'\nworktree_id='worktree-demo'\n"), 0600)
 	t.Setenv("HEV_CONFIG", config)
-	cmd := newCodeCommand()
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SetArgs([]string{"search", "greeting", "--scope", "workspace", "--json"})
-	if e := cmd.Execute(); e != nil {
-		t.Fatal(e)
+	execute := func(args ...string) (string, error) {
+		cmd := newCodeCommand()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
 	}
-	if !strings.Contains(out.String(), "greeting") || !strings.Contains(out.String(), "repo-demo") || calls != 1 {
-		t.Fatal("missing authorized provenance")
+	for _, flags := range [][]string{{"--json"}, {"--scope", "workspace"}} {
+		out, err := execute(append([]string{"search", "greeting"}, flags...)...)
+		if err != nil || !strings.Contains(out, "greeting") || !strings.Contains(out, "repo-demo") {
+			t.Fatal("missing authorized provenance")
+		}
 	}
-	cmd = newCodeCommand()
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SetArgs([]string{"search", "greeting", "--scope", "workspace", "--branch", "main"})
-	if cmd.Execute() == nil || calls != 1 {
-		t.Fatal("contradiction must be refused before network")
+	for _, flags := range [][]string{
+		{"--scope", "workspace", "--branch", "main"}, {"--branch="}, {"--scope", "bad"}, {"--worktree", "other"},
+		{"--unknown-private-canary"}, {"--agent", "/private-canary"}, {"--commit", "bad"},
+	} {
+		out, err := execute(append([]string{"search", "private-canary"}, flags...)...)
+		if err == nil || calls != 2 || strings.Contains(out+err.Error(), "private-canary") {
+			t.Fatal("invalid input reached transport or leaked into diagnostics")
+		}
+	}
+	t.Chdir(home)
+	out, err := execute("search", "private-canary", "--scope", "workspace")
+	if err == nil || calls != 2 || strings.Contains(out, "private-canary") || strings.Contains(out, home) {
+		t.Fatal("missing current context disclosed input or widened scope")
+	}
+	counters, err := os.ReadFile(filepath.Join(home, ".hev", "code", "usage.json"))
+	if err != nil {
+		t.Fatal("missing local counters")
+	}
+	for _, forbidden := range []string{"private-canary", "synthetic-session", "synthetic-key", "greeting", "repo-demo", root} {
+		if bytes.Contains(counters, []byte(forbidden)) {
+			t.Fatal("usage included private request or result data")
+		}
 	}
 }
+
 func codeTestGit(t *testing.T, root string, args ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

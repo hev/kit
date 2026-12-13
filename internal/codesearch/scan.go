@@ -4,23 +4,26 @@ package codesearch
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"hash"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/hev/kit/internal/redact"
 )
 
-const MaxFileBytes = 256 << 10
-const MaxSnapshotBytes = 8 << 20
-const MaxFiles = 4096
+const (
+	MaxFileBytes     = 256 << 10
+	MaxSnapshotBytes = 16 << 20
+	MaxFiles         = 4096
+	maxCandidates    = 4 * MaxFiles
+)
 
 var ErrScan = errors.New("code snapshot unavailable or incomplete")
 
@@ -31,209 +34,239 @@ type File struct {
 	Dirty   bool   `json:"dirty"`
 }
 
-type Context struct {
-	RepoID     string `json:"repo_id"`
-	WorktreeID string `json:"worktree_id"`
-	BaseSHA    string `json:"base_sha"`
-	Branch     string `json:"branch,omitempty"`
-	Detached   bool   `json:"detached"`
-	Dirty      bool   `json:"dirty"`
+type candidate struct {
+	path, oid string
+	dirty     bool
+	info      os.FileInfo
 }
 
-// git bounds time and output and never exposes stderr (which may contain paths).
-func git(ctx context.Context, root string, args ...string) ([]byte, error) {
-	return gitInput(ctx, root, nil, false, args...)
-}
-func gitInput(ctx context.Context, root string, input []byte, allowOne bool, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
-	var out limitedBuffer
-	cmd.Stdout = &out
-	cmd.Stdin = bytes.NewReader(input)
-	err := cmd.Run()
-	if exit, ok := err.(*exec.ExitError); ok && allowOne && exit.ExitCode() == 1 {
-		err = nil
+func records(data []byte) ([]string, error) {
+	if len(data) == 0 {
+		return nil, nil
 	}
-	if err != nil || out.overflow {
+	if data[len(data)-1] != 0 || bytes.Count(data, []byte{0}) > maxCandidates {
 		return nil, ErrScan
 	}
-	return out.Bytes(), nil
+	return strings.Split(string(data[:len(data)-1]), "\x00"), nil
 }
 
-type limitedBuffer struct {
-	bytes.Buffer
-	overflow bool
+// Only index entries and explicitly named untracked files can enter the
+// inventory. Never follow a symlink or descend into a submodule.
+func inventory(ctx context.Context, root string, dir *os.Root, untracked []string) ([]candidate, error) {
+	index, err := git(ctx, root, "ls-files", "--cached", "--stage", "-z")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := records(index)
+	if err != nil {
+		return nil, err
+	}
+	staged, err := git(ctx, root, "diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "HEAD", "--")
+	if err != nil {
+		return nil, err
+	}
+	changed, err := records(staged)
+	if err != nil {
+		return nil, err
+	}
+	dirty := make(map[string]bool, len(changed))
+	for _, p := range changed {
+		dirty[p] = true
+	}
+	var files []candidate
+	for _, row := range rows {
+		meta, p, ok := strings.Cut(row, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 || fields[2] != "0" || !objectID(fields[1]) {
+			// Unmerged index stages do not represent a complete worktree.
+			return nil, ErrScan
+		}
+		if fields[0] == "100644" || fields[0] == "100755" {
+			files = append(files, candidate{path: p, oid: fields[1], dirty: dirty[p]})
+		}
+	}
+	if len(untracked) > 0 {
+		if len(untracked) > MaxFiles {
+			return nil, ErrScan
+		}
+		eligible := make(map[string]bool, len(untracked))
+		for _, p := range untracked {
+			eligible[p] = true
+		}
+		data, err := git(ctx, root, "ls-files", "-z", "--others", "--exclude-standard")
+		if err != nil {
+			return nil, err
+		}
+		other, err := records(data)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range other {
+			if eligible[p] {
+				files = append(files, candidate{path: p, dirty: true})
+			}
+		}
+	}
+
+	var paths bytes.Buffer
+	regular := files[:0]
+	for _, item := range files {
+		if ctx.Err() != nil {
+			return nil, ErrScan
+		}
+		if !safePath(item.path) {
+			continue
+		}
+		st, err := regularFile(dir, item.path)
+		if err != nil {
+			return nil, err
+		}
+		if st == nil || st.Size() > MaxFileBytes {
+			continue
+		}
+		item.info = st
+		regular = append(regular, item)
+		paths.WriteString(item.path)
+		paths.WriteByte(0)
+	}
+	// --no-index applies ignore rules even to force-added or formerly tracked files.
+	raw, err := gitInput(ctx, root, paths.Bytes(), true, "check-ignore", "--no-index", "-z", "--stdin")
+	if err != nil {
+		return nil, err
+	}
+	excluded, err := records(raw)
+	if err != nil {
+		return nil, err
+	}
+	ignored := make(map[string]bool, len(excluded))
+	for _, p := range excluded {
+		ignored[p] = true
+	}
+	kept := regular[:0]
+	for _, item := range regular {
+		if !ignored[item.path] {
+			kept = append(kept, item)
+		}
+	}
+	if len(kept) > MaxFiles {
+		return nil, ErrScan
+	}
+	return kept, nil
 }
 
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > MaxSnapshotBytes {
-		b.overflow = true
-		return 0, ErrScan
+func regularFile(root *os.Root, p string) (os.FileInfo, error) {
+	parts := strings.Split(p, "/")
+	for i := range parts {
+		st, err := root.Lstat(filepath.FromSlash(strings.Join(parts[:i+1], "/")))
+		if os.IsNotExist(err) {
+			return nil, nil // deleted in the working tree
+		}
+		if err != nil {
+			return nil, ErrScan
+		}
+		if i == len(parts)-1 {
+			if st.Mode().IsRegular() {
+				return st, nil
+			}
+		} else if !st.IsDir() {
+			return nil, nil
+		}
 	}
-	return b.Buffer.Write(p)
-}
-func digest(v []byte) string { s := sha256.Sum256(v); return hex.EncodeToString(s[:]) }
-
-// Discover identifies a worktree without putting absolute paths on the wire.
-// IDs are stable for the lifetime of the local repository/worktree and must be
-// admitted by the service; the hash is an identifier, never authorization.
-func Discover(ctx context.Context, cwd string) (string, Context, error) {
-	var c Context
-	raw, err := git(ctx, cwd, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return "", c, err
-	}
-	root := strings.TrimSpace(string(raw))
-	common, err := git(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return "", c, err
-	}
-	c.RepoID = digest(bytes.TrimSpace(common))
-	c.WorktreeID = digest([]byte(root))
-	raw, err = git(ctx, root, "rev-parse", "HEAD")
-	if err != nil {
-		return "", c, err
-	}
-	c.BaseSHA = strings.TrimSpace(string(raw))
-	raw, err = git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil {
-		c.Detached = true
-	} else {
-		c.Branch = strings.TrimSpace(string(raw))
-	}
-	raw, err = git(ctx, root, "status", "--porcelain", "-uno")
-	if err != nil {
-		return "", c, err
-	}
-	c.Dirty = len(raw) > 0
-	return root, c, nil
+	return nil, nil
 }
 
-// Scan returns a complete eligible manifest. Exclusion is deliberate; any
-// unexpected read failure aborts the entire generation instead of deleting rows.
-// Only tracked paths are eligible unless an untracked path is expressly named.
+func sameFile(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.Mode() == b.Mode() && a.ModTime().Equal(b.ModTime())
+}
+
+// Compare raw worktree bytes to the index without running checkout filters
+// or external diff drivers. This also catches assume-unchanged edits.
+func matchesBlob(oid string, b []byte) bool {
+	var h hash.Hash
+	switch len(oid) {
+	case 40:
+		h = sha1.New() // Git object identity only. The wire always uses SHA-256.
+	case 64:
+		h = sha256.New()
+	default:
+		return false
+	}
+	fmt.Fprintf(h, "blob %d\x00", len(b))
+	h.Write(b)
+	return hex.EncodeToString(h.Sum(nil)) == oid
+}
+
+// Scan returns all eligible bytes, or nothing if the inventory changed during
+// the read. A partial scan must never be mistaken for a set of deletions.
 func Scan(ctx context.Context, root string, untracked []string) ([]File, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	confined, err := os.OpenRoot(root)
+	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, ErrScan
 	}
-	defer confined.Close()
-	raw, err := git(ctx, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	defer dir.Close()
+	items, err := inventory(ctx, root, dir, untracked)
 	if err != nil {
 		return nil, err
-	}
-	tracked, err := git(ctx, root, "ls-files", "-z", "--cached")
-	if err != nil {
-		return nil, err
-	}
-	allowed := map[string]bool{}
-	for _, p := range strings.Split(string(tracked), "\x00") {
-		allowed[p] = true
-	}
-	for _, p := range untracked {
-		allowed[p] = true
-	}
-	ignoredRaw, err := gitInput(ctx, root, raw, true, "check-ignore", "--no-index", "-z", "--stdin")
-	if err != nil {
-		return nil, err
-	}
-	ignored := map[string]bool{}
-	for _, p := range strings.Split(string(ignoredRaw), "\x00") {
-		ignored[p] = true
-	}
-	dirtyRaw, err := git(ctx, root, "diff", "--name-only", "-z", "HEAD", "--")
-	if err != nil {
-		return nil, err
-	}
-	dirty := map[string]bool{}
-	for _, p := range strings.Split(string(dirtyRaw), "\x00") {
-		dirty[p] = true
-	}
-	trackedSet := map[string]bool{}
-	for _, p := range strings.Split(string(tracked), "\x00") {
-		trackedSet[p] = true
-	}
-
-	scrub, err := redact.New([]byte("code-snapshot-exclusion-policy-v1-0001"))
-	if err != nil {
-		return nil, ErrScan
 	}
 	result := []File{}
-	seen := map[string]bool{}
 	total := 0
-	for _, p := range strings.Split(string(raw), "\x00") {
-		if p == "" || seen[p] || !allowed[p] {
-			continue
-		}
-		seen[p] = true
-		if len(seen) > MaxFiles {
+	for _, item := range items {
+		if ctx.Err() != nil {
 			return nil, ErrScan
 		}
-		if !safePath(p) {
-			continue
-		}
-		if ignored[p] {
-			continue
-		}
-
-		full := filepath.Join(root, filepath.FromSlash(p))
-		resolved, e := filepath.EvalSymlinks(full)
-		if os.IsNotExist(e) {
-			continue
-		}
-		if e != nil {
+		f, err := dir.OpenFile(filepath.FromSlash(item.path), readFlags, 0)
+		if err != nil {
 			return nil, ErrScan
 		}
-		if resolved != full {
-			continue
-		} // refuse every symlink, including parent components
-		st, e := os.Lstat(full)
-		if os.IsNotExist(e) {
-			continue
-		}
-		if e != nil {
+		opened, err := f.Stat()
+		if err != nil || !sameFile(item.info, opened) {
+			f.Close()
 			return nil, ErrScan
 		}
-		if !st.Mode().IsRegular() || st.Size() > MaxFileBytes {
+		// A hard link can alias a file outside the checkout, even under os.Root.
+		if !singleLink(f, opened) {
+			f.Close()
 			continue
 		}
-		f, e := confined.Open(filepath.FromSlash(p))
-		if e != nil {
-			return nil, ErrScan
-		}
-		b, e := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+		b, readErr := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
 		after, statErr := f.Stat()
 		f.Close()
-		if statErr != nil || !os.SameFile(st, after) || st.Size() != after.Size() || !st.ModTime().Equal(after.ModTime()) {
+		if readErr != nil || statErr != nil || !sameFile(item.info, after) || int64(len(b)) != item.info.Size() {
 			return nil, ErrScan
-		}
-		if e != nil {
-			return nil, ErrScan
-		}
-		if len(b) > MaxFileBytes || bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
-			continue
-		}
-		clean, _ := scrub.Text(string(b))
-		if clean != string(b) {
-			continue
 		}
 		total += len(b)
 		if total > MaxSnapshotBytes {
 			return nil, ErrScan
 		}
-		result = append(result, File{Path: p, SHA256: digest(b), Content: string(b), Dirty: dirty[p] || !trackedSet[p]})
+		if !textFile(b) || sensitive(string(b)) {
+			continue
+		}
+		result = append(result, File{
+			Path: item.path, SHA256: digest(b), Content: string(b),
+			Dirty: item.dirty || !matchesBlob(item.oid, b),
+		})
+	}
+	final, err := inventory(ctx, root, dir, untracked)
+	if err != nil || len(final) != len(items) {
+		return nil, ErrScan
+	}
+	for i, a := range items {
+		b := final[i]
+		if a.path != b.path || a.oid != b.oid || a.dirty != b.dirty || !sameFile(a.info, b.info) {
+			return nil, ErrScan
+		}
 	}
 	return result, nil
 }
-func safePath(p string) bool {
-	if p == "" || strings.Contains(p, "\\") || filepath.IsAbs(p) || filepath.ToSlash(filepath.Clean(p)) != p || p == ".." || strings.HasPrefix(p, "../") {
+
+func textFile(b []byte) bool {
+	if !utf8.Valid(b) {
 		return false
 	}
-	for _, part := range strings.Split(strings.ToLower(p), "/") {
-		if part == ".git" || part == ".env" || strings.HasPrefix(part, ".env.") || part == "credentials" || part == "secrets" || strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".key") {
+	for _, c := range b {
+		if c < 32 && c != '\n' && c != '\r' && c != '\t' && c != '\f' {
 			return false
 		}
 	}

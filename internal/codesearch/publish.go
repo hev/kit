@@ -6,123 +6,279 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	"github.com/hev/kit/internal/platformops"
 )
 
-// Publisher keeps at most 32 opaque generation counters and manifest hashes.
-// Changed content is sent only when the full eligible manifest changes; a
-// heartbeat refreshes unchanged snapshots before their bounded TTL expires.
+const (
+	snapshotTTL  = 15 * time.Minute
+	refreshAfter = 2 * time.Minute
+)
+
 type Publisher struct {
-	Client   Client
-	StateDir string
+	Client     Client
+	StateDir   string
+	ConfigPath string
 }
-type publicationState struct {
+
+type snapshot struct {
+	Version    int     `json:"version"`
+	Context    Scope   `json:"context"`
+	BaseSHA    string  `json:"base_sha"`
+	Branch     *string `json:"branch"`
+	SessionID  string  `json:"session_id,omitempty"`
+	Files      []File  `json:"files"`
+	Complete   bool    `json:"complete"`
+	Withdraw   bool    `json:"withdraw,omitempty"`
+	Generation uint64  `json:"generation"`
+	ObservedAt int64   `json:"observed_at"`
+	ExpiresAt  int64   `json:"expires_at"`
+}
+
+type acknowledgement struct {
+	Version    int    `json:"version"`
 	Generation uint64 `json:"generation"`
-	Digest     string `json:"digest"`
-	Sent       int64  `json:"sent"`
+	Accepted   *int   `json:"accepted_files"`
+}
+
+// A single durable high-water mark permits pruning expired and withdrawn
+// contexts without ever reusing a generation. The receipt retains only what a
+// withdrawal needs, even if the checkout is no longer accessible.
+type ledger struct {
+	Generation uint64             `json:"generation"`
+	Active     map[string]receipt `json:"active"`
+}
+
+type receipt struct {
+	Context     Scope  `json:"context"`
+	BaseSHA     string `json:"base_sha"`
+	RootHash    string `json:"root_hash"`
+	Destination string `json:"destination"`
+	Owner       string `json:"owner"`
+	Digest      string `json:"digest"`
+	Attempt     int64  `json:"attempt"`
+}
+
+func (p Publisher) ledgerPath() string { return filepath.Join(p.StateDir, "generations.json") }
+
+func (p Publisher) load() (*ledger, error) {
+	l := &ledger{Active: make(map[string]receipt)}
+	b, err := readBounded(p.ledgerPath(), 128<<10)
+	if os.IsNotExist(err) {
+		return l, nil
+	}
+	if err != nil || json.Unmarshal(b, l) != nil || l.Active == nil || len(l.Active) > 2*maxWorktrees || l.Generation == 0 {
+		return nil, ErrUnavailable
+	}
+	for id, r := range l.Active {
+		if !r.Context.valid() || !objectID(r.BaseSHA) || id != r.id() || !objectID(r.Owner) {
+			return nil, ErrUnavailable
+		}
+		if time.Since(time.Unix(r.Attempt, 0)) >= snapshotTTL {
+			delete(l.Active, id)
+		}
+	}
+	return l, nil
+}
+
+func (r receipt) id() string {
+	raw, _ := json.Marshal(r.Context)
+	return digest(append(raw, r.Destination...))
+}
+
+func (p Publisher) save(l *ledger) error {
+	raw, err := json.Marshal(l)
+	if err != nil || platformops.WriteFileAtomic(p.ledgerPath(), raw, 0600) != nil {
+		return ErrUnavailable
+	}
+	return nil
 }
 
 func (p Publisher) Cycle(ctx context.Context, cfg Config) error {
 	if !cfg.Enabled {
 		return nil
 	}
-	if cfg.WorkspaceID == "" || cfg.HostID == "" || len(cfg.Worktrees) > 32 {
+	if !validID(cfg.WorkspaceID) || !validID(cfg.HostID) || len(cfg.Worktrees) > maxWorktrees {
+		return errPolicy
+	}
+	if platformops.MkdirAll(p.StateDir, 0700) != nil {
 		return ErrUnavailable
 	}
-	if e := os.MkdirAll(p.StateDir, 0700); e != nil {
-		return ErrUnavailable
-	}
-	release, e := platformops.LockPath(filepath.Join(p.StateDir, "publish.lock"), true)
-	if e != nil {
+	release, err := platformops.LockPath(filepath.Join(p.StateDir, "publish.lock"), true)
+	if err != nil {
 		return ErrUnavailable
 	}
 	defer release()
-	statePath := filepath.Join(p.StateDir, "generations.json")
-	states := map[string]publicationState{}
-	if b, e := os.ReadFile(statePath); e == nil {
-		if len(b) > 32768 || json.Unmarshal(b, &states) != nil {
-			return ErrUnavailable
-		}
-	} else if !os.IsNotExist(e) {
-		return ErrUnavailable
+	l, err := p.load()
+	if err != nil {
+		return err
 	}
-	if len(states) > 32 {
-		return ErrUnavailable
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	// A user may run multiple configurations against the same gateway
+	// under one HOME. Keep one sequence and lock, but only let the owner
+	// retire its own entries. An atomic config rewrite preserves ownership.
+	configPath, err := filepath.Abs(p.ConfigPath)
+	if err != nil {
+		return errPolicy
 	}
-	active := map[string]bool{}
+	owner := digest([]byte(configPath))
+	destination := digest([]byte(p.Client.Endpoint))
+	owned := func(r receipt) bool {
+		return r.Owner == owner && r.Destination == destination &&
+			r.Context.WorkspaceID == cfg.WorkspaceID && r.Context.HostID == cfg.HostID
+	}
+	withdraw := make(map[string]bool)
 	for _, w := range cfg.Worktrees {
-		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		e = p.one(ctx, cfg, w, states, active, statePath)
-		cancel()
-		if e != nil {
-			return e
+		if w.Withdraw {
+			withdraw[digest([]byte(w.Root))] = true
 		}
 	}
-	// Removed entries must be explicitly withdrawn before removing config; never
-	// prune a counter that could allow a generation replay for the same context.
-	return nil
+
+	// Revocation does not require a readable Git directory or any file bytes.
+	// Always drain explicit withdrawals before attempting potentially slow scans.
+	var failure error
+	for _, r := range l.Active {
+		if !owned(r) {
+			continue
+		}
+		if cfg.NoUpload || withdraw[r.RootHash] {
+			if err := p.withdraw(ctx, cfg, l, r); err != nil {
+				failure = err
+			}
+		}
+	}
+	if cfg.NoUpload {
+		return failure
+	}
+
+	entries, err := cfg.bindings(ctx)
+	if err != nil {
+		return err
+	}
+	// A removed or rebound entry can only withdraw from its original target.
+	active := make(map[Scope]bool)
+	for _, entry := range entries {
+		active[entry.Scope] = true
+	}
+	for _, r := range l.Active {
+		if owned(r) && !active[r.Context] && !withdraw[r.RootHash] {
+			if err := p.withdraw(ctx, cfg, l, r); err != nil {
+				failure = err
+			}
+		}
+	}
+	for _, entry := range entries {
+		if entry.Withdraw {
+			continue
+		}
+		r := receipt{
+			Context: entry.Scope, BaseSHA: entry.Local.BaseSHA, RootHash: digest([]byte(entry.Root)),
+			Destination: destination, Owner: owner,
+		}
+		if old, ok := l.Active[r.id()]; ok && !owned(old) {
+			failure = errPolicy
+			continue
+		}
+		if err := p.one(ctx, cfg, entry, l, r); err != nil {
+			// A scan failure leaves the previous generation visible until expiry
+			// and never prevents independent worktrees from making progress.
+			failure = err
+		}
+	}
+	return failure
 }
-func (p Publisher) one(ctx context.Context, cfg Config, w Worktree, states map[string]publicationState, active map[string]bool, statePath string) error {
-	root, local, e := Discover(ctx, w.Root)
-	if e != nil {
-		return e
+
+func (p Publisher) withdraw(ctx context.Context, cfg Config, l *ledger, r receipt) error {
+	req := snapshot{Version: 1, Context: r.Context, BaseSHA: r.BaseSHA, Complete: true, Withdraw: true, Files: []File{}}
+	return p.send(ctx, cfg, l, r, req, "")
+}
+
+func (p Publisher) one(ctx context.Context, cfg Config, entry binding, l *ledger, r receipt) error {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	files, err := Scan(ctx, entry.Root, entry.Untracked)
+	if err != nil {
+		return err
 	}
-	if w.RepoID != "" {
-		local.RepoID = w.RepoID
+	// Opaque keys do not necessarily match a provider pattern. Exclude
+	// the actual credential even when it appears as an unlabelled literal.
+	if p.Client.Key == "" || p.Client.containsKey(entry.Scope.WorkspaceID, entry.Scope.RepoID, entry.Scope.HostID,
+		entry.Scope.WorktreeID, entry.SessionID, entry.Local.Branch) {
+		return ErrUnavailable
 	}
-	if w.WorktreeID != "" {
-		local.WorktreeID = w.WorktreeID
-	}
-	id := digest([]byte(cfg.WorkspaceID + "\x00" + cfg.HostID + "\x00" + local.RepoID + "\x00" + local.WorktreeID))
-	active[id] = true
-	old := states[id]
-	files := []File{}
-	withdrawal := w.Withdraw || cfg.NoUpload
-	if !withdrawal {
-		files, e = Scan(ctx, root, w.Untracked)
-		if e != nil {
-			return e
+	eligible := files[:0]
+	for _, file := range files {
+		if !p.Client.containsKey(file.Content, file.Path) {
+			eligible = append(eligible, file)
 		}
 	}
-	manifest, _ := json.Marshal(struct {
-		Context  Context
-		Files    []File
-		Withdraw bool
-	}{local, files, withdrawal})
+	current, err := cfg.resolve(ctx, entry.Worktree)
+	if err != nil || entry.Local != current.Local || entry.Scope != current.Scope {
+		return ErrScan
+	}
+	req := snapshot{
+		Version: 1, Context: entry.Scope, BaseSHA: entry.Local.BaseSHA, SessionID: entry.SessionID,
+		Files: eligible, Complete: true,
+	}
+	if !entry.Local.Detached {
+		req.Branch = &entry.Local.Branch
+	}
+	manifest, err := json.Marshal(req)
+	if err != nil || len(manifest) > MaxSnapshotBytes {
+		return ErrScan
+	}
 	hash := digest(manifest)
-	if old.Digest == hash && time.Now().Unix()-old.Sent < 120 {
+	old, ok := l.Active[r.id()]
+	if age := time.Since(time.Unix(old.Attempt, 0)); ok && old.Digest == hash && old.RootHash == r.RootHash && age >= 0 && age < refreshAfter {
 		return nil
 	}
-	if len(states) >= 32 && old.Generation == 0 {
-		return errors.New("code publication state capacity reached")
+	if !ok && len(l.Active) >= 2*maxWorktrees {
+		return errors.New("code publication receipt limit reached")
 	}
-	generation := old.Generation + 1
-	if generation == 0 {
-		return ErrUnavailable
+	if err := p.send(ctx, cfg, l, r, req, hash); err != nil {
+		return err
 	}
-	// Reserve durably before sending: a lost acknowledgement never replays a
-	// generation. Failed writes leave the server's preceding snapshot intact.
-	states[id] = publicationState{Generation: generation, Digest: old.Digest, Sent: old.Sent}
-	b, _ := json.Marshal(states)
-	if platformops.WriteFileAtomic(statePath, b, 0600) != nil {
-		return ErrUnavailable
-	}
-	now := time.Now().UTC()
-	var branch any
-	if !local.Detached {
-		branch = local.Branch
-	}
-	request := map[string]any{"version": 1, "context": map[string]string{"workspace_id": cfg.WorkspaceID, "repo_id": local.RepoID, "host_id": cfg.HostID, "worktree_id": local.WorktreeID}, "base_sha": local.BaseSHA, "branch": branch, "generation": generation, "observed_at": now.Unix(), "expires_at": now.Add(15 * time.Minute).Unix(), "files": files, "complete": true, "withdraw": withdrawal}
-
-	if p.Client.Post(ctx, "/v2/git/snapshots", request, nil) != nil {
-		return ErrUnavailable
-	}
-	states[id] = publicationState{generation, hash, now.Unix()}
-	b, _ = json.Marshal(states)
-	if platformops.WriteFileAtomic(statePath, b, 0600) != nil {
-		return ErrUnavailable
+	if entry.SessionID != "" {
+		// Enrolled sessions count even if they never invoke search.
+		Record(p.StateDir, entry.SessionID, Counters{Publications: 1})
 	}
 	return nil
+}
+
+func (p Publisher) send(ctx context.Context, cfg Config, l *ledger, r receipt, req snapshot, hash string) error {
+	if p.ConfigPath != "" {
+		// A no-upload or withdrawal written while the scan ran wins.
+		current, err := Load(p.ConfigPath)
+		if err != nil || !reflect.DeepEqual(current, cfg) {
+			return errPolicy
+		}
+	}
+	if ctx.Err() != nil || l.Generation == ^uint64(0) {
+		return ErrUnavailable
+	}
+	// Reserve before I/O. Clear the old digest on any ambiguous outcome so
+	// reverting bytes after a lost acknowledgement cannot suppress a repair.
+	l.Generation++
+	now := time.Now()
+	req.Generation, req.ObservedAt, req.ExpiresAt = l.Generation, now.Unix(), now.Add(snapshotTTL).Unix()
+	r.Attempt, r.Digest = req.ObservedAt, ""
+	l.Active[r.id()] = r
+	if err := p.save(l); err != nil {
+		return err
+	}
+	var ack acknowledgement
+	if p.Client.Post(ctx, "/v2/git/snapshots", req, &ack) != nil ||
+		ack.Version != 1 || ack.Generation != req.Generation || ack.Accepted == nil || *ack.Accepted != len(req.Files) {
+		return ErrUnavailable
+	}
+	if req.Withdraw {
+		delete(l.Active, r.id())
+	} else {
+		r.Digest = hash
+		l.Active[r.id()] = r
+	}
+	return p.save(l)
 }

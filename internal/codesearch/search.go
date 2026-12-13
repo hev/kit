@@ -3,8 +3,8 @@ package codesearch
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 type Selection struct {
@@ -18,62 +18,61 @@ type Selection struct {
 	History  bool   `json:"history,omitempty"`
 }
 
+var ErrSelection = errors.New("invalid or contradictory code search filters")
+
 func (s Selection) Validate() error {
 	if s.Scope != "" && s.Scope != "worktree" && s.Scope != "workspace" {
-		return errors.New("scope must be worktree or workspace")
+		return ErrSelection
 	}
-	if s.Scope == "workspace" && (s.Branch != "" || s.Commit != "") {
-		return errors.New("committed selection requires current repository scope")
+	if s.Repo != "" && !validRepo(s.Repo) {
+		return ErrSelection
 	}
-	if s.Branch != "" && s.Commit != "" {
-		return errors.New("branch and commit contradict")
-	}
-	if (s.Branch != "" || s.Commit != "" || s.History) && (s.Worktree != "" || s.Host != "" || s.Agent != "") {
-		return errors.New("committed selection contradicts live worktree filters")
-	}
-	if s.History && (s.Branch != "" || s.Commit != "" || s.Scope == "workspace") {
-		return errors.New("history contradicts branch, commit or workspace scope")
-	}
-	if s.Commit != "" {
-		if len(s.Commit) != 40 && len(s.Commit) != 64 {
-			return errors.New("commit requires a full object ID")
+	for _, id := range []string{s.Host, s.Worktree, s.Agent} {
+		if id != "" && !validID(id) {
+			return ErrSelection
 		}
-		for _, c := range s.Commit {
-			if !strings.ContainsRune("0123456789abcdef", c) {
-				return errors.New("commit requires a full object ID")
-			}
-		}
+	}
+	if s.Branch != "" && (!validBranch(s.Branch) || s.Commit != "" || s.History) ||
+		s.Commit != "" && (!objectID(s.Commit) || s.History) {
+		return ErrSelection
+	}
+	if s.committed() && (s.Scope == "workspace" || s.Worktree != "" || s.Host != "" || s.Agent != "") {
+		return ErrSelection
 	}
 	return nil
 }
 
-// Match only accepts an explicitly configured root. No parent/repo fallback.
-func Match(ctx context.Context, cfg Config, cwd string) (Worktree, Context, error) {
-	root, c, err := Discover(ctx, cwd)
-	if err != nil {
-		return Worktree{}, c, err
+func (s Selection) committed() bool { return s.Branch != "" || s.Commit != "" || s.History }
+
+func (s Selection) intersects(scope Scope) bool {
+	return (s.Repo == "" || s.Repo == scope.RepoID) &&
+		(s.Worktree == "" || s.Worktree == scope.WorktreeID) && (s.Host == "" || s.Host == scope.HostID)
+}
+
+type searchRequest struct {
+	Version int    `json:"version"`
+	Context Scope  `json:"context"`
+	Query   string `json:"query"`
+	Mode    string `json:"mode"`
+	TopK    int    `json:"top_k"`
+	Selection
+}
+
+func (c Client) Search(ctx context.Context, scope Scope, s Selection, query string) (Results, error) {
+	if s.Scope == "" {
+		s.Scope = "worktree"
 	}
-	if cfg.WorkspaceID == "" || cfg.HostID == "" {
-		return Worktree{}, c, ErrUnavailable
+	if !scope.valid() || s.Validate() != nil || s.Scope == "worktree" && !s.intersects(scope) {
+		return Results{}, ErrSelection
 	}
-	for _, w := range cfg.Worktrees {
-		abs, e := filepath.Abs(w.Root)
-		if e != nil {
-			continue
-		}
-		abs, e = filepath.EvalSymlinks(abs)
-		if e != nil {
-			continue
-		}
-		if root == abs && !w.Withdraw {
-			if w.RepoID != "" {
-				c.RepoID = w.RepoID
-			}
-			if w.WorktreeID != "" {
-				c.WorktreeID = w.WorktreeID
-			}
-			return w, c, nil
-		}
+	if len(query) > 4096 || strings.TrimSpace(query) == "" || !utf8.ValidString(query) || sensitive(query) ||
+		c.containsKey(query, s.Repo, s.Host, s.Worktree, s.Agent, s.Branch, scope.WorkspaceID, scope.HostID, scope.WorktreeID, scope.RepoID) {
+		return Results{}, errors.New("invalid or sensitive code search query")
 	}
-	return Worktree{}, c, ErrUnavailable
+	req := searchRequest{Version: 1, Context: scope, Query: query, Mode: "lexical", TopK: 10, Selection: s}
+	var result Results
+	if c.Post(ctx, "/v2/git/search", req, &result) != nil || !result.valid(req) {
+		return Results{}, ErrUnavailable
+	}
+	return result, nil
 }

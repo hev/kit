@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -103,5 +104,71 @@ func TestSnapshotRefusesSecretContentAndLinksButKeepsSameContentPaths(t *testing
 	files, e = Scan(context.Background(), d, nil)
 	if e != nil || len(files) != 1 || files[0].Path != "two.go" {
 		t.Fatal("deletion must retain identical surviving path")
+	}
+}
+
+func TestLayerIneligiblePathsAndBytesNeverPoisonEligiblePeers(t *testing.T) {
+	d := repo(t)
+	put(t, d, "keep.txt", "exact bytes\r\n")
+	put(t, d, ".gitignore", "forced.txt\n")
+	put(t, d, "forced.txt", "force-added but ignored\n")
+	put(t, d, "large.txt", strings.Repeat("a", MaxFileBytes+1))
+	put(t, d, "control.bin", "hello\x01world")
+	put(t, d, "invalid.bin", "\xff\xfe")
+	put(t, d, "ordinary.txt", "token = \"synthetic-demo\"\n")
+	put(t, d, "opaque.txt", "sk-"+strings.Repeat("v", 20))
+	put(t, d, "gh.txt", "gho_test")
+	outside := t.TempDir()
+	put(t, outside, "plain.txt", "outside\n")
+	if err := os.Link(filepath.Join(outside, "plain.txt"), filepath.Join(d, "hard.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(d, "parent"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, d, "parent/plain.txt", "inside\n")
+	runGit(t, d, "add", "-f", ".")
+	runGit(t, d, "commit", "-m", "synthetic")
+	if err := os.Rename(filepath.Join(d, "parent"), filepath.Join(d, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(d, "parent")); err != nil {
+		t.Fatal(err)
+	}
+	items, err := Scan(context.Background(), d, []string{"../plain.txt", "renamed/*"})
+	if err != nil || len(items) != 2 || items[0].Path != ".gitignore" || items[1].Path != "keep.txt" || items[1].Content != "exact bytes\r\n" {
+		t.Fatal("a forbidden path escaped or an eligible file was lost")
+	}
+	for _, path := range []string{".ssh/test", ".AWS/config", "id_ed25519", ".netrc", ".npmrc", "x/ID_RSA", "x/Target/index", "a/vendor/b", "node_modules/app", "foo/.ENVrc", "my-credentials.txt", "a/secret.json", "x:y", "bad\nname", "a//b", "file.PEM", "x.KEY", ".", strings.Repeat("x", 1025)} {
+		if safePath(path) {
+			t.Fatal("gateway-ineligible path was admitted")
+		}
+	}
+}
+
+func TestLinkedCheckoutsShareRepoIdentityOnlyAndPreserveDetachedState(t *testing.T) {
+	ctx := context.Background()
+	d := committedRepo(t)
+	b := filepath.Join(t.TempDir(), "b")
+	runGit(t, d, "worktree", "add", "--detach", b)
+	_, aID, err := Discover(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, bID, err := Discover(ctx, b)
+	if err != nil || aID.RepoID != bID.RepoID || aID.WorktreeID == bID.WorktreeID ||
+		aID.BaseSHA != bID.BaseSHA || !bID.Detached || bID.Branch != "" {
+		t.Fatal("linked worktree identity or detached metadata drifted")
+	}
+	runGit(t, b, "update-index", "--assume-unchanged", "code.go")
+	put(t, b, "code.go", "uncommitted\n")
+	files, err := Scan(ctx, b, nil)
+	if err != nil || len(files) != 1 || !files[0].Dirty || files[0].Content != "uncommitted\n" {
+		t.Fatal("working bytes must shadow stale index metadata")
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if files, err := Scan(cancelled, b, nil); err == nil || files != nil {
+		t.Fatal("a cancelled inventory must not describe a deletion")
 	}
 }

@@ -21,19 +21,28 @@ type Client struct {
 	HTTP          *http.Client
 }
 
+func (c Client) containsKey(values ...string) bool {
+	for _, value := range values {
+		if c.Key != "" && strings.Contains(value, c.Key) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c Client) Post(ctx context.Context, route string, in, out any) error {
 	u, e := url.Parse(c.Endpoint)
-	if e != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Host == "" {
+	if e != nil || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" {
 		return ErrUnavailable
 	}
 	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
 		return ErrUnavailable
 	}
-	if c.Key == "" {
+	if strings.TrimSpace(c.Key) == "" || c.Key == "local" || strings.Contains(c.Key, "://") || len(c.Key) > 4096 {
 		return ErrUnavailable
 	}
 	data, e := json.Marshal(in)
-	if e != nil || len(data) > 16<<20 {
+	if e != nil || len(data) > MaxSnapshotBytes {
 		return ErrUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -58,10 +67,15 @@ func (c Client) Post(ctx context.Context, route string, in, out any) error {
 		return ErrUnavailable
 	}
 	b, e := io.ReadAll(io.LimitReader(resp.Body, MaxSnapshotBytes+1))
-	if e != nil || len(b) > MaxSnapshotBytes {
+	if e != nil || len(b) > MaxSnapshotBytes || bytes.Contains(b, []byte(c.Key)) {
 		return ErrUnavailable
 	}
-	if out != nil && json.Unmarshal(b, out) != nil {
+	if out == nil {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if dec.Decode(out) != nil || dec.Decode(new(any)) != io.EOF {
 		return ErrUnavailable
 	}
 	return nil
