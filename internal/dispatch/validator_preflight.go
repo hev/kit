@@ -39,16 +39,16 @@ func preflightHosts(c Config, source, target string) *PreflightIssue {
 		return &PreflightIssue{PreflightNoHost, "no [validation].host is configured", "set [validation].host, or name one with `hev dispatch validate SOURCE/NAME --validator-host TARGET`"}
 	}
 	if err := c.SelectedWorkspace.RequireHost(target); err != nil {
-		return &PreflightIssue{PreflightHostScope, fmt.Sprintf("validator host %q is outside the selected workspace", target), "pick a validator host that is a member of the workspace, or have the operator add it to the workspace"}
+		return &PreflightIssue{PreflightHostScope, err.Error(), "pick a validator host that is a member of the workspace, or have the operator add it to the workspace"}
 	}
 	if source != "" {
 		if err := c.SelectedWorkspace.RequireHost(source); err != nil {
-			return &PreflightIssue{PreflightHostScope, fmt.Sprintf("source host %q is outside the selected workspace", source), "run validate from the workspace that owns the run"}
+			return &PreflightIssue{PreflightHostScope, err.Error(), "run validate from the workspace that owns the run"}
 		}
 	}
 	h, ok := c.Hosts[target]
 	if !ok {
-		return &PreflightIssue{PreflightUnknownHost, fmt.Sprintf("validator host %q is not a configured dispatch host", target), "name a host listed by `hev dispatch hosts`"}
+		return &PreflightIssue{PreflightUnknownHost, fmt.Sprintf("unknown validation host %q: not a configured dispatch host", target), "name a host listed by `hev dispatch hosts`"}
 	}
 	if h.OS == "windows" {
 		return &PreflightIssue{PreflightWindowsHost, fmt.Sprintf("validator host %q is Windows, which validation does not support", target), "choose a Linux or macOS validator host"}
@@ -58,7 +58,7 @@ func preflightHosts(c Config, source, target string) *PreflightIssue {
 		if ok {
 			same := source == target || (parent.Local && h.Local) || (parent.SSH != "" && parent.SSH == h.SSH)
 			if same && !c.Validation.AllowSameHost {
-				return &PreflightIssue{PreflightSameHost, fmt.Sprintf("validator host %q is the implementer's host", target), "choose a different validator host; same-host validation is an explicit operator opt-in ([validation].allow_same_host)"}
+				return &PreflightIssue{PreflightSameHost, fmt.Sprintf("validation requires a separate host: %q is the implementer's host", target), "choose a different validator host; same-host validation is an explicit operator opt-in ([validation].allow_same_host)"}
 			}
 		}
 	}
