@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/hev/kit/internal/kitdocs"
 )
 
 const (
@@ -20,7 +22,7 @@ const (
 
 type docsArgs struct {
 	Site   string `json:"site"`   // kit (default) | layer | mind
-	Action string `json:"action"` // index | read
+	Action string `json:"action"` // guide | index | read
 	Page   string `json:"page"`   // slug or path, e.g. "dispatch" or "/docs/dispatch.md"
 }
 
@@ -45,8 +47,8 @@ func (t *Toolset) docsTool() Tool {
 	return Tool{
 		Spec: FunctionSpec{
 			Name:        "hev_docs",
-			Description: "Fetch documentation from hevkit.com/docs (site=kit, default), hevlayer.com/docs (site=layer), or hevmind.com (site=mind, for questions about the creator, company, brand, or writing). action=index reads llms.txt; action=read with page reads a specific slug or path from llms.txt.",
-			Parameters:  schema(`{"type":"object","properties":{"site":{"type":"string","enum":["kit","layer","mind"]},"action":{"type":"string","enum":["index","read"]},"page":{"type":"string"}},"required":["action"]}`),
+			Description: "Use action=guide for the built-in offline Kit task guide. Fetch documentation from hevkit.com/docs (site=kit, default), hevlayer.com/docs (site=layer), or hevmind.com (site=mind, for questions about the creator, company, brand, or writing). action=index reads llms.txt; action=read with page reads a specific slug or path from llms.txt.",
+			Parameters:  schema(`{"type":"object","properties":{"site":{"type":"string","enum":["kit","layer","mind"]},"action":{"type":"string","enum":["guide","index","read"]},"page":{"type":"string"}},"required":["action"]}`),
 		},
 		Timeout: 20 * time.Second,
 		Run: func(ctx context.Context, raw json.RawMessage) ToolResult {
@@ -68,6 +70,17 @@ func (t *Toolset) docsTool() Tool {
 			}
 			var target string
 			switch a.Action {
+			case "guide":
+				if siteName != "kit" || a.Page != "" {
+					return ToolResult{Content: "hev_docs: guide takes no page and is only available for Kit", IsError: true, Card: card}
+				}
+				guide, err := kitdocs.Read()
+				if err != nil {
+					return ToolResult{Content: err.Error(), IsError: true, Card: card}
+				}
+				card.OK = true
+				card.Summary = "Offline Kit task guide"
+				return ToolResult{Content: guide, Card: card}
 			case "index", "":
 				card.Action = prefix + "index"
 				target = llms

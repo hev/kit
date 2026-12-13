@@ -27,6 +27,21 @@ setup). With Git and Go 1.26+:
 go install github.com/hev/kit/cmd/hev@latest   # or @main for edge
 ```
 
+## Explore Kit offline
+
+Run `hev ask` from any directory to find the right command for a task.
+The guide and selected public docs travel with the binary. You can read
+them before setup, without signing in or connecting to a network.
+
+```sh
+hev ask tree             # list the bundled topics
+hev ask grep "order"     # rank topics by keyword
+hev ask cat dispatch     # read a topic by its exact name
+```
+
+Use `hev COMMAND --help` for the flags in your build. On older builds
+without `hev ask`, start with `hev --help`.
+
 ## Five-minute quickstart
 
 Start the capture daemon and local dashboard, then check status:
