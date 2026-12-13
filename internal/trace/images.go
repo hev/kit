@@ -29,8 +29,13 @@ type Image struct {
 	// Empty means the bytes are in the capturing host's blob store.
 	Skipped string `json:"skipped,omitempty"`
 
-	data []byte
+	data    []byte
+	created bool
 }
+
+// NewlyCaptured is true only in the capture pass that created the blob.
+// This evidence is never serialized or reconstructed from archive rows.
+func (im Image) NewlyCaptured() bool { return im.created && im.Stored() }
 
 // Images is a block's pictures. On Layer it travels as a JSON string
 // attribute, as skill loads do, so it reads back from either form.
@@ -211,10 +216,12 @@ func CaptureImages(turns []Turn, c *ImageCapture) (ImageStats, error) {
 				default:
 					if _, created, err := c.Store.Put(data); err != nil {
 						if !errors.Is(err, blob.ErrTooLarge) && !errors.Is(err, blob.ErrUnsupported) {
-							return st, fmt.Errorf("store image %s: %w", im.SHA256, err)
+							im.Skipped = "image store unavailable"
+						} else {
+							im.Skipped = err.Error()
 						}
-						im.Skipped = err.Error()
 					} else if created {
+						im.created = true
 						st.Created++
 					}
 				}

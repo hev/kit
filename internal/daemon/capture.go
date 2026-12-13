@@ -159,6 +159,11 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 	if primary.Kit != nil {
 		logger.Info("signed in to hevmind.com service: capturing to the hevmind.com service API through a local outbox", "team", cfg.Kit.TeamSlug, "archive", primary.Files.Dir(), "outbox", primary.Kit.Outbox.Dir())
 		drainer = &kitcapture.Drainer{Outbox: primary.Kit.Outbox, Client: KitClient(cfg.Kit), Logger: logger, Interval: cfg.ScanInterval, Requeue: primary.Kit.Requeue}
+		if cfg.SyncImages && cfg.CaptureImages && primary.Images != nil && !primary.Images.Off && primary.Images.Store != nil {
+			runImages := primary.Kit.Outbox.EnableImageSync(primary.Images.Store)
+			workers.Add(1)
+			go func() { defer workers.Done(); runImages(ctx, drainer.Client) }()
+		}
 		primary.Kit.Outbox.Logger = logger
 		primary.Kit.Outbox.Notify = drainer.Kick
 		finishScan = primary.Kit.Outbox.BeginScan()

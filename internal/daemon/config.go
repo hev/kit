@@ -71,9 +71,11 @@ type Config struct {
 	CaptureToolContent          bool
 	// CaptureImages keeps the bytes of images in transcripts in the host's
 	// blob store under the archive directory ([capture] images;
-	// HEVD_CAPTURE_IMAGES wins). On by default: the bytes never leave the
-	// host. Off still writes each image's marker and metadata.
+	// HEVD_CAPTURE_IMAGES wins). On by default. Off still writes markers and
+	// metadata, and always disables uploads.
 	CaptureImages bool
+	// SyncImages separately opts signed-in hevd into new image uploads.
+	SyncImages bool
 
 	// Identity
 	Host   string
@@ -205,6 +207,7 @@ type captureConfig struct {
 	ScanRoots          []string       `toml:"scan_roots"`
 	RawAPIBodies       *bool          `toml:"raw_api_bodies"`
 	ToolContent        *bool          `toml:"tool_content"`
+	SyncImages         bool           `toml:"sync_images,omitempty"`
 	Images             *bool          `toml:"images,omitempty"`
 	UnknownProject     string         `toml:"unknown_project"`
 	ClaudeRawBodiesDir string         `toml:"claude_raw_bodies_dir"`
@@ -307,6 +310,8 @@ func DefaultConfigText() string {
 
 [capture]
 scan_interval = "5m"
+# Signed-in hevd only. Upload newly captured images after their blocks sync.
+# sync_images = false
 `
 }
 
@@ -482,6 +487,7 @@ func applyConfigFile(c *Config, forDaemon bool) error {
 	if fc.Capture.ToolContent != nil {
 		c.CaptureToolContent = *fc.Capture.ToolContent
 	}
+	c.SyncImages = fc.Capture.SyncImages
 	if fc.Capture.Images != nil {
 		c.CaptureImages = *fc.Capture.Images
 	}
@@ -570,6 +576,13 @@ func applyEnvOverrides(c *Config) error {
 			return fmt.Errorf("parse HEVD_CAPTURE_TOOL_CONTENT=%q: %w", v, err)
 		}
 		c.CaptureToolContent = b
+	}
+	if v := os.Getenv("HEVD_SYNC_IMAGES"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return errors.New("invalid HEVD_SYNC_IMAGES setting")
+		}
+		c.SyncImages = b
 	}
 	if v := os.Getenv("HEVD_CAPTURE_IMAGES"); v != "" {
 		b, err := strconv.ParseBool(v)

@@ -68,19 +68,21 @@ type codexTokens struct {
 }
 
 type codexPayload struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id"`
-	CallID    string          `json:"call_id"`
-	TurnID    string          `json:"turn_id"`
-	Role      string          `json:"role"`
-	Message   string          `json:"message"`
-	Text      string          `json:"text"`
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
-	Input     json.RawMessage `json:"input"`
-	Output    json.RawMessage `json:"output"`
-	Content   json.RawMessage `json:"content"`
-	Summary   json.RawMessage `json:"summary"`
+	Type        string          `json:"type"`
+	ID          string          `json:"id"`
+	CallID      string          `json:"call_id"`
+	TurnID      string          `json:"turn_id"`
+	Role        string          `json:"role"`
+	Message     string          `json:"message"`
+	Images      json.RawMessage `json:"images"`
+	LocalImages json.RawMessage `json:"local_images"`
+	Text        string          `json:"text"`
+	Name        string          `json:"name"`
+	Arguments   json.RawMessage `json:"arguments"`
+	Input       json.RawMessage `json:"input"`
+	Output      json.RawMessage `json:"output"`
+	Content     json.RawMessage `json:"content"`
+	Summary     json.RawMessage `json:"summary"`
 
 	Git *struct {
 		Branch        string `json:"branch"`
@@ -222,6 +224,14 @@ func (s *CodexSource) Read(u Unit) ([]Turn, error) {
 		if rec.Type == "response_item" && p.Type == "message" && (p.Role == "developer" || p.Role == "user") {
 			codexStartMessage(p.Role, codexText(p.Content), &start)
 		}
+		// Current rollouts can echo a structured user message as an
+		// event. Prefer the original content order over the event's flat list.
+		if rec.Type == "event_msg" && p.Type == "user_message" && len(turns) > 0 {
+			prev := turns[len(turns)-1]
+			if prev.Role == "user" && prev.TS == rec.Timestamp && prev.TS != "" && hasMessageImage(prev.Blocks) && codexUserText(prev.Blocks) == p.Message {
+				continue
+			}
+		}
 		role, uuid, blocks := codexBlocks(rec.Type, p)
 		if len(blocks) == 0 {
 			continue
@@ -260,12 +270,45 @@ func (s *CodexSource) Read(u Unit) ([]Turn, error) {
 	return CaptureSkills(selectParsedRequests(turns)), nil
 }
 
+func hasMessageImage(blocks []Block) bool {
+	for _, b := range blocks {
+		if b.imageOnly() {
+			return true
+		}
+	}
+	return false
+}
+
+func codexUserText(blocks []Block) string {
+	var texts []string
+	for _, b := range blocks {
+		if !b.imageOnly() {
+			texts = append(texts, b.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
 func codexBlocks(recordType string, p codexPayload) (string, string, []Block) {
 	switch recordType {
 	case "event_msg":
 		switch p.Type {
 		case "user_message":
-			return "user", p.TurnID, textBlock(p.Message)
+			blocks := textBlock(p.Message)
+			// An active rollout may end here, without a response_item. Never
+			// open local_images paths or fetch an external image reference.
+			for _, raw := range []json.RawMessage{p.Images, p.LocalImages} {
+				var refs []json.RawMessage
+				if json.Unmarshal(raw, &refs) != nil {
+					continue
+				}
+				for _, ref := range refs {
+					var src string
+					_ = json.Unmarshal(ref, &src)
+					blocks = append(blocks, imageBlock(dataURLImage(0, src)))
+				}
+			}
+			return "user", p.TurnID, blocks
 		case "agent_message":
 			return "assistant", p.TurnID, textBlock(p.Message)
 		case "agent_reasoning":

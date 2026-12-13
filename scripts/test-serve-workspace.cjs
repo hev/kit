@@ -28,6 +28,29 @@ class Element {
 (async () => {
   const shell = fs.readFileSync('internal/serve/ui/workspace.mjs', 'utf8');
   const html = fs.readFileSync('internal/serve/template.html', 'utf8');
+  // Exercise the actual renderer. A transcript can position a thumbnail,
+  // but never choose its origin or turn skipped media into a request.
+  const render = vm.runInNewContext(
+    html.slice(html.indexOf('const el ='), html.indexOf('\n', html.indexOf('const el ='))) +
+    html.slice(html.indexOf('function inlineImages'), html.indexOf('function renderTool')) +
+    'inlineImages', {document: {createElement: () => new Element()}});
+  const image = {local: true, marker: '[one]', sha256: 'a'.repeat(64), url: 'https://invalid.example/'};
+  const parent = render(new Element(), 'before[one]between[two]after', [
+    image, {...image, marker: '[two]', sha256: 'b'.repeat(64)}]);
+  assert.deepEqual(parent.children.filter(x => typeof x === 'string'), ['before','between','after']);
+  for (const [i, char] of [[1,'a'],[3,'b']]) {
+    const box = parent.children[i], link = box.children[0], img = link.children[0];
+    assert.equal(link.attrs.href, '/api/image/' + char.repeat(64));
+    assert.equal(link.attrs.target, '_blank');
+    assert.equal(img.src, link.attrs.href);
+    assert.equal(img.attrs.loading, 'lazy');
+    img.events.error();
+    assert.match(box.children[0].children[0], /Image unavailable/);
+  }
+  for (const patch of [{local:false}, {sha256:'../bad'}, {skipped:'off'}]) {
+    const box = render(new Element(), '[one]', [{...image,...patch}]).children[1];
+    assert.match(box.children[0].children[0], /Image unavailable/);
+  }
   const start = html.indexOf('const darkMQ=matchMedia');
   const theme = html.slice(start, html.indexOf('function workspaceView()', start));
   for (const tier of ['oss', 'pro', 'hosted']) {

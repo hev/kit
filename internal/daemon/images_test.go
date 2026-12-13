@@ -223,3 +223,21 @@ func TestLayerNamespaceOutsideArchiveCharset(t *testing.T) {
 		}
 	}
 }
+
+func TestImageSyncRequiresSeparateOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		config, env string
+		want        bool
+	}{
+		{"", "", false}, {"images = true", "", false}, {"sync_images = true", "", true},
+		{"sync_images = true", "0", false}, {"", "1", true},
+	} {
+		t.Run(tc.config+"/"+tc.env, func(t *testing.T) {
+			t.Setenv("HEVD_SYNC_IMAGES", tc.env)
+			cfg, _ := isolate(t, "[capture]\n"+tc.config+"\n")
+			if cfg.SyncImages != tc.want {
+				t.Fatalf("sync = %v", cfg.SyncImages)
+			}
+		})
+	}
+}

@@ -318,6 +318,9 @@ func (o *Outbox) post(ctx context.Context, c *kitapi.Client, files []*queuedBatc
 		}
 		badRows[i] = true
 	}
+	if len(rejected) == 0 && result.rows == total {
+		o.images.accepted(b.kind, body, result.rows)
+	}
 	offset := 0
 	for _, file := range files {
 		bad := false
@@ -436,7 +439,8 @@ func (o *Outbox) postSplit(ctx context.Context, c *kitapi.Client, b *queuedBatch
 // sent again as two halves in row order, down to one row.
 func (o *Outbox) postPart(ctx context.Context, c *kitapi.Client, kind string, part []json.RawMessage, p kitapi.SyncProgress) (int, bool, error) {
 	p.Scanning = o.isScanning()
-	n, rejected, err := c.PostSyncBatch(ctx, kind, rowsBody(part), p)
+	body := rowsBody(part)
+	n, rejected, err := c.PostSyncBatch(ctx, kind, body, p)
 	if err != nil && len(part) > 1 && shrinkable(ctx, err) {
 		mid := len(part) / 2
 		left, leftBad, err := o.postPart(ctx, c, kind, part[:mid], p)
@@ -453,6 +457,9 @@ func (o *Outbox) postPart(ctx context.Context, c *kitapi.Client, kind string, pa
 		if i < 0 || i >= len(part) {
 			return 0, false, &kitapi.Error{Status: http.StatusBadGateway, Message: "invalid rejected row index"}
 		}
+	}
+	if len(rejected) == 0 {
+		o.images.accepted(kind, body, n)
 	}
 	return n, len(rejected) > 0, nil
 }

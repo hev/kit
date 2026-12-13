@@ -119,7 +119,7 @@ func runKitSearch(ctx context.Context, out io.Writer, c *kitapi.Client, phrasing
 // by the hevmind.com service API, so `hev serve` shows the team's archive on a signed-in
 // machine. Routes the hevmind.com service API does not carry answer 404.
 func kitDashboard(c *kitapi.Client, keys ...string) http.Handler {
-	server := readserve.New(emptyReader{}).WithBoard(readserve.HostedBoard(c)).WithWorkspace(hostedWorkspace(c, keys))
+	server := readserve.New(emptyReader{}).WithImageReader(c.GetTraceImage, false).WithBoard(readserve.HostedBoard(c)).WithWorkspace(hostedWorkspace(c, keys))
 	page := server.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := dashboard.APIPath(r.URL.Path)
