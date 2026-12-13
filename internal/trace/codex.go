@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -68,19 +69,21 @@ type codexTokens struct {
 }
 
 type codexPayload struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id"`
-	CallID    string          `json:"call_id"`
-	TurnID    string          `json:"turn_id"`
-	Role      string          `json:"role"`
-	Message   string          `json:"message"`
-	Text      string          `json:"text"`
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
-	Input     json.RawMessage `json:"input"`
-	Output    json.RawMessage `json:"output"`
-	Content   json.RawMessage `json:"content"`
-	Summary   json.RawMessage `json:"summary"`
+	Type        string          `json:"type"`
+	ID          string          `json:"id"`
+	CallID      string          `json:"call_id"`
+	TurnID      string          `json:"turn_id"`
+	Role        string          `json:"role"`
+	Message     string          `json:"message"`
+	Images      json.RawMessage `json:"images"`
+	LocalImages json.RawMessage `json:"local_images"`
+	Text        string          `json:"text"`
+	Name        string          `json:"name"`
+	Arguments   json.RawMessage `json:"arguments"`
+	Input       json.RawMessage `json:"input"`
+	Output      json.RawMessage `json:"output"`
+	Content     json.RawMessage `json:"content"`
+	Summary     json.RawMessage `json:"summary"`
 
 	Git *struct {
 		Branch        string `json:"branch"`
@@ -134,6 +137,8 @@ func (s *CodexSource) Read(u Unit) ([]Turn, error) {
 		cumulative codexTokens
 		start      StartContext
 	)
+	structuredUserIndex := -1
+	var structuredTurnID string
 	for sc.Scan() {
 		lineNo++
 		line := sc.Bytes()
@@ -226,6 +231,19 @@ func (s *CodexSource) Read(u Unit) ([]Turn, error) {
 		if len(blocks) == 0 {
 			continue
 		}
+		// Prefer structured ordering only when the event echoes that
+		// message. Adjacent turns can share a timestamp and empty text.
+		if rec.Type == "event_msg" && p.Type == "user_message" && structuredUserIndex >= 0 && structuredUserIndex == len(turns)-1 {
+			prev := turns[structuredUserIndex]
+			idsAgree := structuredTurnID == "" || p.TurnID == "" || structuredTurnID == p.TurnID
+			if idsAgree && prev.TS != "" && prev.TS == rec.Timestamp && codexUserText(prev.Blocks) == p.Message &&
+				codexSameImages(prev.Blocks, blocks) {
+				continue
+			}
+		}
+		if rec.Type == "response_item" && p.Type == "message" && role == "user" {
+			structuredUserIndex, structuredTurnID = len(turns), p.TurnID
+		}
 		if uuid == "" {
 			uuid = p.TurnID
 		}
@@ -260,12 +278,53 @@ func (s *CodexSource) Read(u Unit) ([]Turn, error) {
 	return CaptureSkills(selectParsedRequests(turns)), nil
 }
 
+func codexSameImages(a, b []Block) bool {
+	digests := func(blocks []Block) []string {
+		var out []string
+		for _, block := range blocks {
+			for _, im := range block.Images {
+				if im.SHA256 == "" {
+					return nil // an unresolved reference cannot prove an echo
+				}
+				out = append(out, im.SHA256)
+			}
+		}
+		return out
+	}
+	first := digests(a)
+	return len(first) > 0 && slices.Equal(first, digests(b))
+}
+
+func codexUserText(blocks []Block) string {
+	var texts []string
+	for _, b := range blocks {
+		if !b.imageOnly() {
+			texts = append(texts, b.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
 func codexBlocks(recordType string, p codexPayload) (string, string, []Block) {
 	switch recordType {
 	case "event_msg":
 		switch p.Type {
 		case "user_message":
-			return "user", p.TurnID, textBlock(p.Message)
+			blocks := textBlock(p.Message)
+			// An active rollout may end here, without a response_item. Never
+			// open local_images paths or fetch an external image reference.
+			for _, raw := range []json.RawMessage{p.Images, p.LocalImages} {
+				var refs []json.RawMessage
+				if json.Unmarshal(raw, &refs) != nil {
+					continue
+				}
+				for _, ref := range refs {
+					var src string
+					_ = json.Unmarshal(ref, &src)
+					blocks = append(blocks, imageBlock(dataURLImage(0, src)))
+				}
+			}
+			return "user", p.TurnID, blocks
 		case "agent_message":
 			return "assistant", p.TurnID, textBlock(p.Message)
 		case "agent_reasoning":
@@ -395,15 +454,15 @@ func codexOutput(raw json.RawMessage) (string, []Image) {
 		return codexText(raw), nil
 	}
 	var (
-		parts  []string
-		images []Image
+		parts         []string
+		images        []Image
+		firstTextPart int
 	)
 	for i, item := range items {
 		switch {
 		case item.Type == "input_image":
 			im := dataURLImage(i, item.ImageURL)
-			images = append(images, im)
-			parts = append(parts, im.Marker())
+			parts, images = appendImagePart(parts, images, im, &firstTextPart)
 		case item.Text != "":
 			parts = append(parts, item.Text)
 		}

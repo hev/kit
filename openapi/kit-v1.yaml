@@ -462,7 +462,22 @@ paths:
       tags: [Traces]
       operationId: putTraceImage
       summary: Upload a transcript image
-      description: Content-addressed and write-once; the server verifies the bytes hash to `sha256`. 201 when new, 200 when already stored.
+      description: |
+        Upload at most 10 MiB of PNG, JPEG, GIF or WebP after the referenced
+        block has been accepted. The authenticated writer must own that block
+        in the current scope and its images must include this digest with no
+        skip reason. The server verifies the digest and stores the bytes once.
+      parameters:
+        - in: header
+          name: X-Kit-Session-ID
+          required: true
+          description: The uploaded BlockRow.session_id.
+          schema: {type: string}
+        - in: header
+          name: X-Kit-Block-ID
+          required: true
+          description: The uploaded BlockRow.id.
+          schema: {type: string}
       requestBody:
         required: true
         content:
@@ -2059,6 +2074,7 @@ components:
       required: [index, size]
       properties:
         index: {type: integer, description: 'Position among the block''s content parts.'}
+        marker_occurrence: {type: integer, minimum: 0, default: 0, description: 'Number of identical literal markers since the previous attachment or block start.'}
         sha256: {$ref: '#/components/schemas/Sha256'}
         type: {type: string, examples: [image/png]}
         size: {type: integer, format: int64}

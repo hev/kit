@@ -29,8 +29,18 @@ type Image struct {
 	// Empty means the bytes are in the capturing host's blob store.
 	Skipped string `json:"skipped,omitempty"`
 
-	data []byte
+	// MarkerOccurrence counts identical literal markers since the previous
+	// attachment (or block start). Missing means the first match, as in
+	// traces captured before this field was recorded.
+	MarkerOccurrence int `json:"marker_occurrence,omitempty"`
+
+	data    []byte
+	created bool
 }
+
+// NewlyCaptured is true only in the capture pass that created the blob.
+// This evidence is never serialized or reconstructed from archive rows.
+func (im Image) NewlyCaptured() bool { return im.created && im.Stored() }
 
 // Images is a block's pictures. On Layer it travels as a JSON string
 // attribute, as skill loads do, so it reads back from either form.
@@ -189,8 +199,15 @@ func CaptureImages(turns []Turn, c *ImageCapture) (ImageStats, error) {
 	for ti := range turns {
 		for bi := range turns[ti].Blocks {
 			b := &turns[ti].Blocks[bi]
+			from := 0
 			for ii := range b.Images {
 				im := &b.Images[ii]
+				previousEnd := from
+				oldMarker := im.Marker()
+				at := im.MarkerIndex(b.Text, from)
+				if at >= 0 {
+					from = at + len(oldMarker)
+				}
 				st.Seen++
 				if im.data == nil {
 					if im.Skipped != "" {
@@ -198,7 +215,6 @@ func CaptureImages(turns []Turn, c *ImageCapture) (ImageStats, error) {
 					}
 					continue
 				}
-				before := im.Marker()
 				data := im.data
 				im.data = nil
 				switch {
@@ -211,10 +227,12 @@ func CaptureImages(turns []Turn, c *ImageCapture) (ImageStats, error) {
 				default:
 					if _, created, err := c.Store.Put(data); err != nil {
 						if !errors.Is(err, blob.ErrTooLarge) && !errors.Is(err, blob.ErrUnsupported) {
-							return st, fmt.Errorf("store image %s: %w", im.SHA256, err)
+							im.Skipped = "image store unavailable"
+						} else {
+							im.Skipped = err.Error()
 						}
-						im.Skipped = err.Error()
 					} else if created {
+						im.created = true
 						st.Created++
 					}
 				}
@@ -223,8 +241,13 @@ func CaptureImages(turns []Turn, c *ImageCapture) (ImageStats, error) {
 				} else {
 					st.Stored++
 				}
-				if after := im.Marker(); after != before {
-					b.Text = strings.Replace(b.Text, before, after, 1)
+				if after := im.Marker(); after != oldMarker && at >= 0 {
+					start := b.Text[:at]
+					// Find the previous attachment's end so the new marker
+					// keeps its position even if quoted in the same text.
+					im.MarkerOccurrence = strings.Count(start[previousEnd:], after)
+					b.Text = start + after + b.Text[from:]
+					from = at + len(after)
 				}
 			}
 		}
@@ -242,4 +265,31 @@ func joinParts(parts []string) string {
 		}
 	}
 	return strings.Join(kept, "\n")
+}
+
+// MarkerIndex returns the byte offset of this attachment after from, or -1.
+func (im Image) MarkerIndex(text string, from int) int {
+	marker := im.Marker()
+	if im.MarkerOccurrence >= (len(text)-from)/len(marker) {
+		return -1
+	}
+	for range max(0, im.MarkerOccurrence) + 1 {
+		at := strings.Index(text[from:], marker)
+		if at < 0 {
+			return -1
+		}
+		from += at + len(marker)
+	}
+	return from - len(marker)
+}
+
+// appendImagePart records the marker's occurrence in the text since the last
+// attachment. Its position survives text-length changes such as redaction.
+func appendImagePart(parts []string, images []Image, im Image, firstTextPart *int) ([]string, []Image) {
+	marker := im.Marker()
+	for _, text := range parts[*firstTextPart:] {
+		im.MarkerOccurrence += strings.Count(text, marker)
+	}
+	*firstTextPart = len(parts) + 1
+	return append(parts, marker), append(images, im)
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/hev/kit/internal/blob"
 	"github.com/hev/kit/internal/serve"
 )
 
@@ -14,8 +15,10 @@ type Reader = serve.Reader
 
 // ReaderOptions configures NewReaderHandler.
 type ReaderOptions struct {
-	Links []Link
-	Board *serve.Board
+	Image     ImageReader
+	ImageURLs bool
+	Links     []Link
+	Board     *serve.Board
 }
 
 // NewReaderHandler serves the dashboard's read routes over reader:
@@ -23,9 +26,9 @@ type ReaderOptions struct {
 // with the same shapes `hev serve` answers, plus the HTML page. It caches
 // nothing across requests, so reader may be built per request (for
 // example, scoped to the caller's team) and wrapped with http.StripPrefix.
-// Local factory accounting and image bytes are not served.
+// Image bytes require an explicitly scoped Image reader.
 func NewReaderHandler(reader Reader, opts ReaderOptions) http.Handler {
-	return serve.New(reader).WithLinks(opts.Links).WithBoard(opts.Board).WithCacheTTL(0).Handler()
+	return serve.New(reader).WithImageReader(opts.Image, opts.ImageURLs).WithLinks(opts.Links).WithBoard(opts.Board).WithCacheTTL(0).Handler()
 }
 
 // NewTracesHandler serves the kit API's read routes over reader, at the
@@ -40,13 +43,22 @@ func NewReaderHandler(reader Reader, opts ReaderOptions) http.Handler {
 // Mount it with http.StripPrefix("/v1/traces", ...). Anything else is 404;
 // writes and deletes are the server's own routes.
 func NewTracesHandler(reader Reader) http.Handler {
-	inner := NewReaderHandler(reader, ReaderOptions{})
+	return NewTracesHandlerWithOptions(reader, ReaderOptions{})
+}
+
+// NewTracesHandlerWithOptions additionally supports GET /images/{sha256}
+// when an authenticated wrapper supplies a scoped image reader.
+func NewTracesHandlerWithOptions(reader Reader, opts ReaderOptions) http.Handler {
+	inner := NewReaderHandler(reader, opts)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		p, ok := TracesPath(r.URL.Path)
+		if hash, found := strings.CutPrefix(r.URL.Path, "/images/"); found && opts.Image != nil && blob.ValidHash(hash) {
+			p, ok = "/api/image/"+hash, true
+		}
 		if !ok {
 			http.NotFound(w, r)
 			return

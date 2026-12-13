@@ -1,21 +1,26 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/hev/kit/internal/blob"
+	"github.com/hev/kit/internal/kitcapture"
 	"github.com/hev/kit/internal/layer"
 	"github.com/hev/kit/internal/platformops"
 	tracepkg "github.com/hev/kit/internal/trace"
+	"github.com/hev/kit/pkg/kitapi"
 )
 
 var (
@@ -28,14 +33,18 @@ var traceImagesCmd = &cobra.Command{
 	Short: "List a session's images, or save them with --out DIR",
 	Long: `List the images a session's transcript carried, in transcript order:
 block, role, kind, media type, dimensions, size and sha256. With --out DIR,
-save each one whose bytes are on this host and print its path, so an agent
+save each available image and print its path, so an agent
 can look at what another session saw.
 
 Images are captured by hev index and hevd: the bytes go to this host's blob
 store under the archive directory (<archive>/<namespace>/blobs) in both
-storage modes, and the archive rows carry only the metadata. An image
-captured on another host is listed with that host's name and is not
-fetched. An image that was over the size cap, not an accepted type, or seen
+storage modes, and the archive rows carry only the metadata.
+
+When signed in, use a full session ID to retrieve images from another
+host. Only --out fetches bytes. Upload requires explicit sync_images = true
+under [capture] on the signed-in capturing daemon.
+
+An image that was over the size cap, not an accepted type, or seen
 while capture was off ([capture] images = false, HEVD_CAPTURE_IMAGES=0) is
 listed as skipped, with the reason.
 
@@ -50,13 +59,19 @@ listed as skipped, with the reason.
 		if images != nil {
 			store = images.Store
 		}
-		return runTraceImages(cmd.OutOrStdout(), cl, store, layer.Hostname(), args[0], traceImagesOut, traceImagesJSON)
+		var remote *kitapi.Client
+		if _, hosted := cl.(*kitcapture.Archive); hosted && traceNamespace == "" {
+			if k := kitSignedIn(); k != nil {
+				remote = kitClient(k)
+			}
+		}
+		return runTraceImages(cmd.Context(), cmd.OutOrStdout(), cl, store, remote, layer.Hostname(), args[0], traceImagesOut, traceImagesJSON)
 	},
 }
 
 func init() {
 	traceImagesCmd.Flags().StringVar(&traceNamespace, "namespace", "", "Layer namespace (default $HEVLAYER_NAMESPACE or hev-traces)")
-	traceImagesCmd.Flags().StringVar(&traceImagesOut, "out", "", "Save the images that are on this host into DIR and print their paths")
+	traceImagesCmd.Flags().StringVar(&traceImagesOut, "out", "", "Save available images into DIR and print their paths")
 	traceImagesCmd.Flags().BoolVar(&traceImagesJSON, "json", false, "Print the list as JSON")
 }
 
@@ -133,37 +148,77 @@ func fileExists(p string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-func runTraceImages(w io.Writer, cl traceStore, store *blob.Store, thisHost, prefix, outDir string, asJSON bool) error {
-	session, err := resolveSession(cl, prefix)
-	if err != nil {
-		return err
+var imageSessionID = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.:-]{0,511}$`)
+
+// Read the ordered projection of original blocks, never presentation URLs,
+// on_host flags or output paths supplied by a remote session.
+func remoteImages(ctx context.Context, c *kitapi.Client, id string) ([]sessionImage, error) {
+	unavailable := errors.New("hosted images unavailable (use a full session ID)")
+	if !imageSessionID.MatchString(id) || !kitapi.ValidBaseURL(c.API) {
+		return nil, unavailable
 	}
-	images, err := listSessionImages(cl, store, session)
+	raw, err := c.Session(ctx, id, nil)
+	var view struct {
+		ID   string         `json:"id"`
+		Refs []sessionImage `json:"image_refs"`
+	}
+	if err != nil || json.Unmarshal(raw, &view) != nil || view.ID != id {
+		return nil, unavailable
+	}
+	for i := range view.Refs {
+		im := &view.Refs[i]
+		im.N, im.Path, im.OnHost = i+1, "", false
+		if im.Skipped != "" {
+			im.Skipped = "image skipped"
+		}
+		if im.SHA256 != "" && !blob.ValidHash(im.SHA256) {
+			return nil, unavailable
+		}
+	}
+	return view.Refs, nil
+}
+
+func runTraceImages(ctx context.Context, w io.Writer, cl traceStore, store *blob.Store, remote *kitapi.Client, thisHost, prefix, outDir string, asJSON bool) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	session, err := resolveSession(cl, prefix)
+	var images []sessionImage
+	if err == nil {
+		images, err = listSessionImages(cl, store, session)
+	} else if remote != nil {
+		session = tracepkg.SessionRow{SessionID: prefix}
+		images, err = remoteImages(ctx, remote, prefix)
+	}
 	if err != nil {
 		return err
 	}
 	var missing []string
 	if outDir != "" {
-		if err := platformops.MkdirAll(outDir, 0o755); err != nil {
-			return err
+		if err := platformops.MkdirAll(outDir, 0o700); err != nil {
+			return errors.New("cannot create image output directory")
 		}
 		for i := range images {
 			im := &images[i]
 			if im.Skipped != "" {
 				continue
 			}
-			if !im.OnHost {
-				missing = append(missing, fmt.Sprintf("image %d (%s) is not on this host%s", im.N, short(im.SHA256), capturedOn(im.Host, thisHost)))
-				continue
+			var b []byte
+			var m blob.Meta
+			if im.OnHost {
+				b, m, err = store.Get(im.SHA256)
+			} else if remote != nil {
+				b, err = remote.GetTraceImage(ctx, im.SHA256)
+				if err == nil {
+					m, err = blob.Inspect(b)
+				}
 			}
-			b, m, err := store.Get(im.SHA256)
-			if err != nil {
-				missing = append(missing, fmt.Sprintf("image %d (%s): %v", im.N, short(im.SHA256), err))
+			if err != nil || m.SHA256 == "" || m.SHA256 != im.SHA256 || im.Size != m.Size || im.Type != m.Type || (im.Width != 0 && im.Width != m.Width) || (im.Height != 0 && im.Height != m.Height) {
+				missing = append(missing, fmt.Sprintf("image %d unavailable or failed verification", im.N))
 				continue
 			}
 			p := filepath.Join(outDir, fmt.Sprintf("%03d-%s%s", im.N, short(m.SHA256), blob.Ext(m.Type)))
-			if err := platformops.WriteFileAtomic(p, b, 0o644); err != nil {
-				return err
+			if err := platformops.WriteFileAtomic(p, b, 0o600); err != nil {
+				return errors.New("cannot save image")
 			}
 			if abs, err := filepath.Abs(p); err == nil {
 				p = abs

@@ -11,7 +11,9 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hev/kit/internal/redact"
 )
@@ -72,21 +74,143 @@ var localPath = regexp.MustCompile(`(^|[\s"'\x60=(]|~)(/[\w.@%+~-]+(?:/[\w.@%+~:
 var secretReference = regexp.MustCompile(`(?:secret|op|azkv)://[^\s"'\x60]+`)
 var relativeWebPath = regexp.MustCompile(`^(/api/image/|/blob/)[a-f0-9]{64}$`)
 
+// Each range names an original attachment marker in byte coordinates.
+type imagePosition struct {
+	start, end int
+	view       map[string]any
+}
+
 func (cfg *Workspace) cleanText(value string) string {
-	for _, secret := range cfg.Secrets {
-		if secret != "" {
-			value = strings.ReplaceAll(value, secret, "[REDACTED]")
-		}
-	}
+	return cfg.cleanPositionedText(value, nil)
+}
+
+func (cfg *Workspace) cleanPositionedText(value string, positions []imagePosition) string {
 	if cfg.scrubber == nil {
+		for i := range positions {
+			positions[i].start = -1
+		}
 		return "[REDACTED]"
 	}
-	value, _ = cfg.scrubber.Text(value)
-	value = secretReference.ReplaceAllString(value, "[REDACTED]")
+	// Replacements report offsets in their input. Shift each surviving marker
+	// once per pass. A replacement that touches a marker takes precedence.
+	pass := func(replace func(func(int, int, int)) string) {
+		i, delta := 0, 0
+		value = replace(func(start, end, size int) {
+			for i < len(positions) {
+				p := &positions[i]
+				switch {
+				case p.start < 0:
+				case p.end <= start:
+					p.start += delta
+					p.end += delta
+				case p.start < end:
+					p.start = -1
+				default:
+					delta += size - (end - start)
+					return
+				}
+				i++
+			}
+		})
+		for ; i < len(positions); i++ {
+			if positions[i].start >= 0 {
+				positions[i].start += delta
+				positions[i].end += delta
+			}
+		}
+	}
+	for _, secret := range cfg.Secrets {
+		if secret == "" {
+			continue
+		}
+		pass(func(edit func(int, int, int)) string {
+			const replacement = "[REDACTED]"
+			for from := 0; from < len(value) && len(positions) > 0; {
+				at := strings.Index(value[from:], secret)
+				if at < 0 {
+					break
+				}
+				start := from + at
+				from = start + len(secret)
+				edit(start, from, len(replacement))
+			}
+			return strings.ReplaceAll(value, secret, replacement)
+		})
+	}
+	pass(func(edit func(int, int, int)) string {
+		if len(positions) == 0 {
+			edit = nil
+		}
+		cleaned, _ := cfg.scrubber.TextWithEdits(value, edit)
+		return cleaned
+	})
+	pass(func(edit func(int, int, int)) string {
+		const replacement = "[REDACTED]"
+		if len(positions) > 0 {
+			for _, span := range secretReference.FindAllStringIndex(value, -1) {
+				edit(span[0], span[1], len(replacement))
+			}
+		}
+		return secretReference.ReplaceAllString(value, replacement)
+	})
 	if relativeWebPath.MatchString(value) {
 		return value
 	}
-	return localPath.ReplaceAllString(value, "${1}[local path]")
+	pass(func(edit func(int, int, int)) string {
+		if len(positions) > 0 {
+			for _, span := range localPath.FindAllStringSubmatchIndex(value, -1) {
+				edit(span[4], span[5], len("[local path]"))
+			}
+		}
+		return localPath.ReplaceAllString(value, "${1}[local path]")
+	})
+	return value
+}
+
+// cleanImageText updates offsets against the exact string being scrubbed,
+// including joined prompts. Older responses without offsets keep their format.
+func (cfg *Workspace) cleanImageText(text string, images []any) string {
+	var positions []imagePosition
+	from, units := 0, 0
+	for _, item := range images {
+		view, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		offset, hasOffset := view["marker_offset"].(json.Number)
+		if !hasOffset {
+			continue
+		}
+		at, err := strconv.Atoi(string(offset))
+		view["marker_offset"] = -1
+		marker, _ := view["marker"].(string)
+		if err != nil || at < units || marker == "" {
+			continue
+		}
+		for units < at && from < len(text) {
+			r, size := utf8.DecodeRuneInString(text[from:])
+			from += size
+			units++
+			if r > 0xffff {
+				units++
+			}
+		}
+		if units == at && strings.HasPrefix(text[from:], marker) {
+			end := from + len(marker)
+			positions = append(positions, imagePosition{from, end, view})
+			from, units = end, at+utf16Len(marker)
+		}
+	}
+	text = cfg.cleanPositionedText(text, positions)
+	from, units = 0, 0
+	for _, p := range positions {
+		if p.start >= 0 {
+			units += utf16Len(text[from:p.start])
+			p.view["marker_offset"] = units
+			from = p.start
+		}
+	}
+	return text
 }
 
 func (cfg *Workspace) cleanJSON(value any) any {
@@ -99,6 +223,16 @@ func (cfg *Workspace) cleanJSON(value any) any {
 		}
 	case map[string]any:
 		out := make(map[string]any, len(v))
+		imageTextKey := ""
+		if images, ok := v["images"].([]any); ok && len(images) > 0 {
+			for _, key := range []string{"prompt", "result", "text"} {
+				if content, ok := v[key].(string); ok {
+					out[cfg.cleanText(key)] = cfg.cleanImageText(content, images)
+					imageTextKey = key
+					break
+				}
+			}
+		}
 		for k, item := range v {
 			if cfg.Tier == OSS {
 				switch k {
@@ -110,7 +244,9 @@ func (cfg *Workspace) cleanJSON(value any) any {
 			case "cwd", "workdir", "config_path", "resolved_repo":
 				continue
 			}
-			out[cfg.cleanText(k)] = cfg.cleanJSON(item)
+			if k != imageTextKey || imageTextKey == "" {
+				out[cfg.cleanText(k)] = cfg.cleanJSON(item)
+			}
 		}
 		return out
 	}

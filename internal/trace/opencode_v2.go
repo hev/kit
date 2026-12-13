@@ -185,23 +185,23 @@ func (b *openCodeBuilder) v2(messages []openCodeRow, parts map[string][]openCode
 						continue // running: the call has no result yet
 					}
 					var out []string
+					if e := openCodeV2ErrorText(p.State.Error); e != "" {
+						out = append(out, e)
+					}
 					var images []Image
+					firstTextPart := 0
 					for ci, c := range p.State.Content {
 						im, isImage := fileImage(ci, c.Mime, "", c.URI)
 						switch {
 						case c.Type == "text":
 							out = append(out, c.Text)
 						case c.Type == "file" && isImage:
-							images = append(images, im)
-							out = append(out, im.Marker())
+							out, images = appendImagePart(out, images, im, &firstTextPart)
 						case c.Name != "":
 							out = append(out, "[file omitted: "+c.Name+"]")
 						default:
 							out = append(out, "[file omitted: "+c.Mime+"]")
 						}
-					}
-					if e := openCodeV2ErrorText(p.State.Error); e != "" {
-						out = append([]string{e}, out...)
 					}
 					id := p.ID
 					if id == "" {

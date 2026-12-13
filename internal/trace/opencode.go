@@ -630,10 +630,10 @@ func (b *openCodeBuilder) v1(messages []openCodeRow, parts map[string][]openCode
 				}
 				var images []Image
 				parts := []string{out}
+				firstTextPart := 0
 				for i, a := range p.State.Attachments {
 					if im, ok := fileImage(i+1, a.Mime, "", a.URL); ok {
-						images = append(images, im)
-						parts = append(parts, im.Marker())
+						parts, images = appendImagePart(parts, images, im, &firstTextPart)
 					}
 				}
 				if len(images) > 0 {

@@ -348,8 +348,9 @@ func flattenToolResult(content json.RawMessage) (string, []Image) {
 		return "", nil
 	}
 	var (
-		parts  []string
-		images []Image
+		parts         []string
+		images        []Image
+		firstTextPart int
 	)
 	for i, obj := range arr {
 		var typ string
@@ -359,8 +360,7 @@ func flattenToolResult(content json.RawMessage) (string, []Image) {
 			parts = append(parts, str(obj["text"]))
 		case "image":
 			im := claudeImage(i, obj["source"])
-			images = append(images, im)
-			parts = append(parts, im.Marker())
+			parts, images = appendImagePart(parts, images, im, &firstTextPart)
 		}
 	}
 	return strings.Join(parts, "\n"), images
