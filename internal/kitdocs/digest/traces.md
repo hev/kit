@@ -7,7 +7,7 @@ order: 5
 url: "/docs/traces"
 anchor: null
 terms: []
-hash: "dad08de0f391503f9cfba783ef8fdbff5006babccc1a7d2fb2ec163a8461c3b0"
+hash: "270ee9431c7a96ed08bd9e9a4249ca5e34b9ad55f0bb4ab462c80a47bcd9e609"
 mode: "agent-primary"
 facts: []
 sources: [{"chunkId":"traces","url":"/docs/traces","anchor":null}]
@@ -35,3 +35,20 @@ matches meaning.
 | --- | --- |
 | `--also` | Another phrasing, fused in the same request. Repeatable. |
 | `--since` | Only chunks from this window, such as `2h` or `7d`. |
+
+### Search a dispatch order while signed in to Kit
+
+```sh
+hev traces search --order api-rate-limit-headers "why did the 429 test fail"
+```
+
+Use the bare dispatch order name, without a host prefix. Kit sends the exact
+name to the hosted search endpoint (`GET /v1/traces/search`) for each phrasing.
+The service filters by order before ranking and applying the result limit.
+Kit returns the best passage per matching session. An unknown order yields no
+results, and a failed scoped request returns an error.
+
+Use `--also`, `--harness`, `--since`, `--top` or `--json` with this search.
+The hosted search rounds `--since` up to 7, 30 or 90 days, then all time.
+The flags `--plan`, `--workdir`, `--context`, `--regex`, `--host` and
+`--namespace` are unavailable with signed-in order search.

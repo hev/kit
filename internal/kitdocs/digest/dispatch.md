@@ -7,7 +7,7 @@ order: 1
 url: "/docs/dispatch"
 anchor: null
 terms: []
-hash: "c856de01631ac6611d14d23340e7cbafe2785292388d19dc5d155c2905431419"
+hash: "ee8cbe89d651eaf59eb39b6edb0c4a652e355e3a0bf4a313999d13bb20d38ef0"
 mode: "agent-primary"
 facts: []
 sources: [{"chunkId":"dispatch","url":"/docs/dispatch","anchor":null}]
@@ -46,3 +46,7 @@ hev dispatch hosts
 
 Commands that take a NAME search every host. If the name exists on more than
 one, pass `--host`.
+
+If you know the exact name and want passages from its sessions, use
+[`hev traces search --order NAME QUERY`](/docs/traces#search-a-dispatch-order-while-signed-in-to-kit).
+To search across orders, leave off `--order`.
