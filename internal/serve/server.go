@@ -511,6 +511,9 @@ func corpus(rows []trace.SessionRow) []map[string]any {
 			"branch": r.Branch, "host": r.Host, "author_id": r.AuthorID, "author_name": r.AuthorName, "start": r.Start, "end": r.End, "wall_ms": r.WallMS, "api_ms": r.APIMS,
 			"prompts": r.PromptCount, "total_tokens": r.TotalTokens, "tools": r.ToolCount, "requests": r.RequestCount,
 			"usage_by_model": map[string]any{r.Model: usage}, "cost": r.Cost, "has_subagents": r.HasSubagents}
+		if r.Order != "" {
+			session["order"] = r.Order
+		}
 		if r.Evaluation != nil && r.Evaluation.Valid() {
 			session["evaluation"] = r.Evaluation
 		}

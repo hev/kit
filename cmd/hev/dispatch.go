@@ -130,7 +130,7 @@ func newDispatchCommand() *cobra.Command {
 	d.AddCommand(newDispatchIdentityCommand())
 	// notices reports an unknown --host itself, naming where joined hosts are listed.
 	d.AddCommand(newDispatchNoticesCommand(func() (dispatch.Config, error) { return loadWorkspaceDispatch(dispatch.ConfigPath(configPath)) }, &host))
-	for _, action := range []string{"say", "attach", "ls", "hosts", "show", "logs", "stop", "amend", "rework", "retry", "clean", "validate", "adopt"} {
+	for _, action := range []string{"say", "attach", "ls", "hosts", "show", "logs", "stop", "amend", "rework", "retry", "clean", "validate", "adopt", "reindex"} {
 		action := action
 		var live, compact, active, brief bool
 		var repo, match, states, sections string
@@ -324,6 +324,9 @@ func newDispatchCommand() *cobra.Command {
 				return fmt.Errorf("order not found or ambiguous; select --host; inventory hosts: %v", dispatch.SortedHosts(inv))
 			}
 			h := cfg.Hosts[matches[0]]
+			if action == "reindex" {
+				return dispatch.ReindexOrder(cmd.Context(), h, cfg.SelectedWorkspace.Name, name)
+			}
 			if action == "attach" {
 				for hops := 0; ; hops++ {
 					if hops == 16 {

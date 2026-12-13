@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +102,7 @@ func TestOrderMirrorMetadataOnWire(t *testing.T) {
 	for _, want := range []*kitapi.MirroredOrder{initial, terminal} {
 		select {
 		case got := <-calls:
-			if got != *want || got.Repo != "hev/kit" || got.TraceID != m.TraceID || (got.State == "blocked" && (got.PRURL != result.PR || !strings.HasPrefix(got.Decision, "Choose SQLite") || !strings.HasPrefix(got.Error, "Choose SQLite"))) {
+			if !reflect.DeepEqual(got, *want) || got.Repo != "hev/kit" || got.TraceID != m.TraceID || (got.State == "blocked" && (got.PRURL != result.PR || !strings.HasPrefix(got.Decision, "Choose SQLite") || !strings.HasPrefix(got.Error, "Choose SQLite"))) {
 				t.Errorf("mirror metadata mismatch: state=%q repo=%q trace=%q PR=%q", got.State, got.Repo, got.TraceID, got.PRURL)
 			}
 		default:

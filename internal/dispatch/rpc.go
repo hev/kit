@@ -773,6 +773,9 @@ func Handle(q Request) (r Response, handleErr error) {
 	}
 	if q.Action == "mirror-snapshot" {
 		r.MirroredOrder = readOrderMirror(q.Name, workspaceOfRun(q.WorkspaceName))
+		if r.MirroredOrder != nil && m.Name == q.Name && !m.Imported && m.Forward == nil && checkRunWorkspace(workspaceOfRun(q.WorkspaceName), m) == nil {
+			r.MirroredOrder.Updates = mirrorUpdates(Root(), m)
+		}
 		return r, nil
 	}
 	if q.MirrorSnapshot && mirrorMutation(q) {

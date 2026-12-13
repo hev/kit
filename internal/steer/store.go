@@ -74,7 +74,8 @@ type Message struct {
 	Injected *Mark     `json:"injected,omitempty"`
 	Acked    *Mark     `json:"acked,omitempty"`
 	// Blocked counts tool calls held while this message waited for an ack.
-	Blocked int `json:"blocked,omitempty"`
+	Failures []Mark `json:"failures,omitempty"`
+	Blocked  int    `json:"blocked,omitempty"`
 	// HaltTimeout bounds a halt before the supervisor's hard stop.
 	HaltTimeout string `json:"halt_timeout,omitempty"`
 	Escalated   *Mark  `json:"escalated,omitempty"`
