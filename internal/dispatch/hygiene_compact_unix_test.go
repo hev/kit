@@ -3,10 +3,14 @@
 package dispatch
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -180,6 +184,13 @@ func TestCompactEndedRunsSafetyBothSides(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Even a lapsed launch must not be reconciled by inspection.
+	uncertain, uncertainWT := createRun("unconfirmed", &Result{Start: oldEnd, LaunchUnconfirmed: true}, false, false)
+	resultPath := filepath.Join(uncertain, "result.json")
+	before, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// --- Step 1: Dry-run must identify exactly the 3 eligible runs and mutate ZERO files ---
 	dryRep, err := CompactEndedRuns(CompactOptions{
 		OlderThan: 24 * time.Hour,
@@ -208,6 +219,9 @@ func TestCompactEndedRunsSafetyBothSides(t *testing.T) {
 		t.Fatalf("dry-run mutated meta.json: compacted=%t err=%v", mCheck.Compacted, err)
 	}
 
+	if after, err := os.ReadFile(resultPath); err != nil || string(after) != string(before) || !exists(uncertainWT) {
+		t.Fatal("dry run reconciled an uncertain launch")
+	}
 	// --- Step 2: Real run compacts the 3 eligible runs and keeps all 8 protected runs ---
 	realRep, err := CompactEndedRuns(CompactOptions{
 		OlderThan: 24 * time.Hour,
@@ -249,4 +263,218 @@ func TestCompactEndedRunsSafetyBothSides(t *testing.T) {
 			t.Fatalf("protected worktree %s was unexpectedly removed: %v", wt, err)
 		}
 	}
+}
+
+// An estimate is never a lease. A concurrent dispatch must finish while it is
+// paused, and the subsequent mutation must reject every invalidated snapshot.
+func TestCompactEndedRunsContention(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("HEV_ORDERS_DIR", filepath.Join(home, "orders"))
+	t.Setenv("HEV_DISPATCH_CONFIG", filepath.Join(home, "dispatch.toml"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+	git := func(args ...string) string {
+		t.Helper()
+		v, err := command(home, append([]string{"git"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	git("init", "--initial-branch=main")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "base")
+	head := git("rev-parse", "HEAD")
+	now := time.Now().UTC()
+	old := Result{End: now.Add(-48 * time.Hour)}
+	opts := CompactOptions{Now: now, OlderThan: time.Hour}
+	write := func(path string, value any) {
+		t.Helper()
+		if err := WriteJSON(path, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create := func(name string) string {
+		dir := filepath.Join(Root(), name)
+		git("worktree", "add", "-b", "d/"+name, filepath.Join(dir, "wt"), "main")
+		write(filepath.Join(dir, "meta.json"), Meta{Order: Order{Name: name}, ResolvedRepo: home, Branch: "d/" + name, WorkspaceBase: head})
+		write(filepath.Join(dir, "result.json"), old)
+		return dir
+	}
+	dir := create("candidate")
+	wt := filepath.Join(dir, "wt")
+	other := create("other")
+	write(filepath.Join(other, "result.json"), Result{End: now})
+	if err := os.Mkdir(filepath.Dir(queuePath("candidate")), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"cancel", "admission", "supervisor", "queue", "rework", "recent", "dirty", "symlink", "eligible"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			paused, resume := make(chan struct{}), make(chan struct{})
+			done := make(chan struct{})
+			var rep CompactReport
+			var passErr error
+			go func() {
+				defer close(done)
+				rep, passErr = compactEndedRuns(ctx, opts, func(ctx context.Context, path string, max int) int64 {
+					close(paused)
+					select {
+					case <-resume:
+					case <-ctx.Done():
+					}
+					return dirSizeBounded(ctx, path, max)
+				})
+			}()
+			defer func() { cancel(); <-done }()
+			select {
+			case <-paused:
+			case <-done:
+				t.Fatalf("scan skipped: %+v %v", rep, passErr)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			release, err := tryWorkspaceDispatchLock()
+			if err != nil {
+				t.Fatal("scan held dispatch root")
+			}
+			release()
+			if _, err := Handle(Request{Action: "validation-result", Name: "other", ValidationRecord: ValidationRecord{Name: "validator-" + change, State: "pass"}}); err != nil {
+				t.Fatal(err)
+			}
+			if ctx.Err() != nil {
+				t.Fatal("validation waited for scan timeout")
+			}
+			switch change {
+			case "cancel":
+				cancel()
+			case "admission", "supervisor":
+				path := filepath.Join(dir, change+".json")
+				if err := writeProcessRecord(path, os.Getpid()); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Remove(path)
+			case "queue":
+				write(queuePath("candidate"), queueEntry{Request: Request{Name: "candidate"}})
+				defer os.Remove(queuePath("candidate"))
+			case "rework":
+				path := filepath.Join(dir, "meta.json")
+				var m Meta
+				if err := readJSON(path, &m); err != nil {
+					t.Fatal(err)
+				}
+				defer write(path, m)
+				m.Start = now
+				write(path, m)
+			case "recent":
+				path := filepath.Join(dir, "result.json")
+				write(path, Result{End: now})
+				defer write(path, old)
+			case "symlink":
+				saved := wt + ".saved"
+				if err := os.Rename(wt, saved); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Rename(saved, wt)
+				if err := os.Symlink(saved, wt); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Remove(wt)
+				if got := dirSizeBounded(ctx, wt, 100); got != 0 {
+					t.Fatalf("followed symlink: %d", got)
+				}
+			case "dirty":
+				path := filepath.Join(wt, "source.go")
+				write(path, "keep")
+				defer os.Remove(path)
+			}
+			close(resume)
+			<-done
+			if change == "cancel" {
+				if !errors.Is(passErr, context.Canceled) {
+					t.Fatalf("cancel: %v", passErr)
+				}
+			} else if passErr != nil {
+				t.Fatal(passErr)
+			}
+			if change == "eligible" {
+				if !slices.Equal(rep.Compacted, []string{"candidate"}) || exists(wt) {
+					t.Fatalf("clean run kept: %+v", rep)
+				}
+			} else if len(rep.Compacted) > 0 || !exists(wt) {
+				t.Fatalf("unsafe removal: %+v", rep)
+			}
+		})
+	}
+	// Git removal may itself be slow. While it is paused, unrelated dispatch
+	// can proceed, but the same checkout cannot be resurrected or cleaned.
+	t.Run("removal", func(t *testing.T) {
+		// The removal case can also run on its own.
+		write(filepath.Join(dir, "result.json"), Result{End: now})
+		dir := create("removing")
+		realGit, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := t.TempDir()
+		t.Setenv("REAL_GIT", realGit)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		const wrapper = `#!/bin/sh
+case " $* " in
+  *" worktree remove "*)
+    touch "$HOME/paused"
+    while [ ! -e "$HOME/resume" ]; do sleep 0.02; done
+    ;;
+esac
+exec "$REAL_GIT" "$@"
+`
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0700); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		done := make(chan struct{})
+		var rep CompactReport
+		var passErr error
+		go func() {
+			defer close(done)
+			rep, passErr = CompactEndedRunsContext(ctx, opts)
+		}()
+		defer func() { cancel(); <-done }()
+		for !exists(filepath.Join(home, "paused")) {
+			select {
+			case <-done:
+				t.Fatalf("did not reach removal: %+v %v", rep, passErr)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		unlock, err := tryWorkspaceDispatchLock()
+		if err != nil {
+			t.Fatal("Git removal held dispatch root")
+		}
+		unlock()
+		for _, action := range []string{"retry", "clean", "close"} {
+			if _, err := Handle(Request{Action: action, Name: "removing"}); err == nil || !strings.Contains(err.Error(), "checkout busy") {
+				t.Fatalf("%s during removal: %v", action, err)
+			}
+		}
+		if _, err := Handle(Request{Action: "validation-result", Name: "other", ValidationRecord: ValidationRecord{Name: "validator-remove", State: "pass"}}); err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(home, "resume"), true)
+		<-done
+		if passErr != nil || !slices.Equal(rep.Compacted, []string{"removing"}) || exists(filepath.Join(dir, "wt")) {
+			t.Fatalf("removal: %+v %v", rep, passErr)
+		}
+		if err := checkCheckoutIdle(dir); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 }

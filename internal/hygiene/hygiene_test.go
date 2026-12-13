@@ -513,3 +513,31 @@ func TestRunEvictsWorkspaceSlotsOnlyWhileUnderPressure(t *testing.T) {
 	assertCache(newer)
 	assertCache(other)
 }
+
+// Cancellation must reach the production dispatch walker. Without cancellation
+// the same pass must inspect the fixture and report its unreadable metadata.
+func TestRunnerDispatchCancellation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	root := filepath.Join(home, "orders")
+	t.Setenv("HEV_ORDERS_DIR", root)
+	dir := filepath.Join(root, "candidate")
+	if err := os.MkdirAll(filepath.Join(dir, "wt"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := Runner{Home: home, TempDir: t.TempDir(), DispatchDir: root, OS: "linux", DiskFree: func(string) (uint64, error) { return 80 * BytesPerGiB, nil }}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	rep, err := r.Run(ctx, DefaultConfig(), true)
+	if err != nil || !slices.Contains(rep.Errors, context.Canceled.Error()) || len(rep.KeptRuns) != 0 {
+		t.Fatalf("canceled pass: %+v, %v", rep, err)
+	}
+	rep, err = r.Run(t.Context(), DefaultConfig(), true)
+	if err != nil || len(rep.Errors) != 0 || len(rep.KeptRuns) != 1 || rep.KeptRuns[0].Name != "candidate" {
+		t.Fatalf("active pass: %+v, %v", rep, err)
+	}
+}
