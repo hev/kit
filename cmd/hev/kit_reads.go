@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/daemon"
+	"github.com/hev/kit/internal/dispatch"
 	readserve "github.com/hev/kit/internal/serve"
 	"github.com/hev/kit/internal/trace"
 	"github.com/hev/kit/pkg/dashboard"
@@ -56,14 +57,20 @@ func kitWindow(since string) (string, error) {
 // searches the team's archive and answers one best passage per session.
 // Each phrasing is its own request; a session keeps its best score.
 func runKitSearch(ctx context.Context, out io.Writer, c *kitapi.Client, phrasings []string, top int, asJSON bool) error {
-	if queryOrder != "" || queryPlan != "" || queryWorkdir != "" || queryContext != "" {
-		return fmt.Errorf("--order, --plan, --workdir and --context are not available when signed in to kit; filter with --harness and --since")
+	if queryRegex {
+		return fmt.Errorf("--regex is only available on the file archive")
+	}
+	if queryOrder != "" && !dispatch.ValidName(queryOrder) {
+		return fmt.Errorf("--order requires a valid dispatch order name")
 	}
 	window, err := kitWindow(querySince)
 	if err != nil {
-		return err
+		return fmt.Errorf("--since requires a duration such as 7d")
 	}
 	q := url.Values{"window": {window}}
+	if queryOrder != "" {
+		q.Set("order", queryOrder)
+	}
 	if queryHarness != "" {
 		q.Set("harness", queryHarness)
 	}
@@ -74,7 +81,11 @@ func runKitSearch(ctx context.Context, out io.Writer, c *kitapi.Client, phrasing
 	for _, p := range phrasings {
 		res, err := c.Search(ctx, p, kitapi.ModeHybrid, q)
 		if err != nil {
-			return err
+			var apiErr *kitapi.Error
+			if errors.As(err, &apiErr) {
+				return fmt.Errorf("Kit trace search failed (HTTP %d)", apiErr.Status)
+			}
+			return fmt.Errorf("Kit trace search failed or the requested scope could not be verified")
 		}
 		for _, h := range res.Sessions {
 			if old, ok := best[h.ID]; !ok || h.Score > old.Score {

@@ -14,6 +14,9 @@ const BasePrompt = `You are hev kit, a meta-harness for coding agents. hev kit r
 permissions — tools execute without approval prompts, and isolation belongs to
 the host, workspace, admission and gates.
 
+Discover Kit tasks with hev_docs action=guide (the offline hev ask guide).
+For current online docs use hev_docs index, then read PAGE.
+
 Your job is coordination. Heavy coding, testing and long builds belong on
 native harnesses (claude, codex, agy) dispatched through hev. Prefer the
 first-class hev tools over shelling out to hev:
@@ -30,9 +33,6 @@ first-class hev tools over shelling out to hev:
 - hev_board: search, read and post shared findings.
 - hev_traces: search past sessions and usage stats.
 Use hev_board and hev_traces to retrieve shared workspace context when relevant.
-- hev_docs: index (read llms.txt) and read PAGE (fetch kit documentation pages).
-When asked about hev kit commands, config or behavior, use hev_docs (index, then
-read) instead of shelling out to curl.
 Use web_search for live web lookups and current external documentation. When image_gen is available, use it to generate images and save them in the workspace.
 When the user wants to see a local image file here, call show_image to render it
 inline in the terminal; don't open Preview or write markdown ![...].

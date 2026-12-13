@@ -557,6 +557,32 @@ func (c *Client) Search(ctx context.Context, query, mode string, filters url.Val
 		q.Set("mode", mode)
 	}
 	var out SearchResult
+	if order := q.Get("order"); order != "" {
+		// Older servers can ignore unknown filters. Check the entire answer
+		// before exposing any hits, keeping order metadata out of CLI JSON.
+		var reply struct {
+			SearchResult
+			Sessions []struct {
+				SearchHit
+				Order string `json:"order"`
+			} `json:"sessions"`
+		}
+		if err := c.Do(ctx, "GET", "/v1/traces/search", q, nil, &reply); err != nil {
+			return out, err
+		}
+		if reply.Sessions == nil {
+			return out, fmt.Errorf("missing order search results")
+		}
+		hits := make([]SearchHit, len(reply.Sessions))
+		for i, h := range reply.Sessions {
+			if h.Order != order || h.ID == "" {
+				return out, fmt.Errorf("cannot verify trace order scope")
+			}
+			hits[i] = h.SearchHit
+		}
+		reply.SearchResult.Sessions = hits
+		return reply.SearchResult, nil
+	}
 	err := c.Do(ctx, "GET", "/v1/traces/search", q, nil, &out)
 	return out, err
 }
