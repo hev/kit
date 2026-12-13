@@ -921,6 +921,11 @@ func Handle(q Request) (r Response, handleErr error) {
 				unlock()
 			}
 		}()
+		if q.Action == "rework" {
+			if err := checkCheckoutIdle(dir); err != nil {
+				return r, err
+			}
+		}
 		if q.Action == "rework" && readJSON(filepath.Join(dir, "meta.json"), &m) == nil && m.Forward != nil {
 			unlock()
 			locked = false
@@ -1469,6 +1474,10 @@ func Handle(q Request) (r Response, handleErr error) {
 			return r, err
 		}
 		defer unlock()
+		if err := checkCheckoutIdle(dir); err != nil {
+			return r, err
+		}
+
 		live, err = liveNames()
 		if err == nil {
 			err = addReservations(live)

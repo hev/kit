@@ -218,6 +218,9 @@ func amend(q Request) (Response, error) {
 		return r, err
 	}
 	defer unlock()
+	if err := checkCheckoutIdle(dir); err != nil {
+		return r, err
+	}
 	var m Meta
 	if err = readJSON(filepath.Join(dir, "meta.json"), &m); err != nil {
 		return r, err
