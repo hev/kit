@@ -414,10 +414,16 @@ func runOnboard(ctx context.Context, o onboardOptions) error {
 
 	// 4. The Picker, or what to do next.
 	fmt.Fprintln(out)
-	if picker := pickerCommand(); picker != nil && !o.NoPicker {
-		fmt.Fprintln(out, "Opening the Picker…")
-		picker.Stdin, picker.Stdout, picker.Stderr = o.In, out, out
-		return picker.Run()
+	if !o.NoPicker {
+		picker, err := installedPicker(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if picker != nil {
+			fmt.Fprintln(out, "Opening the Picker…")
+			picker.Stdin, picker.Stdout, picker.Stderr = o.In, out, out
+			return picker.Run()
+		}
 	}
 	fmt.Fprintln(out, "Next steps:")
 	fmt.Fprintln(out, "  hev s                       what kit is doing on this machine")
@@ -431,22 +437,6 @@ func servePortOrDefault() int {
 		return cfg.Local.ServePort
 	}
 	return 8099
-}
-
-// pickerCommand finds the Picker: a `pick` subcommand of this hev, or a
-// `hev-pick` executable on PATH. Nil when neither is installed.
-func pickerCommand() *exec.Cmd {
-	for _, c := range rootCmd.Commands() {
-		if c.Name() == "pick" {
-			if exe, err := os.Executable(); err == nil {
-				return exec.Command(exe, "pick")
-			}
-		}
-	}
-	if p, err := lookPath("hev-pick"); err == nil {
-		return exec.Command(p)
-	}
-	return nil
 }
 
 var onboardNoPicker, onboardNoDashboard bool

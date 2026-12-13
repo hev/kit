@@ -89,5 +89,6 @@ func runPickerAgent(cmd *cobra.Command, args []string) error {
 	}
 	child := exec.Command(binary, flags...)
 	child.Env = append(env, "HEV_PICK_RECEPTION=1")
+	child.Env = child.Environ()
 	return runSecretsChild(child)
 }

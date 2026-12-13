@@ -1135,3 +1135,14 @@ fn kit_reception_uses_workspace_and_native_close_without_shell_scripts() {
     assert!(fixture.log("hev").contains("close\0$7\0"));
     assert!(!fixture.log("tmux").contains("kill-session"));
 }
+
+#[test]
+fn invalid_arguments_do_not_echo_private_values() {
+    let fixture = Fixture::new();
+    for args in [vec!["/private/marker"], vec!["--wall", "secret-marker"]] {
+        let output = fixture.command().args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("marker"));
+    }
+    assert!(fixture.run(&["--help"]).stdout.starts_with(b"hev-pick"));
+}

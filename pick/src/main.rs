@@ -1,9 +1,8 @@
 mod config;
-mod process;
-
 mod data;
 mod frequents;
 mod history;
+mod process;
 mod procs;
 mod ui;
 mod wall;
@@ -814,7 +813,10 @@ fn main() {
         eprintln!("hev-pick: {error}");
         // A popup exits immediately on failure; fzf's execute+reload also erases
         // stderr. Keep interactive failures visible until the operator dismisses.
-        if io::stdin().is_terminal() && io::stderr().is_terminal() {
+        if env::args().nth(1).as_deref() == Some("--kill-session")
+            && io::stdin().is_terminal()
+            && io::stderr().is_terminal()
+        {
             eprintln!("No further close actions will run. Press Enter to return.");
             let mut line = String::new();
             let _ = io::stdin().read_line(&mut line);
@@ -867,7 +869,30 @@ z zooms, Enter jumps to a pane or zooms a dispatch tile and q quits.",
             let path =
                 config::state_dir(&config.home).join(format!("reload.{}", std::process::id()));
             std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
-            std::fs::write(&path, data::render(&items, true))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            // A cancelled fzf transform may never consume its file.
+            for entry in std::fs::read_dir(path.parent().unwrap())?.flatten() {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .strip_prefix("reload.")
+                    .is_some_and(|id| id.parse::<u32>().is_ok())
+                    && entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > Duration::from_secs(3600))
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)?
+                .write_all(data::render(&items, true).as_bytes())?;
             let file = ui::shell_quote(&path.to_string_lossy());
             println!("reload-sync(cat {file}; rm -f {file})");
             Ok(())
@@ -884,14 +909,14 @@ z zooms, Enter jumps to a pane or zooms a dispatch tile and q quits.",
         }
         Some("--wall") => {
             let grid = match args.get(1) {
-                Some(value) => Some(wall::parse_grid(value).ok_or_else(|| {
-                    format!("--wall takes COLSxROWS from 1x1 to 16x16, not {value}")
-                })?),
+                Some(value) => Some(
+                    wall::parse_grid(value).ok_or("--wall takes COLSxROWS from 1x1 to 16x16")?,
+                ),
                 None => None,
             };
             wall::run(&Config::load(), grid)
         }
         None => local_picker(&mut Config::load()),
-        Some(arg) => Err(format!("unknown argument: {arg}").into()),
+        Some(_) => Err("unknown option, see hev pick --help".into()),
     }
 }

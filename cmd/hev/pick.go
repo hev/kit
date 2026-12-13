@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -20,6 +21,8 @@ func init() {
 	rootCmd.AddCommand(newPickerCommand("pick", "Open the workspace session picker"), newPickerCommand("wall", "Mirror live agent panes and dispatch logs"))
 }
 
+var errPickerMissing = errors.New("hev-pick is required (brew install hev/tap/hev-pick)")
+
 func pickerBinary(hev string) (string, error) {
 	if path, err := exec.LookPath(filepath.Join(filepath.Dir(hev), "hev-pick")); err == nil {
 		return path, nil
@@ -27,7 +30,7 @@ func pickerBinary(hev string) (string, error) {
 	if path, err := exec.LookPath("hev-pick"); err == nil {
 		return path, nil
 	}
-	return "", errors.New("hev-pick is required (brew install hev/tap/hev-pick)")
+	return "", errPickerMissing
 }
 
 func newPickerCommand(name, short string) *cobra.Command {
@@ -35,24 +38,44 @@ func newPickerCommand(name, short string) *cobra.Command {
 		if runtime.GOOS == "windows" {
 			return errors.New("the tmux picker requires macOS or Linux")
 		}
-		hev, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		path, err := pickerBinary(hev)
-		if err != nil {
-			return err
-		}
 		if name == "wall" && (len(args) == 0 || args[0] != "--help" && args[0] != "-h") {
 			args = append([]string{"--wall"}, args...)
 		}
-		child := exec.Command(path, args...)
-		child.Env, err = pickerEnv(hev)
+		child, err := installedPicker(cmd.Context(), args)
 		if err != nil {
 			return err
 		}
+		if child == nil {
+			return errPickerMissing
+		}
 		return runSecretsChild(child)
 	}}
+}
+
+// Onboarding opens the same configured binary when available and otherwise
+// prints next steps. Registering the CLI command alone does not install it.
+func installedPicker(ctx context.Context, args []string) (*exec.Cmd, error) {
+	if runtime.GOOS == "windows" {
+		return nil, nil
+	}
+	hev, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	path, err := pickerBinary(hev)
+	if errors.Is(err, errPickerMissing) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	child := exec.CommandContext(ctx, path, args...)
+	child.Env, err = pickerEnv(hev)
+	if err != nil {
+		return nil, err
+	}
+	child.Env = child.Environ()
+	return child, nil
 }
 
 // Project only display settings into the picker and its fzf callbacks. Never

@@ -66,3 +66,29 @@ echo "$*|$TMUX_CLIENTS|$TMUX_THEME_COLORS|$TMUX_FOH_PLACES|$HEV_PICK_STATE"
 		t.Fatal("flags, configuration precedence or socket isolation failed")
 	}
 }
+
+func TestPickerReceptionUsesWorkspaceProfile(t *testing.T) {
+	home := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(home, "config.toml")
+	if err := os.WriteFile(cfg, []byte("[workspaces.acme]\ndir='~/acme'\nlogin='own'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "claude"), []byte(`#!/bin/sh
+test "$HEV_WORKSPACE" = acme && test "$CLAUDE_CONFIG_DIR" = "$HOME/.hev/workspaces/acme/harnesses/claude" && test -z "$ANTHROPIC_API_KEY" || exit 3
+echo "$*"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, exe, "pick-agent", "claude")
+	child.Env = []string{"HOME=" + home, "PATH=" + home, "HEV_TEST_AS_HEV=1", "HEV_CONFIG=" + cfg, "HEV_WORKSPACE=acme", "ANTHROPIC_API_KEY=must-not-cross"}
+	out, err := child.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "XP-style pairing across models") || strings.Contains(string(out), "must-not-cross") {
+		t.Fatalf("reception profile or pairing instructions missing: %v", err)
+	}
+}
