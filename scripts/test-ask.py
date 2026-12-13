@@ -37,6 +37,9 @@ with tempfile.TemporaryDirectory() as tmp:
     env["HEV_WORKSPACE"] = "PRIVATE_CANARY"
     assert run("ask") == guide and run("ask", "tree") == tree
     assert "dispatch" in run("ask", "grep", "--match")
+    assert "traces" in run("ask", "grep", "--order")
+    assert "hev traces search --order" in run("ask", "cat", "traces")
+    assert "hev traces search --order NAME QUERY" in run("ask", "cat", "dispatch")
     assert "No matching" in run("ask", "grep", "PRIVATE_CANARY")
     for row in tree.splitlines():
         topic = row.split()[0]

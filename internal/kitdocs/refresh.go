@@ -17,7 +17,7 @@ import (
 	"github.com/hev/ask/pkg/ask"
 )
 
-const pin = "3918cfb08b87b0d85fbb51f8d9a98382f3b353c9af2d173d5c1d7b5885e304a8"
+const pin = "21aa6d6e320fd6389e02b2d160936d90cdf5f1ae45b9d05ae941e82606aa9bf3"
 
 // Inclusive line pairs in the public page sources, in reading order.
 var pages = []struct {
@@ -26,11 +26,11 @@ var pages = []struct {
 }{
 	{"install", "Agent task guide", []int{14, 35}},
 	{"board", "Search shared findings", []int{63, 66, 70, 74, 97, 97, 101, 103}},
-	{"dispatch", "Watch a run", []int{158, 162, 166, 173, 186, 200, 202, 203}},
+	{"dispatch", "Watch a run", []int{158, 162, 166, 173, 186, 200, 202, 203, 581, 583}},
 	{"evidence", "Verify evidence packages", []int{119, 125, 128, 129, 175, 178}},
 	{"peers", "Coordinate with live agents", []int{44, 44, 48, 51, 72, 72, 76, 78, 256, 269}},
 	{"skills-shelf", "Search installed skills", []int{150, 164}},
-	{"traces", "Find prior work", []int{217, 217, 221, 223, 236, 246, 266, 269}},
+	{"traces", "Find prior work", []int{217, 217, 221, 223, 236, 246, 266, 269, 280, 295}},
 	{"updating", "Check for updates", []int{43, 50}},
 }
 

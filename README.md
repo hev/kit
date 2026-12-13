@@ -84,6 +84,10 @@ hev dispatch show explain-project
 hev traces search 'architecture' --order explain-project
 ```
 
+When signed in to Kit, `--order` matches the exact dispatch name in your
+workspace before ranking. You can add `--harness`, `--since` or another
+phrasing with `--also`. Kit returns the best passage from each matching session.
+
 ## Dispatch
 
 Run coding agents across one machine or a fleet of local, closet, and cloud
