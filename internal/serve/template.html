@@ -1019,9 +1019,10 @@ function renderTool(it, nested){
     d.innerHTML = it.patch.map(h=>`<span class="c">@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@</span>\n`+(h.lines||[]).map(l=>`<span class="${l[0]==='+'?'a':l[0]==='-'?'d':'c'}">${esc(l)}</span>`).join('\n')).join('\n');
     wrap.append(d);
   }
-  const res = (it.result||'').trimEnd();
+  const result = it.result||'';
+  const res = it.images?.length ? result : result.trimEnd();
   if (it.images?.length){
-    wrap.append(inlineImages(el('div',{class:'res open'}),it.result||'',it.images));
+    wrap.append(inlineImages(el('div',{class:'res open'}),res,it.images));
   } else if (res){
     const lines = res.split('\n');
     const r = el('div',{class:'res'+(it.error?' err':'')});
