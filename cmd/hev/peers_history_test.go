@@ -92,7 +92,7 @@ func TestPeerHistoryAuthenticatedSearchIsAtomic(t *testing.T) {
 		{200, strings.Replace(valid, `"id"`, `"ID"`, 1), false},
 		{200, strings.Replace(valid, `"id"`, `"sender":"private","id"`, 1), false},
 		{200, valid + "{}", false}, {200, valid + strings.Repeat(" ", 1<<20), false},
-		{200, "null", false}, {307, "private", false}, {404, "private", false}, {503, "private", false},
+		{200, "null", false}, {307, "private", false}, {404, "private", false},
 	} {
 		var calls atomic.Int32
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +120,7 @@ func TestPeerHistorySyncOnlyFinalReceiptsAndBoundedReplay(t *testing.T) {
 	h := historyFixture(t)
 	var inbox, receipts bytes.Buffer
 	for i := 1; i <= 53; i++ {
-		fmt.Fprintf(&inbox, `{"recipient_session":"desk","recipient_incarnation":"current","transport_state":"queued","id":"m%d","message":"cobalt /private/test %s %s password=should-hide","ts":1}`+"\n", i, h.key, h.token)
+		fmt.Fprintf(&inbox, `{"recipient_session":"desk","recipient_incarnation":"current","transport_state":"queued","id":"m%d","message":"cobalt /private/test %s %s password=should-hide whsec_0123456789abcdef0123456789abcdef","ts":1}`+"\n", i, h.key, h.token)
 		for n, kind := range []string{"consumed", "acknowledged"} {
 			fmt.Fprintf(&receipts, `{"recipient_incarnation":"current","id":"m%d","kind":"%s","ts":%d}`+"\n", i, kind, n+2)
 		}
@@ -133,12 +133,17 @@ func TestPeerHistorySyncOnlyFinalReceiptsAndBoundedReplay(t *testing.T) {
 	if err != nil || len(rest.batch) != 21 || rest.batch[0].ID != "m21" || rest.next != 0 {
 		t.Fatal("older ACKs starved")
 	}
-	replay, err := h.finalized(inbox.Bytes(), receipts.Bytes(), 0)
+	next := historyFixture(t)
+	next.scrub, err = redact.New(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := next.finalized(inbox.Bytes(), receipts.Bytes(), 0)
 	if err != nil || replay.batch[0] != page.batch[0] {
 		t.Fatal("replay changed")
 	}
 	safe := page.batch[0].Message
-	for _, s := range []string{"/private", h.key, h.token, "should-hide"} {
+	for _, s := range []string{"/private", h.key, h.token, "should-hide", "whsec_", "#"} {
 		if strings.Contains(safe, s) || !strings.Contains(safe, "cobalt") {
 			t.Fatal("redaction failed")
 		}
@@ -190,5 +195,38 @@ func TestPeerHistorySnapshotRejectsLinksAndPartialWrites(t *testing.T) {
 	}
 	if _, _, ok := o.HistorySnapshot(); ok {
 		t.Fatal("followed a link")
+	}
+}
+
+func TestPeerHistoryErrorsPreserveActionWithoutOutput(t *testing.T) {
+	h := historyFixture(t)
+	for status, want := range map[int]error{
+		400: errHistory, 401: errHistory, 403: errHistory, 404: errHistory,
+		409: errHistoryConflict, 429: errHistoryTemporary, 503: errHistoryTemporary,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Retry-After", "secret")
+				w.WriteHeader(status)
+				fmt.Fprintf(w, `{"accepted":1,"error":"secret %s %s"}`, h.key, h.token)
+			}))
+			defer srv.Close()
+			h.base = srv.URL
+			var out bytes.Buffer
+			page := historyPage{batch: []historyMessage{{ID: "one", Message: "cobalt", Sent: 1000, Consumed: 2000, Ack: 3000}}}
+			if err := h.writePage(t.Context(), &out, page, true); err != want || out.Len() != 0 {
+				t.Fatal("upload error changed action or emitted counts")
+			}
+			for _, asJSON := range []bool{false, true} {
+				if err := h.writeSearch(t.Context(), &out, "private", 1, asJSON); err != want || out.Len() != 0 {
+					t.Fatal("search error changed action or emitted data")
+				}
+			}
+			if calls.Load() != 3 {
+				t.Fatal("unexpected automatic retry")
+			}
+		})
 	}
 }

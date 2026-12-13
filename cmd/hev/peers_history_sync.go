@@ -155,19 +155,26 @@ func (h *peerHistory) sync(ctx context.Context, out io.Writer, upload bool, befo
 		return errHistory
 	}
 	page, err := h.finalized(messages, receipts, before)
-	batch := page.batch
 	if err != nil {
 		return err
 	}
+	if upload && len(page.batch) > 0 && !h.stillBound(ctx) {
+		return errHistory
+	}
+	return h.writePage(ctx, out, page, upload)
+}
+
+func (h *peerHistory) writePage(ctx context.Context, out io.Writer, page historyPage, upload bool) error {
+	batch := page.batch
 	var reply struct {
 		Accepted int `json:"accepted"`
 	}
 	if upload && len(batch) > 0 {
-		if !h.stillBound(ctx) {
-			return errHistory
-		}
 		body := map[string]any{"recipient_incarnation": h.owner.Epoch, "data": batch}
-		if h.post(ctx, "/ingest", body, &reply) != nil || reply.Accepted != len(batch) {
+		if err := h.post(ctx, "/ingest", body, &reply); err != nil {
+			return err
+		}
+		if reply.Accepted != len(batch) {
 			return errHistory
 		}
 	}

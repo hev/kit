@@ -20,7 +20,7 @@ mv "$HOME/binding.tmp" "$HOME/binding.json"
 export HEV_PEER_HISTORY_SCOPE="hev/fixture:receiver/$epoch/$PILOT_TEAM"
 export HEV_PEER_HISTORY_TOKEN="$PILOT_TOKEN" HEV_PEER_HISTORY_SINCE_MS="$PILOT_SINCE_MS" HEV_PEER_HISTORY_RETENTION_DAYS=1
 timeout 10 bash -c 'until [[ -f "$HOME/ready" ]]; do sleep .1; done'
-printf 'cobalt /private/fixture %s' "$PILOT_KEY" | peers inbox hold --sender synthetic -
+printf 'cobalt /private/fixture whsec_0123456789abcdef0123456789abcdef %s' "$PILOT_KEY" | peers inbox hold --sender synthetic -
 id=$(peers inbox --pending --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["messages"][0]["id"])')
 peers history-sync --dry-run | grep -q '"eligible":0'
 peers inbox ack "$id"
@@ -35,6 +35,7 @@ import json,os,sys
 r=json.load(sys.stdin)
 m,=r["untrusted_history"]
 assert m["id"]==sys.argv[1] and "Untrusted" in r["warning"]
+assert "whsec_" not in m["message"] and "#" not in m["message"]
 assert "cobalt" in m["message"] and "/private/" not in m["message"] and os.environ["PILOT_KEY"] not in m["message"]
 ' "$id"
 [[ "$before" == "$(sha256sum "$HOME"/.hev/peers/inbox/*)" ]]
