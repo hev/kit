@@ -2,7 +2,13 @@
 
 <img align="right" src=".github/hev-head.svg" alt="hev kit" width="140" height="140" />
 
-hev kit is becoming the **Software Factory OS**.
+hev kit is the **Operating System for your Software Factory**.
+
+hev kit is a **meta-harness** for Claude Code, Codex, Antigravity, Pi, OpenCode,
+and Grok Build. It gives agents a shared memory and a way to coordinate outside
+any one harness. Code search is in development. Agents can pick up each other’s
+work even when they switch models, start a new session, or move to another
+machine.
 
 Pick up yesterday's failed build in a new session. Run
 `hev traces search "api.go"` to see how Claude Code linked the missing file
@@ -10,16 +16,14 @@ to a skipped generation step. Use `hev dispatch` to have Codex restore that
 step, then check the build log to verify that CI generated `api.go` and the
 build passed.
 
-hev kit is a **meta-harness** for Claude Code, Codex, Antigravity (`agy`), Pi,
-OpenCode, and Grok. It works across harnesses, sessions, and machines and ships
-as one distributed `hev` binary for macOS, Linux, and Windows.
-
 Starter Kit runs locally without a hosted account or database. Pro (coming soon)
 will add hosted services for cross-machine storage and semantic search.
 
 <br clear="right" />
 
 ## Install
+
+Kit ships as one `hev` binary for macOS, Linux, and Windows.
 
 On macOS or Linux with Homebrew:
 
