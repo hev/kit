@@ -85,6 +85,8 @@ type Meta struct {
 	ParentSpanID string    `json:"parent_span_id,omitempty"`
 	Asks         []AskSpan `json:"asks,omitempty"`
 	Untraced     string    `json:"untraced,omitempty"`
+	// Recovered counts automatic host-local recoveries for this run.
+	Recovered int `json:"recovered,omitempty"`
 }
 type Result struct {
 	Harness  string           `json:"harness,omitempty"`
@@ -113,6 +115,7 @@ type Result struct {
 	Timeout           bool      `json:"timeout"`
 	Signal            string    `json:"signal,omitempty"`
 	Stopped           bool      `json:"stopped,omitempty"`
+	Interrupted       bool      `json:"interrupted,omitempty"`
 	Error             string    `json:"error,omitempty"`
 	RepeatReason      string    `json:"repeat_reason,omitempty"`
 	NotifyError       string    `json:"notify_error,omitempty"`
@@ -218,16 +221,24 @@ const Prompt = "Read ../order.md (the full order). Work in this git worktree. Ch
 // workerPrompt is the harness prompt before the requester line. A one-shot
 // implementation run also gets the final-marker contract and any answers.
 func workerPrompt(dir string, m Meta) string {
+	rec := recoveryPrompt(m)
 	if m.Parent != "" {
 		if m.ReviewOnly {
-			return ReviewValidatorPrompt + reviewNotesPrompt(m)
+			return ReviewValidatorPrompt + reviewNotesPrompt(m) + rec
 		}
-		return ValidatorPrompt
+		return ValidatorPrompt + rec
 	}
 	if m.Every != "" {
-		return Prompt + reviewNotesPrompt(m)
+		return Prompt + reviewNotesPrompt(m) + rec
 	}
-	return Prompt + reviewNotesPrompt(m) + OutcomePrompt + decisionPrompt(dir)
+	return Prompt + reviewNotesPrompt(m) + OutcomePrompt + decisionPrompt(dir) + rec
+}
+
+func recoveryPrompt(m Meta) string {
+	if m.Recovered <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" This attempt was automatically recovered after a host or supervisor interruption (recovery #%d); your worktree, branch, ../inbox.md, ../status.md, and ../report.md were preserved in place. Inspect ../status.md, ../inbox.md, ../report.md, git status/log, and any existing PR or remote branch state before repeating external actions such as pushing, opening a PR, posting messages, or re-running side-effecting commands.", m.Recovered)
 }
 
 // reviewNotesPrompt asks a worker for ../review-notes.json: anchored notes in
@@ -358,6 +369,9 @@ func superviseRound(name string) (superviseErr error) {
 	r := Result{SameHost: m.SameHost, ExitCode: 1, Start: time.Now().UTC(), Branch: m.Branch, ContextDigest: m.ContextDigest, TraceID: m.TraceID, SpanID: m.SpanID}
 	if m.Parent != "" {
 		defer func() {
+			if r.Interrupted {
+				return
+			}
 			update := ValidationRecord{SameHost: m.SameHost, Revision: m.Revision, Name: m.Name, Host: m.Host, State: "fail", Verdict: r.Verdict, Evidence: filepath.Join(dir, "evidence"), Error: r.Error}
 			if superviseErr != nil {
 				update.Error = superviseErr.Error()
@@ -380,6 +394,7 @@ func superviseRound(name string) (superviseErr error) {
 	if e := WriteJSON(resultPath, r); e != nil {
 		return e
 	}
+	recordRecoveryActive(dir, "run", m.Name, r.Start, m.SpanID, "running", loadSchedule(dir).Rounds)
 	wt := filepath.Join(dir, "wt")
 	log, e := os.OpenFile(filepath.Join(dir, "log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if e != nil {
@@ -398,12 +413,19 @@ func superviseRound(name string) (superviseErr error) {
 			select {
 			case sig := <-signals:
 				r.Signal = sig.String()
-				r.Stopped = true
+				if exists(filepath.Join(dir, "stop")) {
+					r.Stopped = true
+				} else {
+					r.Interrupted = true
+					markRecoveryInterrupted(dir, "run", m.Name, r.Start, m.SpanID, sig.String(), "running", loadSchedule(dir).Rounds)
+				}
 			default:
 			}
-			if r.Stopped || exists(filepath.Join(dir, "stop")) {
+			if r.Stopped || r.Interrupted || exists(filepath.Join(dir, "stop")) {
 				r.ExitCode = 143
-				r.Stopped = true
+				if !r.Interrupted {
+					r.Stopped = true
+				}
 				break
 			}
 			if m.Parent != "" && !m.AllowSameModel && (m.Implementer == nil || CheckValidator(Order{Harness: m.Implementer.Harness, Model: m.Implementer.Model}, ValidationConfig{Harness: target.Harness, Model: target.Model}, false) != nil) {
@@ -427,7 +449,7 @@ func superviseRound(name string) (superviseErr error) {
 		attempt.Harness, attempt.Model, attempt.Effort = target.Harness, target.Model, target.Effort
 		r.Harness, r.Model, r.Error, r.Session, r.ExitCode = target.Harness, target.Model, "", "", 1
 		setupErr := workerAttempt(dir, wt, resultPath, attempt, &r, log, signals)
-		if setupErr != nil {
+		if setupErr != nil && !r.Interrupted {
 			r.Error = setupErr.Error()
 		}
 		a := HarnessAttempt{FallbackTarget: target, Status: "succeeded"}
@@ -439,7 +461,7 @@ func superviseRound(name string) (superviseErr error) {
 			}
 		}
 		r.Attempts = append(r.Attempts, a)
-		if setupErr != nil || r.ExitCode == 0 || r.Stopped || r.Timeout || r.Halted || r.HaltEscalated {
+		if setupErr != nil || r.ExitCode == 0 || r.Stopped || r.Interrupted || r.Timeout || r.Halted || r.HaltEscalated {
 			break
 		}
 	}
@@ -488,6 +510,12 @@ func superviseRound(name string) (superviseErr error) {
 	}
 	if e = WriteJSON(resultPath, r); e != nil {
 		return e
+	}
+	if r.Interrupted {
+		return nil
+	}
+	if m.Every == "" {
+		finishRecoveryActive(dir)
 	}
 	if r.Stopped {
 		reason, _ := os.ReadFile(filepath.Join(dir, "stop"))
@@ -709,6 +737,11 @@ func reloadAttemptOrder(dir string, m *Meta, start time.Time, deadline *time.Tim
 	}
 	if deadline != nil && (current.Timeout != m.Timeout || current.MaxLifetime != m.MaxLifetime) {
 		remaining := time.Until(start.Add(time.Duration(current.Timeout) * time.Minute))
+		if current.Every == "" && current.Recovered > 0 && !current.Start.IsZero() {
+			if left := time.Until(current.Start.Add(time.Duration(current.Timeout) * time.Minute)); left < remaining {
+				remaining = left
+			}
+		}
 		if remaining < 0 {
 			remaining = 0
 		}
@@ -746,6 +779,11 @@ func namespaceEnvironment(env []string, namespace string) []string {
 
 func workerRemaining(m Meta, start time.Time) time.Duration {
 	roundLimit := time.Until(start.Add(time.Duration(m.Timeout) * time.Minute))
+	if m.Every == "" && m.Recovered > 0 && !m.Start.IsZero() {
+		if remaining := time.Until(m.Start.Add(time.Duration(m.Timeout) * time.Minute)); remaining < roundLimit {
+			roundLimit = remaining
+		}
+	}
 	if m.Every != "" {
 		lifetime, _ := time.ParseDuration(m.MaxLifetime)
 		remaining := time.Until(m.Start.Add(lifetime))
@@ -877,6 +915,22 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 		for !finished {
 			select {
 			case e = <-done:
+				select {
+				case sig := <-signals:
+					r.Signal = sig.String()
+					if exists(filepath.Join(dir, "stop")) {
+						r.Stopped = true
+					} else {
+						r.Interrupted = true
+						markRecoveryInterrupted(dir, "run", m.Name, r.Start, m.SpanID, sig.String(), "running", loadSchedule(dir).Rounds)
+					}
+				default:
+					if !exists(filepath.Join(dir, "stop")) {
+						if childSig, ok := childTerminatedByShutdownSignal(e); ok {
+							markRecoveryChildSignaled(dir, "run", m.Name, r.Start, m.SpanID, childSig, "running", loadSchedule(dir).Rounds)
+						}
+					}
+				}
 				finished = true
 			case <-ticker.C:
 				reloadAttemptOrder(dir, &m, r.Start, deadline)
@@ -900,8 +954,13 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 					finished = true
 				}
 			case sig := <-signals:
-				r.Stopped = true
 				r.Signal = sig.String()
+				if exists(filepath.Join(dir, "stop")) {
+					r.Stopped = true
+				} else {
+					r.Interrupted = true
+					markRecoveryInterrupted(dir, "run", m.Name, r.Start, m.SpanID, sig.String(), "running", loadSchedule(dir).Rounds)
+				}
 				kill()
 				e = <-done
 				finished = true
@@ -924,13 +983,20 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 				}
 			}
 		}
-		if r.Stopped {
+		if r.Stopped || r.Interrupted {
 			r.ExitCode = 143
 		}
 	}
 
 	if m.Parent == "" {
 		afterHalt(dir, m.Name, r)
+		if r.Halted && r.Interrupted {
+			r.Interrupted = false
+			if rec, ok := LoadRecoveryRecord(dir); ok && rec.Active != nil {
+				rec.Active.Interrupted = false
+				_ = saveRecoveryRecord(dir, &rec)
+			}
+		}
 	}
 	if r.Session == "" {
 		r.Session = harnessSessionFromLogAt(m.Harness, filepath.Join(dir, "log"), logStart)

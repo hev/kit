@@ -321,3 +321,28 @@ func processRecordMayBeLive(path string) bool {
 	identity, err := processIdentity(p.PID)
 	return err == nil && identity == p.Created && syscall.Kill(p.PID, 0) == syscall.EPERM
 }
+
+func childTerminatedByShutdownSignal(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	ee, ok := err.(*exec.ExitError)
+	if !ok {
+		return "", false
+	}
+	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		sig := ws.Signal()
+		if sig == syscall.SIGTERM || sig == syscall.SIGHUP || sig == syscall.SIGINT {
+			return sig.String(), true
+		}
+	}
+	switch ee.ExitCode() {
+	case 129:
+		return syscall.SIGHUP.String(), true
+	case 130:
+		return syscall.SIGINT.String(), true
+	case 143:
+		return syscall.SIGTERM.String(), true
+	}
+	return "", false
+}

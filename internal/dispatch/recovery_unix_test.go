@@ -1,0 +1,517 @@
+//go:build !windows
+
+package dispatch
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// TestRecoverySupervisorEntryPoint lets isolated tests spawn a real detached
+// worker or orchestrator supervisor process from the test binary itself.
+func TestRecoverySupervisorEntryPoint(t *testing.T) {
+	mode := os.Getenv("HEV_TEST_RECOVERY_MODE")
+	if mode == "" {
+		return
+	}
+	if h := os.Getenv("HEV_TEST_RECOVERY_HOME"); h != "" {
+		t.Setenv("HOME", h)
+		t.Setenv("USERPROFILE", h)
+	}
+	if b := os.Getenv("HEV_TEST_BOOT_ID"); b != "" {
+		hostBootID = func() string { return b }
+	}
+	switch mode {
+	case "worker":
+		if err := Supervise(os.Getenv("HEV_TEST_RECOVERY_NAME")); err != nil {
+			os.Stderr.WriteString("Supervise error: " + err.Error() + "\n")
+			os.Exit(2)
+		}
+	case "orch":
+		d := DefaultOrchestratorDriver()
+		d.Gather = func(context.Context, OrchestratorSpec) ([]OrchestratorEvidence, error) { return nil, nil }
+		d.Notify = func(context.Context, OrchestratorNotice) error { return nil }
+		if err := SuperviseOrchestratorProcess(context.Background(), os.Getenv("HEV_TEST_RECOVERY_NAME"), d); err != nil {
+			os.Stderr.WriteString("SuperviseOrchestratorProcess error: " + err.Error() + "\n")
+			os.Exit(2)
+		}
+	}
+	os.Exit(0)
+}
+
+func startTestSupervisorProcess(t *testing.T, mode, name, dir, bootID string, extraEnv ...string) *exec.Cmd {
+	t.Helper()
+	unlock, err := lockDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRecoverySupervisorEntryPoint$")
+	cmd.Dir = dir
+	if mode == "worker" && exists(filepath.Join(dir, "wt")) {
+		cmd.Dir = filepath.Join(dir, "wt")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	env := append(withoutTerminalEnv(os.Environ()),
+		"HEV_TEST_RECOVERY_MODE="+mode,
+		"HEV_TEST_RECOVERY_NAME="+name,
+		"HEV_TEST_RECOVERY_HOME="+os.Getenv("HOME"),
+		"HEV_TEST_BOOT_ID="+bootID,
+	)
+	env = append(env, extraEnv...)
+	cmd.Env = env
+	logFile, err := os.OpenFile(filepath.Join(dir, "supervisor.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		unlock()
+		t.Fatal(err)
+	}
+	_ = logFile.Close()
+	if err := writeProcessRecord(filepath.Join(dir, "supervisor.json"), cmd.Process.Pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+		}
+		if mode == "worker" || mode == "orch" {
+			_ = stopHarness(dir)
+		}
+	})
+	return cmd
+}
+
+func waitForCondition(t *testing.T, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	entries, _ := os.ReadDir(Root())
+	var diag strings.Builder
+	for _, e := range entries {
+		d := filepath.Join(Root(), e.Name())
+		for _, f := range []string{"supervisor.log", "log", "result.json", "state.json", "recovery.json"} {
+			if b, err := os.ReadFile(filepath.Join(d, f)); err == nil && len(b) > 0 {
+				diag.WriteString("\n=== " + e.Name() + "/" + f + " ===\n" + string(b))
+			}
+		}
+	}
+	t.Fatalf("timed out waiting for %s%s", desc, diag.String())
+}
+
+func installFakeCodexAndGH(t *testing.T, binDir, codexBody string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte(codexBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestOrderlyOSShutdownSIGTERMVsExplicitStopAndCrossBootChildSignal(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 6\n")
+	bin := t.TempDir()
+	// Ensure peers state is completely empty so absence from peers never implies death.
+	t.Setenv("HEV_PEERS_STATE", t.TempDir())
+
+	// Fake codex writes harness.ready, sleeps until release marker exists, then writes done to status.md.
+	codexScript := `#!/bin/sh
+echo $$ > ../child.pid
+touch ../child.ready
+trap 'exit 143' TERM HUP INT
+while [ ! -f ../finish.allow ]; do
+  sleep 0.05
+done
+printf 'Completed after recovery.\ndone\n' > ../status.md
+exit 0
+`
+	installFakeCodexAndGH(t, bin, codexScript)
+
+	start := time.Now().UTC().Add(-2 * time.Minute)
+	setNow(time.Now().UTC())
+	setBoot("boot-os-1")
+
+	makeRealWorker := func(name string) string {
+		dir := createInterruptedWorkerFixture(t, name, start, true)
+		_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+		_ = os.Remove(filepath.Join(dir, "result.json"))
+		var m Meta
+		_ = readJSON(filepath.Join(dir, "meta.json"), &m)
+		m.LaunchEnv = []string{"PATH", "HOME", "HEV_DISPATCH_CONFIG", "HEV_PEERS_STATE"}
+		m.LaunchResolved = true
+		_ = WriteJSON(filepath.Join(dir, "meta.json"), m)
+		return dir
+	}
+
+	// Wire runLauncher to spawn our real supervisor test entrypoint.
+	runLauncher = func(d, name string) error {
+		_ = startTestSupervisorProcess(t, "worker", name, d, hostBootID())
+		return nil
+	}
+
+	// Case A: Explicit Kit stop (stop file) -> sets r.Stopped = true -> NEVER recovered even across reboot!
+	explicitDir := makeRealWorker("explicit-stop-worker")
+	explicitCmd := startTestSupervisorProcess(t, "worker", "explicit-stop-worker", explicitDir, "boot-os-1")
+	waitForCondition(t, "explicit worker child ready", func() bool {
+		return exists(filepath.Join(explicitDir, "child.ready")) && exists(filepath.Join(explicitDir, "harness.json"))
+	})
+	if _, err := Handle(Request{Action: "stop", Name: "explicit-stop-worker"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = explicitCmd.Wait()
+	var explicitRes Result
+	if err := readJSON(filepath.Join(explicitDir, "result.json"), &explicitRes); err != nil {
+		t.Fatal(err)
+	}
+	if !explicitRes.Stopped || explicitRes.Interrupted {
+		t.Fatalf("explicit stop must set Stopped and not Interrupted: %+v", explicitRes)
+	}
+
+	// Case B: Orderly OS shutdown sends SIGTERM directly to supervisor (no stop file!).
+	shutdownDir := makeRealWorker("sigterm-shutdown-worker")
+	shutdownCmd := startTestSupervisorProcess(t, "worker", "sigterm-shutdown-worker", shutdownDir, "boot-os-1")
+	waitForCondition(t, "shutdown worker child ready", func() bool {
+		return exists(filepath.Join(shutdownDir, "child.ready")) && exists(filepath.Join(shutdownDir, "harness.json"))
+	})
+	if err := shutdownCmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = shutdownCmd.Wait()
+	var shutdownRes Result
+	if err := readJSON(filepath.Join(shutdownDir, "result.json"), &shutdownRes); err != nil {
+		t.Fatal(err)
+	}
+	if shutdownRes.Stopped || !shutdownRes.Interrupted || shutdownRes.ExitCode != 143 {
+		t.Fatalf("SIGTERM without stop file must set Interrupted=true and Stopped=false: %+v", shutdownRes)
+	}
+
+	// Case C: OS shutdown race where SIGTERM hits ONLY the harness child before supervisor sees SIGTERM.
+	raceDir := makeRealWorker("child-sigterm-race")
+	raceCmd := startTestSupervisorProcess(t, "worker", "child-sigterm-race", raceDir, "boot-os-1")
+	waitForCondition(t, "race worker child ready", func() bool {
+		return exists(filepath.Join(raceDir, "child.ready")) && exists(filepath.Join(raceDir, "harness.json"))
+	})
+	pidBytes, err := os.ReadFile(filepath.Join(raceDir, "child.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	childPID, _ := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+	if err := syscall.Kill(childPID, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = raceCmd.Wait()
+
+	// On the SAME boot ("boot-os-1"), Case C must NOT be recovered (no blanket retry of same-boot child failures!),
+	// while a live worker absent from peers must NOT be disturbed!
+	liveNoPeersDir := makeRealWorker("live-absent-from-peers")
+	_ = startTestSupervisorProcess(t, "worker", "live-absent-from-peers", liveNoPeersDir, "boot-os-1")
+	waitForCondition(t, "live-absent-from-peers ready", func() bool {
+		return exists(filepath.Join(liveNoPeersDir, "child.ready")) && supervisorLive(liveNoPeersDir)
+	})
+
+	// Hold sigterm-shutdown-worker temporarily to verify same-boot check on child-sigterm-race alone.
+	if _, err := ControlItemRecovery("sigterm-shutdown-worker", true, false, "test same-boot isolation"); err != nil {
+		t.Fatal(err)
+	}
+	setNow(time.Now().UTC())
+	sameBootRep, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sameBootRep.Recovered != 0 {
+		t.Fatalf("same-boot child failure or explicit stop must not recover: %+v", sameBootRep)
+	}
+
+	// Now re-enable sigterm-shutdown-worker and simulate host reboot to "boot-os-2"!
+	if _, err := ControlItemRecovery("sigterm-shutdown-worker", false, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	setBoot("boot-os-2")
+	setNow(time.Now().UTC().Add(10 * time.Second))
+	// Allow recovered workers to finish cleanly once relaunched.
+	_ = os.WriteFile(filepath.Join(shutdownDir, "finish.allow"), []byte("ok"), 0600)
+	_ = os.WriteFile(filepath.Join(raceDir, "finish.allow"), []byte("ok"), 0600)
+
+	rebootRep, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exactly sigterm-shutdown-worker and child-sigterm-race recover; explicit-stop-worker and live-absent-from-peers do NOT!
+	if rebootRep.Recovered != 2 {
+		t.Fatalf("expected 2 cross-boot OS shutdown recoveries, got %+v", rebootRep)
+	}
+	if supervisorLive(explicitDir) {
+		t.Fatal("explicitly stopped worker was revived across boot!")
+	}
+
+	// Wait for both recovered supervisors to finish and reach State == "done".
+	for _, d := range []string{shutdownDir, raceDir} {
+		waitForCondition(t, "recovered worker done "+filepath.Base(d), func() bool {
+			var r Result
+			return !supervisorLive(d) && readJSON(filepath.Join(d, "result.json"), &r) == nil && State(&r, false) == "done"
+		})
+	}
+	// Cleanly stop live-absent-from-peers.
+	_, _ = Handle(Request{Action: "stop", Name: "live-absent-from-peers"})
+}
+
+func TestHardPowerLossReapsOrphanedLiveHarnessAndRecoversRepeatingAndOrchestratorProcess(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 6\n")
+	bin := t.TempDir()
+	// Harness records each invocation PID so we can prove the orphaned harness
+	// is terminated BEFORE the recovered attempt launches its replacement.
+	codexScript := `#!/bin/sh
+echo $$ >> ../invocations.pids
+echo $$ > ../current.pid
+touch ../harness.started
+while [ ! -f ../allow.exit ]; do
+  sleep 0.05
+done
+if [ -n "$HEV_ORCHESTRATOR" ] || [ -f packet.json ]; then
+  printf 'Goal: recovered orchestrator checkpoint\n' > checkpoint.md
+  printf '{"met":true}\n' > goal-met.json
+fi
+exit 0
+`
+	installFakeCodexAndGH(t, bin, codexScript)
+
+	start := time.Now().UTC().Add(-2 * time.Minute)
+	setNow(time.Now().UTC())
+	setBoot("boot-p1")
+
+	// 1. One-shot worker whose supervisor suffers hard power loss (SIGKILL), leaving an ORPHANED LIVE HARNESS!
+	orphanDir := createInterruptedWorkerFixture(t, "orphan-harness-worker", start, true)
+	_ = os.Remove(filepath.Join(orphanDir, "supervisor.json"))
+	_ = os.Remove(filepath.Join(orphanDir, "result.json"))
+	var m Meta
+	_ = readJSON(filepath.Join(orphanDir, "meta.json"), &m)
+	m.LaunchEnv = []string{"PATH", "HOME", "HEV_DISPATCH_CONFIG"}
+	m.LaunchResolved = true
+	_ = WriteJSON(filepath.Join(orphanDir, "meta.json"), m)
+
+	runLauncher = func(d, name string) error {
+		_ = startTestSupervisorProcess(t, "worker", name, d, hostBootID())
+		return nil
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		d := OrchestratorDir(name)
+		_ = startTestSupervisorProcess(t, "orch", name, d, hostBootID())
+		return nil
+	}
+
+	supCmd := startTestSupervisorProcess(t, "worker", "orphan-harness-worker", orphanDir, "boot-p1")
+	waitForCondition(t, "orphan worker harness live", func() bool {
+		return exists(filepath.Join(orphanDir, "harness.started")) && processRecordLive(filepath.Join(orphanDir, "harness.json"))
+	})
+	rawPID, err := os.ReadFile(filepath.Join(orphanDir, "current.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanPID, _ := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	t.Cleanup(func() { _ = syscall.Kill(-orphanPID, syscall.SIGKILL) })
+
+	// Hard kill ONLY the supervisor (SIGKILL), leaving the detached harness child alive!
+	if err := syscall.Kill(supCmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = supCmd.Wait()
+	if !processRecordLive(filepath.Join(orphanDir, "harness.json")) {
+		t.Fatal("expected harness child to still be orphaned and live after supervisor SIGKILL")
+	}
+
+	// 2. Repeating worker interrupted while ASLEEP by orderly SIGTERM -> preserves Next schedule!
+	repDir := createInterruptedWorkerFixture(t, "repeating-asleep", start, true)
+	_ = os.Remove(filepath.Join(repDir, "supervisor.json"))
+	var repMeta Meta
+	_ = readJSON(filepath.Join(repDir, "meta.json"), &repMeta)
+	repMeta.Every = "30m"
+	repMeta.MaxLifetime = "4h"
+	repMeta.Until = "goal met"
+	repMeta.LaunchEnv = []string{"PATH", "HOME", "HEV_DISPATCH_CONFIG"}
+	repMeta.LaunchResolved = true
+	_ = WriteJSON(filepath.Join(repDir, "meta.json"), repMeta)
+	futureNext := time.Now().UTC().Add(25 * time.Minute).Truncate(time.Second)
+	_ = WriteJSON(filepath.Join(repDir, "schedule.json"), Schedule{
+		Start:     start,
+		Rounds:    1,
+		Last:      futureNext.Add(-30 * time.Minute),
+		Completed: futureNext.Add(-29 * time.Minute),
+		Next:      futureNext,
+	})
+	repSup := startTestSupervisorProcess(t, "worker", "repeating-asleep", repDir, "boot-p1")
+	waitForCondition(t, "repeating supervisor enrolled asleep", func() bool {
+		rec, ok := LoadRecoveryRecord(repDir)
+		return ok && rec.Active != nil && rec.Active.Phase == "asleep"
+	})
+	if err := repSup.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = repSup.Wait()
+	if sched := loadSchedule(repDir); !sched.End.IsZero() || !sched.Next.Equal(futureNext) {
+		t.Fatalf("SIGTERM while asleep corrupted repeating schedule: %+v", sched)
+	}
+
+	// 3. Real detached SuperviseOrchestratorProcess interrupted mid-round by SIGTERM -> resumes and completes!
+	orchSpec := strings.Replace(strings.Replace(orchestratorExample, "name: release-train", "name: proc-orch", 1), "harness: claude", "harness: codex\nmodel: gpt-5.4", 1)
+	if _, err := ApplyOrchestrator(orchSpec, false); err != nil {
+		t.Fatal(err)
+	}
+	orchDir := OrchestratorDir("proc-orch")
+	orchSup := startTestSupervisorProcess(t, "orch", "proc-orch", orchDir, "boot-p1")
+	waitForCondition(t, "orchestrator round harness live", func() bool {
+		st, err := orchestratorState("proc-orch")
+		return err == nil && st.State == "running" && processRecordLive(filepath.Join(orchDir, "harness.json"))
+	})
+	if err := orchSup.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = orchSup.Wait()
+	if st, err := orchestratorState("proc-orch"); err != nil || st.State == "stopped" || st.ConsecutiveFailures != 0 {
+		t.Fatalf("SIGTERM on detached orchestrator process should not mark stopped or increment failures: %+v %v", st, err)
+	}
+
+	// Dry-run preview must NOT kill the orphaned harness!
+	setNow(time.Now().UTC().Add(10 * time.Second))
+	if _, err := PreviewRecovery(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !processRecordLive(filepath.Join(orphanDir, "harness.json")) {
+		t.Fatal("PreviewRecovery killed orphaned harness during dry-run")
+	}
+
+	// Live recovery sweep reaps the orphaned harness, relaunches orphan-harness-worker,
+	// resumes repeating-asleep WITHOUT resetting futureNext, and resumes proc-orch!
+	_ = os.Remove(filepath.Join(orphanDir, "harness.started"))
+	_ = os.WriteFile(filepath.Join(orchDir, "rounds", "allow.exit"), []byte("ok"), 0600)
+	// Note: orchestrator round runs with cwd = orchDir/rounds/NNN, so ../allow.exit is orchDir/rounds/allow.exit!
+
+	rep, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Recovered != 3 {
+		t.Fatalf("expected 3 recovered supervisors (orphan worker, repeating worker, detached orchestrator), got %+v", rep)
+	}
+
+	// Verify old orphanPID is dead and replacement harness started with a different PID.
+	if syscall.Kill(orphanPID, 0) == nil {
+		b, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(orphanPID), "stat"))
+		if !strings.Contains(string(b), ") Z ") {
+			t.Fatalf("orphaned harness PID %d still alive after recovery", orphanPID)
+		}
+	}
+	waitForCondition(t, "replacement worker harness started", func() bool {
+		return exists(filepath.Join(orphanDir, "harness.started"))
+	})
+	_ = os.WriteFile(filepath.Join(orphanDir, "allow.exit"), []byte("ok"), 0600)
+	waitForCondition(t, "replacement worker finished", func() bool {
+		return !supervisorLive(orphanDir)
+	})
+
+	// Verify repeating worker is back up and still sleeping until futureNext (no round 2 launched early!).
+	waitForCondition(t, "repeating worker live", func() bool {
+		return supervisorLive(repDir)
+	})
+	if sched := loadSchedule(repDir); sched.Rounds != 1 || !sched.Next.Equal(futureNext) {
+		t.Fatalf("recovered repeating worker did not preserve asleep schedule: %+v", sched)
+	}
+
+	// Verify detached orchestrator resumed its interrupted round and reached complete!
+	waitForCondition(t, "recovered orchestrator complete", func() bool {
+		st, err := orchestratorState("proc-orch")
+		return err == nil && st.State == "complete"
+	})
+
+	// Cleanly stop repeating-asleep before test exits.
+	_, _ = Handle(Request{Action: "stop", Name: "repeating-asleep"})
+	waitForCondition(t, "repeating worker stopped", func() bool {
+		return !supervisorLive(repDir)
+	})
+}
+
+func TestAmbiguousLivenessNeverDuplicatesOrReapsUnownedProcess(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires non-root UID so PID 1 triggers EPERM ambiguous liveness")
+	}
+	setNow, _ := setupRecoveryEnv(t, "cap = 4\n")
+	start := time.Date(2026, 12, 13, 17, 0, 0, 0, time.UTC)
+	setNow(start.Add(10 * time.Minute))
+
+	// Verify PID 1 exhibits real kernel EPERM ambiguous liveness on this host.
+	probe := filepath.Join(t.TempDir(), "pid1.json")
+	if err := writeProcessRecord(probe, 1); err != nil {
+		t.Skipf("PID 1 stat unavailable in this sandbox: %v", err)
+	}
+	if processRecordLive(probe) || !processRecordMayBeLive(probe) {
+		t.Skip("PID 1 does not produce EPERM ambiguous liveness in this environment")
+	}
+
+	// 1. Worker with ambiguous supervisor.json -> refused, never duplicated.
+	wSupDir := createInterruptedWorkerFixture(t, "ambig-worker-sup", start, false)
+	if err := writeProcessRecord(filepath.Join(wSupDir, "supervisor.json"), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Worker with dead supervisor.json and ambiguous harness.json -> refused, never reaped or duplicated.
+	wHarDir := createInterruptedWorkerFixture(t, "ambig-worker-harness", start, false)
+	if err := writeProcessRecord(filepath.Join(wHarDir, "harness.json"), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Orchestrator with ambiguous supervisor.json -> refused, never duplicated.
+	specText := strings.Replace(orchestratorExample, "name: release-train", "name: ambig-orch", 1)
+	if _, err := ApplyOrchestrator(specText, false); err != nil {
+		t.Fatal(err)
+	}
+	oDir := OrchestratorDir("ambig-orch")
+	st, _ := orchestratorState("ambig-orch")
+	st.Start = start
+	st.State = "running"
+	_ = WriteJSON(filepath.Join(oDir, "state.json"), st)
+	if err := writeProcessRecord(filepath.Join(oDir, "supervisor.json"), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	runLauncher = func(_, name string) error {
+		t.Fatalf("unexpected duplicate launch on ambiguous liveness: %s", name)
+		return nil
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		t.Fatalf("unexpected duplicate orchestrator launch on ambiguous liveness: %s", name)
+		return nil
+	}
+
+	rep, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Recovered != 0 || rep.Enrolled != 0 {
+		t.Fatalf("ambiguous liveness should neither recover nor enroll: %+v", rep)
+	}
+	// harness.json for PID 1 must remain untouched (not removed).
+	if !exists(filepath.Join(wHarDir, "harness.json")) {
+		t.Fatal("ambiguous harness.json was removed")
+	}
+}

@@ -94,6 +94,10 @@ type Request struct {
 	// the run's branch, holding only commits after Since when it is set.
 	Bundle bool   `json:"bundle,omitempty"`
 	Since  string `json:"since,omitempty"`
+	// DryRun, Disable and Reset shape host-local recovery RPC requests.
+	DryRun  bool `json:"dry_run,omitempty"`
+	Disable bool `json:"disable,omitempty"`
+	Reset   bool `json:"reset,omitempty"`
 }
 type Row struct {
 	Position     int      `json:"position,omitempty"`
@@ -125,6 +129,8 @@ type Row struct {
 	// Attention reports a Slack notice still retrying or failed here
 	// (https://hevkit.com/docs/notify); empty when every post went through.
 	Attention string `json:"attention,omitempty"`
+	// Recovery summarizes host-local recovery status when non-empty.
+	Recovery string `json:"recovery,omitempty"`
 }
 type Response struct {
 	Sandboxes        *sandbox.Inventory    `json:"sandbox_inventory,omitempty"`
@@ -197,6 +203,9 @@ type Response struct {
 	Review *ReviewFetch `json:"review,omitempty"`
 	// Adopt answers adopt.
 	Adopt *AdoptResult `json:"adopt,omitempty"`
+	// Recovery and RecoveryRecord answer host-local recovery RPC actions.
+	Recovery       *RecoveryReport `json:"recovery,omitempty"`
+	RecoveryRecord *RecoveryRecord `json:"recovery_record,omitempty"`
 }
 
 // OrchestratorShowFiles are the state files orchestrate show prints, locally
@@ -585,6 +594,9 @@ func Handle(q Request) (r Response, handleErr error) {
 				r.Files[f] = string(b)
 			}
 			r.Files["steer.json"] = steerReceipts(OrchestratorDir(name))
+			if rb, re := os.ReadFile(filepath.Join(OrchestratorDir(name), recoveryFile)); re == nil {
+				r.Files[recoveryFile] = string(rb)
+			}
 			if c := steerCounts(OrchestratorDir(name)); c != nil {
 				r.Message = c.Long()
 			}
@@ -605,6 +617,61 @@ func Handle(q Request) (r Response, handleErr error) {
 	r.Running = len(live)
 	if q.Action == "sweep" {
 		return r, SweepQueue()
+	}
+	if q.Action == "recover" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		var rep RecoveryReport
+		if q.DryRun {
+			rep, e = PreviewRecovery(ctx)
+		} else {
+			rep, e = SweepRecovery(ctx)
+		}
+		r.Recovery = &rep
+		return r, e
+	}
+	if q.Action == "recover-status" {
+		rep, err := RecoveryStatus(recoveryNow())
+		r.Recovery = &rep
+		return r, err
+	}
+	if q.Action == "recover-hold" {
+		switch q.Hold {
+		case "set":
+			var dur time.Duration
+			if strings.TrimSpace(q.HoldFor) != "" {
+				dur, e = time.ParseDuration(q.HoldFor)
+				if e != nil || dur <= 0 {
+					return r, fmt.Errorf("hold duration must be positive")
+				}
+			}
+			by := LocalSender()
+			if q.Caller != nil && q.Caller.Session != "" {
+				by = q.Caller.Session
+			}
+			h, err := SetRecoveryHold(dur, q.HoldReason, by)
+			if err != nil {
+				return r, err
+			}
+			rep, _ := RecoveryStatus(recoveryNow())
+			rep.Hold = &h
+			r.Recovery = &rep
+			return r, nil
+		case "release":
+			if err := ReleaseRecoveryHold(); err != nil {
+				return r, err
+			}
+			rep, err := RecoveryStatus(recoveryNow())
+			r.Recovery = &rep
+			return r, err
+		default:
+			return r, fmt.Errorf("unknown recovery hold action %q", q.Hold)
+		}
+	}
+	if q.Action == "recover-control" {
+		rec, err := ControlItemRecovery(q.Name, q.Disable, q.Reset, q.Note)
+		r.RecoveryRecord = &rec
+		return r, err
 	}
 	if q.Action == "workspace-gc" {
 		count, err := gcWorkspaceSlots(time.Now())
@@ -694,6 +761,8 @@ func Handle(q Request) (r Response, handleErr error) {
 				if row.Steer != nil && row.Steer.Halting && live[d.Name()] {
 					row.State = "halting"
 				}
+				rec, hasRec := LoadRecoveryRecord(filepath.Join(Root(), d.Name()))
+				row.Recovery = RecoverySummary(rec, hasRec)
 			}
 			r.Rows = append(r.Rows, row)
 		}
@@ -1255,6 +1324,8 @@ func Handle(q Request) (r Response, handleErr error) {
 			if m.Every == "" {
 				newAttempt(&m)
 			}
+			m.Recovered = 0
+			resetRecoveryForOperatorRestart(dir, "run", q.Name, true)
 			if e = reserve(dir); e != nil {
 				return r, e
 			}
@@ -1376,7 +1447,7 @@ func Handle(q Request) (r Response, handleErr error) {
 		}
 		r.Files = map[string]string{}
 		r.ReviewNotes = reviewNotesStatus(dir)
-		for _, f := range []string{"meta.json", "order.md", "status.md", "report.md", "result.json", "inbox.md", "validation.json", "verdict.json", "schedule.json", "round-notes.md", "decisions.json", reviewnotes.FileName, attention.StatusFile} {
+		for _, f := range []string{"meta.json", "order.md", "status.md", "report.md", "result.json", "inbox.md", "validation.json", "verdict.json", "schedule.json", "round-notes.md", "decisions.json", reviewnotes.FileName, attention.StatusFile, recoveryFile} {
 			b, _ := os.ReadFile(filepath.Join(dir, f))
 			if f == "status.md" && len(b) > 12000 {
 				b = b[len(b)-12000:]

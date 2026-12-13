@@ -76,7 +76,10 @@ func sweepDiedRun(ctx context.Context, dir string, cutoff, now time.Time, send f
 		readJSON(filepath.Join(dir, "meta.json"), &m) != nil || m.Imported || m.Forward != nil ||
 		exists(filepath.Join(dir, "stop")) ||
 		processRecordLiveContext(ctx, filepath.Join(dir, "admission.json")) ||
-		processRecordLiveContext(ctx, filepath.Join(dir, "supervisor.json")) {
+		processRecordLiveContext(ctx, filepath.Join(dir, "supervisor.json")) ||
+		processRecordMayBeLive(filepath.Join(dir, "admission.json")) ||
+		processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) ||
+		recoveryPending(dir, r) {
 		unlock()
 		return nil
 	}

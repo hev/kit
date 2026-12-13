@@ -210,6 +210,9 @@ func printDispatchBrief(w io.Writer, r dispatch.Response, tail int) {
 	fmt.Fprintf(&b, "PR:       %s\n", dash(res.PR))
 	fmt.Fprintf(&b, "Decision: %s\n", decision)
 	fmt.Fprintf(&b, "Error:    %s\n", dash(errLine))
+	if recSummary := recoverySummaryFromJSON(r.Files["recovery.json"]); recSummary != "" {
+		fmt.Fprintf(&b, "Recovery: %s\n", recSummary)
+	}
 	if tail <= 0 {
 		tail = dispatchBriefTail
 	}

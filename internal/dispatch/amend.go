@@ -306,6 +306,8 @@ func amend(q Request) (Response, error) {
 		if m.Every == "" {
 			newAttempt(&next)
 		}
+		next.Recovered = 0
+		resetRecoveryForOperatorRestart(dir, "run", q.Name, true)
 		next.ChoiceProvenance = nil
 		resolveOrderChoice(&next, q.Order)
 		resolveLaunch(&next, cfg)

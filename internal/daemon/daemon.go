@@ -34,15 +34,16 @@ import (
 )
 
 type Status struct {
-	SandboxesRunning int              `json:"sandboxes_running"`
-	Sandboxes        []sandbox.Active `json:"sandboxes"`
-	Redactions       redact.Counts    `json:"redactions,omitempty"`
-	LastRun          time.Time        `json:"last_run"`
-	UnitsIndexed     int              `json:"units_indexed"`
-	MigrationPending bool             `json:"migration_pending,omitempty"`
-	LastError        string           `json:"last_error,omitempty"`
-	Targets          []TargetStatus   `json:"targets,omitempty"`
-	Notice           string           `json:"notice,omitempty"`
+	SandboxesRunning int                      `json:"sandboxes_running"`
+	Sandboxes        []sandbox.Active         `json:"sandboxes"`
+	Redactions       redact.Counts            `json:"redactions,omitempty"`
+	LastRun          time.Time                `json:"last_run"`
+	UnitsIndexed     int                      `json:"units_indexed"`
+	MigrationPending bool                     `json:"migration_pending,omitempty"`
+	LastError        string                   `json:"last_error,omitempty"`
+	Targets          []TargetStatus           `json:"targets,omitempty"`
+	Notice           string                   `json:"notice,omitempty"`
+	Recovery         *dispatch.RecoveryReport `json:"recovery,omitempty"`
 }
 
 func StatusPath() string {

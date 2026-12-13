@@ -1,0 +1,183 @@
+# Host-Local Recovery for Interrupted Workers and Orchestrators
+
+`hevd` reconciles interrupted local workers and orchestrators automatically on
+startup and on each periodic scan cycle, before draining `.queue` (`SweepQueueBackstop`)
+or delivering terminal died-run notices (`SweepDiedRuns`). Operators can also
+preview, trigger, hold, or disable recovery per host or per item with
+`hev dispatch recover`.
+
+> User-facing documentation at `https://hevkit.com/docs/dispatch` and
+> `https://hevkit.com/docs/hosts` lives in `hev/kit-cloud` (`site/`) and should
+> mirror the command surface and rollout steps below when this build ships.
+
+## Recovery Semantics
+
+### Positive Evidence Only (No Blanket Retry)
+
+Recovery acts only on unfinished local work that was previously running and has
+positive interruption evidence:
+
+1. **Enrolled or active lease (`dir/recovery.json`)**: Every worker supervisor
+   and detached orchestrator supervisor records an `active` lease carrying the
+   kernel boot session ID (`boot_id`), process ID and kernel start token,
+   attempt/span identity, and phase (`running`, `asleep`, `waiting`, `idle`,
+   `stalled`). Normal terminal completion, explicit `stop`, `halt`, or non-signal
+   failure clears `active`.
+2. **Orderly OS shutdown vs explicit Kit stops**:
+   - Kit stop commands (`hev dispatch stop`, `hev orchestrate stop`, `swarm down`,
+     `climb down`) always write `dir/stop` (or terminal `down` state). Explicit
+     stops set `result.stopped = true` / `state = "stopped"` and are permanently
+     terminal across reboots.
+   - An external `SIGTERM`, `SIGHUP`, or `SIGINT` without `dir/stop` or a `halt`
+     steer receipt sets `result.interrupted = true` (leaving `result.stopped = false`
+     and suppressing premature failure notifications) and marks `active.interrupted = true`
+     in `recovery.json`.
+   - If the OS shutdown race delivers `SIGTERM` to a harness child milliseconds
+     before the supervisor receives `SIGTERM`, the supervisor records
+     `last_ended.child_signaled = true` bound to the current kernel `boot_id`.
+     On the **same boot**, a signaled child exit is treated as an ordinary failure
+     and is never retried; across a **confirmed kernel reboot** (`boot_id` changed),
+     it counts as positive OS-shutdown interruption evidence and is recovered once.
+3. **Upgrade safety**:
+   - Live workers and orchestrators running when `hevd` upgrades are enrolled into
+     `recovery.json` on the first sweep without interrupting or duplicating them.
+   - Pre-upgrade active supervisors lost to hard power loss before enrollment are
+     recovered only when their uncleaned `supervisor.json` remains on disk and
+     the attempt was not already retired by `SweepDiedRuns`. Dormant `ready`
+     orchestrator specs and historical dead directories without `supervisor.json`
+     are never started.
+4. **Process liveness, never `peers` presence**:
+   - Liveness is determined strictly from kernel-verified process records
+     (`processRecordLive` / `processRecordMayBeLive`). Absence from `hev peers`
+     never implies death.
+   - When liveness is ambiguous (`processRecordMayBeLive` is true while
+     `processRecordLive` is false, such as `EPERM` or Windows `ERROR_ACCESS_DENIED`),
+     recovery fails closed and refuses to launch or reap.
+   - When a supervisor is confirmed dead (`!processRecordMayBeLive(supervisor.json)`)
+     but its child `harness.json` is still live, live recovery reaps the orphaned
+     harness process tree and waits for kernel exit confirmation before launching
+     a replacement supervisor.
+
+### What Is Preserved
+
+- **Workers (one-shot and repeating)**:
+  - Preserves run name, `order.md` (without appending synthetic `## Rework` sections),
+    `inbox.md`, in-progress `status.md` and `report.md`, `wt/` (including uncommitted
+    tracked and untracked edits), `branch`, ownership (`sender`, `requested_by`,
+    `reply`, `workspace`), `lineage`, `trace_id`, `asks`, `decisions.json`, and
+    `steer/`.
+  - Appends the new attempt to `history.json` while archiving only the interrupted
+    attempt's `result.json` (and one-shot `log`).
+  - **No budget or schedule reset**: `m.Start` is preserved, one-shot `workerRemaining`
+    caps remaining runtime against `m.Start + timeout`, repeating workers resume
+    their persisted `schedule.json` (`start`, `rounds`, `next_round`, `max_lifetime`),
+    and orchestrator `runs_per_day` ledgers (`budget*.json`) are not re-charged.
+  - **Avoiding duplicate external actions**: Recovered workers (`meta.recovered > 0`)
+    receive an explicit prompt notice to inspect `../status.md`, `../inbox.md`,
+    `../report.md`, `git status/log`, and any open PR before pushing, opening a PR,
+    or repeating side-effecting commands.
+- **Orchestrators (`loop`, `once`, `follow-*` / `expedite-*`, `source`, `swarm`, `climb`)**:
+  - Resumes from durable `checkpoint.md`, unconsumed `inbox.md`, `source-cursor.json`,
+    and original `spec.md` / `order.md` limits, authority, and `manages` scope.
+  - **Mid-round vs asleep**: Orchestrators interrupted mid-round (`state == "running"`)
+    receive a `wake` marker so the interrupted round resumes immediately from the
+    last accepted `checkpoint.md`. Orchestrators interrupted while asleep
+    (`waiting`, `idle`, `stalled`) keep `next_wake` untouched without waking early.
+  - **Swarm & climb retry coordination**: Individual workers carrying `meta.swarm != ""`
+    are marked `delegated` (`retry owned by swarm <name>`) by host worker sweeps;
+    recovering `o-<swarm>` restores `SwarmTick` / `ClimbTick` as the sole owner of
+    unit retry budgets, backoffs, and `effects: pr` holds.
+
+### What Is Never Revived
+
+Recovery unconditionally skips:
+
+- Intentional stops (`dir/stop`, `result.stopped`, `state == "stopped"`, `swarm down`, `climb down`)
+- Closed or superseded runs (`hev dispatch close`, `--supersedes`)
+- Completed work (`done`, `complete`, `handed-off`, `until-met.json`, or `status.md`
+  already ending in `done`)
+- Halted runs or orchestrators (`hev steer --level halt`)
+- Decision, blocked, paused, or review waits (`needs-review`, `blocked`,
+  `needs-decision`, `pause` file / `paused`)
+- Expired or exhausted work (`timeout`, `max_lifetime`, `until` deadline, or
+  `attempts >= max_attempts`)
+- Historical failures (`result.end` non-zero without confirmed interruption) and
+  uncertain admissions (`launch-unconfirmed`, `admission_failed`, `.queue` partial
+  entries, `uncertain` source receipts, or `scope-owner.json` registrations)
+
+## Configuration (`dispatch.toml`)
+
+Target hosts configure automatic recovery under top-level `[recovery]` in
+`~/.config/hev/dispatch.toml`:
+
+```toml
+[recovery]
+enabled = true        # default: true
+max_attempts = 3      # durable automatic recoveries per run/orchestrator (default: 3; 0 disables)
+backoff = "30s"       # exponential backoff after attempt 1: 30s, 1m, 2m, ... (default: "30s")
+max_backoff = "10m"   # ceiling on exponential backoff (default: "10m")
+```
+
+All recovery reasons, hold notes, and audit events persisted in `recovery.json`,
+`.recovery-hold.json`, and `.recovery-status.json` are bounded (`<= 32` events per
+item, `<= 256` report items) and scrubbed of credentials, tokens, and local
+filesystem paths.
+
+## Operator Controls
+
+`hev dispatch recover` is an owner-only action (refused for invited member grants).
+Pass `--host HOST` to operate on a remote dispatch host, or omit `--host` on the
+target machine itself:
+
+```sh
+# Preview what recovery would do without killing orphans or launching supervisors
+hev dispatch recover --dry-run [--host HOST] [--json]
+
+# Run a reconciliation sweep immediately
+hev dispatch recover [--host HOST] [--json]
+
+# Inspect policy, kernel boot ID, active hold, and last sweep report
+hev dispatch recover status [--host HOST] [--json]
+
+# Hold or release host-wide automatic recovery during maintenance or rollout
+hev dispatch recover hold --for 2h --reason "host maintenance" [--host HOST]
+hev dispatch recover release [--host HOST]
+
+# Disable or re-enable automatic recovery for one worker or orchestrator
+hev dispatch recover disable my-run --reason "investigating crash" [--host HOST]
+hev dispatch recover disable o-follow-pr42 [--host HOST]
+hev dispatch recover enable my-run --reset [--host HOST]
+```
+
+Recovery summaries also appear automatically in `hev dispatch ls`,
+`hev dispatch show [--brief]`, `hev orchestrate show [--brief]`, and `hev s`
+whenever a run or orchestrator has recovery activity, deferrals, holds, or
+exhaustion.
+
+## Safe Rollout and Activation
+
+1. **Upgrade with a temporary hold (optional canary)**:
+   - After deploying the new `hev` binary on a host (before or immediately after
+     restarting `hevd`), run `hev dispatch recover hold --for 1h --reason "rollout check"`
+     or preview first with `hev dispatch recover --dry-run`.
+2. **Verify candidate set**:
+   - Inspect `hev dispatch recover --dry-run`: active live runs/orchestrators
+     appear only as `enrolled` (or silent `active`), dormant/terminal items are
+     skipped, and only genuinely interrupted items appear as `would recover`.
+   - Disable any individual item you do not want resumed with
+     `hev dispatch recover disable NAME`.
+3. **Activate**:
+   - Release any hold with `hev dispatch recover release`. `hevd` will reconcile
+     on startup and every scan tick automatically.
+
+## Limitations
+
+- **Fresh harness session on worker resume**: Because a hard power loss or reboot
+  terminates the underlying CLI harness process, recovered workers launch a fresh
+  harness invocation in the preserved worktree (`wt/`) rather than resuming an
+  in-memory PTY stream. Uncommitted files, commits, `order.md`, `inbox.md`,
+  `status.md`, and `report.md` on disk are preserved.
+- **Sandbox VM workers (`driver = "sandbox"`)**: Sandbox workers export commits
+  back to the host only when a sandbox bundle returns; uncommitted in-VM state
+  lost to host power loss restarts from the admitted worktree `HEAD` on the
+  run's branch.

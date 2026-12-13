@@ -530,6 +530,7 @@ func newDispatchCommand() *cobra.Command {
 		d.AddCommand(c)
 	}
 	d.AddCommand(&cobra.Command{Use: "sweep", Short: "Start waiting FIFO orders in free slots", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return dispatch.SweepQueue() }})
+	d.AddCommand(newDispatchRecoverCommand(load, &host, &asJSON))
 	d.AddCommand(&cobra.Command{Use: "notify-validation NAME", Hidden: true, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error { return dispatch.NotifyValidation(args[0]) }})
 	var scheduledRun bool
 	superviseRun := &cobra.Command{Use: "supervise NAME", Hidden: true, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -766,6 +767,9 @@ func rowError(row dispatch.Row) string {
 	if row.Attention != "" {
 		parts = append(parts, row.Attention)
 	}
+	if row.Recovery != "" {
+		parts = append(parts, "recovery: "+row.Recovery)
+	}
 	return strings.Join(parts, "; ")
 }
 
@@ -822,6 +826,9 @@ func printDispatchShow(w io.Writer, r dispatch.Response) {
 	}
 	if r.Files["steer.json"] != "" {
 		fmt.Fprintf(w, "--- steer receipts ---\n%s\n", steerReceiptTable(r.Files["steer.json"]))
+	}
+	if recSummary := recoverySummaryFromJSON(r.Files["recovery.json"]); recSummary != "" {
+		fmt.Fprintf(w, "Recovery: %s\n--- recovery.json ---\n%s\n", scrubShown(recSummary), scrubShown(r.Files["recovery.json"]))
 	}
 	for _, notes := range r.ReviewNotes {
 		fmt.Fprintln(w, notes.Line())

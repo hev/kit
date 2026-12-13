@@ -164,12 +164,16 @@ func sweepQueue(exclude string) error {
 		}
 		for _, d := range dirs {
 			dir := filepath.Join(Root(), d.Name())
-			if d.IsDir() && ValidName(d.Name()) && !supervisorLive(dir) && !processRecordLive(filepath.Join(dir, "admission.json")) {
+			if d.IsDir() && ValidName(d.Name()) && d.Name() != exclude &&
+				!processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) &&
+				!processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
 				if err := stopHarness(dir); err != nil {
 					unlock()
 					return err
 				}
-				_ = os.Remove(filepath.Join(dir, "harness.json"))
+				if !processRecordMayBeLive(filepath.Join(dir, "harness.json")) {
+					_ = os.Remove(filepath.Join(dir, "harness.json"))
+				}
 			}
 		}
 		entries, err := queueEntries()
@@ -178,8 +182,8 @@ func sweepQueue(exclude string) error {
 			// entry. Preserve that run for inspection and advance the FIFO once
 			// its admission owner is gone; never launch the same name twice.
 			dir := filepath.Join(Root(), entries[0].Request.Name)
-			if exists(dir) && !processRecordLive(filepath.Join(dir, "admission.json")) {
-				if !supervisorLive(dir) {
+			if exists(dir) && !processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
+				if !processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) {
 					var m Meta
 					if readJSON(filepath.Join(dir, "meta.json"), &m) != nil {
 						if err = WriteJSON(filepath.Join(dir, "meta.json"), entries[0].Request.Meta); err != nil {

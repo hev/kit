@@ -298,3 +298,18 @@ func hevImage(image string) bool {
 	self, err := os.Executable()
 	return err == nil && strings.EqualFold(image, filepath.Base(self))
 }
+
+func childTerminatedByShutdownSignal(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	ee, ok := err.(*exec.ExitError)
+	if !ok {
+		return "", false
+	}
+	switch uint32(ee.ExitCode()) {
+	case 0xC000013A, 0x40010004:
+		return "windows-shutdown", true
+	}
+	return "", false
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 )
 
@@ -120,6 +121,7 @@ func repeatRoundsNotify(dir string, m Meta, signals <-chan os.Signal, now func()
 		if err := WriteJSON(filepath.Join(dir, "result.json"), r); err != nil {
 			return err
 		}
+		finishRecoveryActive(dir)
 		noticeRepeatEnd(dir, m, r, reason)
 		if err := followHandoff(dir, m, reason); err != nil {
 			return setNotifyError(dir, err)
@@ -161,9 +163,14 @@ func repeatRoundsNotify(dir string, m Meta, signals <-chan os.Signal, now func()
 			}
 		}
 		if !s.Next.IsZero() && now().Before(s.Next) {
+			recordRecoveryActive(dir, "run", name, s.Start, m.SpanID, "asleep", s.Rounds)
 			select {
-			case <-signals:
-				return finish("stopped")
+			case sig := <-signals:
+				if exists(filepath.Join(dir, "stop")) {
+					return finish("stopped")
+				}
+				markRecoveryInterrupted(dir, "run", name, s.Start, m.SpanID, sig.String(), "asleep", s.Rounds)
+				return nil
 			default:
 				wait()
 			}
@@ -187,6 +194,9 @@ func repeatRoundsNotify(dir string, m Meta, signals <-chan os.Signal, now func()
 		_ = os.Remove(filepath.Join(dir, "harness.json"))
 		var r Result
 		_ = readJSON(filepath.Join(dir, "result.json"), &r)
+		if r.Interrupted && !exists(filepath.Join(dir, "stop")) {
+			return nil
+		}
 		if r.Stopped {
 			return finish("stopped")
 		}
@@ -210,6 +220,7 @@ func repeatRoundsNotify(dir string, m Meta, signals <-chan os.Signal, now func()
 		if err := WriteJSON(filepath.Join(dir, "schedule.json"), s); err != nil {
 			return err
 		}
+		recordRecoveryActive(dir, "run", name, s.Start, m.SpanID, "asleep", s.Rounds)
 	}
 }
 
@@ -438,7 +449,44 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 	if st.Start.IsZero() {
 		st.Start = d.Now()
 	}
+	initialPhase := st.State
+	if initialPhase == "" {
+		initialPhase = "waiting"
+	}
+	recordRecoveryActive(dir, "orch", name, st.Start, "", initialPhase, st.Rounds)
+	defer finishRecoveryActive(dir)
+
+	var sigInterrupted atomic.Bool
+	if adoptRecord {
+		sigCh := make(chan os.Signal, 4)
+		signal.Notify(sigCh, terminationSignals()...)
+		defer signal.Stop(sigCh)
+		procCtx, cancelProc := context.WithCancel(ctx)
+		defer cancelProc()
+		ctx = procCtx
+		go func() {
+			select {
+			case <-procCtx.Done():
+			case sig := <-sigCh:
+				if !exists(filepath.Join(dir, "stop")) {
+					sigInterrupted.Store(true)
+					latest, lerr := orchestratorState(name)
+					phase := latest.State
+					rounds := latest.Rounds
+					if lerr != nil || phase == "" {
+						phase = "waiting"
+					}
+					markRecoveryInterrupted(dir, "orch", name, st.Start, "", sig.String(), phase, rounds)
+				}
+				cancelProc()
+			}
+		}()
+	}
+
 	for {
+		if sigInterrupted.Load() && !exists(filepath.Join(dir, "stop")) {
+			return nil
+		}
 		if ctx.Err() != nil {
 			notice("stopped", "stopped")
 			st.State = "stopped"
@@ -514,6 +562,9 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 				}
 			}
 			if err = d.Wait(ctx); err != nil {
+				if sigInterrupted.Load() && !exists(filepath.Join(dir, "stop")) {
+					return nil
+				}
 				return err
 			}
 			continue
@@ -539,14 +590,26 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 				return persist()
 			}
 			st.Next = time.Time{}
+			recordRecoveryActive(dir, "orch", name, st.Start, "", "waiting", st.Rounds)
 			if err = d.Wait(ctx); err != nil {
+				if sigInterrupted.Load() && !exists(filepath.Join(dir, "stop")) {
+					return nil
+				}
 				return err
 			}
 			continue
 		}
 		wake := exists(filepath.Join(dir, "wake"))
 		if !wake && !st.Next.IsZero() && now.Before(st.Next) {
+			waitPhase := st.State
+			if waitPhase == "" {
+				waitPhase = "waiting"
+			}
+			recordRecoveryActive(dir, "orch", name, st.Start, "", waitPhase, st.Rounds)
 			if err = d.Wait(ctx); err != nil {
+				if sigInterrupted.Load() && !exists(filepath.Join(dir, "stop")) {
+					return nil
+				}
 				return err
 			}
 			continue
@@ -562,8 +625,12 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 			cancel()
 			roundCtx, cancel = context.WithTimeout(ctx, min(timeout, st.Start.Add(life).Sub(now)))
 		}
+		recordRecoveryActive(dir, "orch", name, st.Start, "", "running", st.Rounds+1)
 		err = RunOrchestratorRound(roundCtx, s, &st, d)
 		cancel()
+		if sigInterrupted.Load() && !exists(filepath.Join(dir, "stop")) {
+			return nil
+		}
 		if errors.Is(err, ErrSourceDeferred) {
 			err = nil // Deferral keeps state waiting and the cursor in place.
 		}
@@ -603,5 +670,6 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 		if e := persist(); e != nil {
 			return e
 		}
+		recordRecoveryActive(dir, "orch", name, st.Start, "", st.State, st.Rounds)
 	}
 }

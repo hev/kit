@@ -1,0 +1,1895 @@
+package dispatch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/hev/kit/internal/hostlabel"
+	"github.com/hev/kit/internal/platformops"
+	"github.com/hev/kit/internal/redact"
+	"github.com/hev/kit/internal/steer"
+	"github.com/hev/kit/internal/workspace"
+)
+
+const (
+	recoveryFile           = "recovery.json"
+	recoveryHoldFile       = ".recovery-hold.json"
+	recoveryStatusFile     = ".recovery-status.json"
+	maxRecoveryEvents      = 32
+	maxRecoveryReportItems = 256
+	orphanHarnessReapWait  = 2 * time.Second
+	sameBootShutdownWindow = 10 * time.Minute
+)
+
+var (
+	hostBootID                   = readHostBootID
+	recoveryNow                  = func() time.Time { return time.Now().UTC() }
+	recoveryOrchestratorLauncher = LaunchOrchestrator
+)
+
+// RecoveryLease records the live or interrupted supervisor ownership of one
+// worker attempt or orchestrator supervisor generation.
+type RecoveryLease struct {
+	BootID        string    `json:"boot_id,omitempty"`
+	PID           int       `json:"pid,omitempty"`
+	Created       string    `json:"created,omitempty"`
+	AttemptStart  time.Time `json:"attempt_start,omitzero"`
+	SpanID        string    `json:"span_id,omitempty"`
+	Phase         string    `json:"phase,omitempty"`
+	Round         int       `json:"round,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at,omitzero"`
+	Interrupted   bool      `json:"interrupted,omitempty"`
+	ChildSignaled bool      `json:"child_signaled,omitempty"`
+	Signal        string    `json:"signal,omitempty"`
+}
+
+// RecoveryEvent is one bounded audit entry in dir/recovery.json.
+type RecoveryEvent struct {
+	Time            time.Time `json:"time"`
+	Action          string    `json:"action"`
+	InterruptionKey string    `json:"interruption_key,omitempty"`
+	Attempt         int       `json:"attempt,omitempty"`
+	BootID          string    `json:"boot_id,omitempty"`
+	Reason          string    `json:"reason,omitempty"`
+}
+
+// RecoveryRecord is the durable per-run or per-orchestrator recovery ledger.
+type RecoveryRecord struct {
+	Version             int             `json:"version"`
+	Kind                string          `json:"kind"`
+	Name                string          `json:"name"`
+	Disabled            bool            `json:"disabled,omitempty"`
+	DisabledReason      string          `json:"disabled_reason,omitempty"`
+	Status              string          `json:"status,omitempty"`
+	Reason              string          `json:"reason,omitempty"`
+	Attempts            int             `json:"attempts,omitempty"`
+	MaxAttempts         int             `json:"max_attempts,omitempty"`
+	LastInterruptionKey string          `json:"last_interruption_key,omitempty"`
+	PendingKey          string          `json:"pending_key,omitempty"`
+	FirstSeenAt         time.Time       `json:"first_seen_at,omitzero"`
+	LastRecoveredAt     time.Time       `json:"last_recovered_at,omitzero"`
+	NextAttemptAt       time.Time       `json:"next_attempt_at,omitzero"`
+	UpdatedAt           time.Time       `json:"updated_at,omitzero"`
+	Active              *RecoveryLease  `json:"active,omitempty"`
+	LastEnded           *RecoveryLease  `json:"last_ended,omitempty"`
+	Events              []RecoveryEvent `json:"events,omitempty"`
+}
+
+// RecoveryHold pauses automatic host-local recovery across the host until
+// released or expired.
+type RecoveryHold struct {
+	HeldAt    time.Time `json:"held_at"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	Reason    string    `json:"reason,omitempty"`
+	By        string    `json:"by,omitempty"`
+}
+
+// RecoveryItem describes one evaluated worker or orchestrator during a sweep.
+type RecoveryItem struct {
+	Kind        string    `json:"kind"`
+	Name        string    `json:"name"`
+	Action      string    `json:"action"`
+	Reason      string    `json:"reason,omitempty"`
+	Attempt     int       `json:"attempt,omitempty"`
+	MaxAttempts int       `json:"max_attempts,omitempty"`
+	NextAttempt time.Time `json:"next_attempt,omitzero"`
+}
+
+// RecoveryReport summarizes a recovery reconciliation sweep or preview.
+type RecoveryReport struct {
+	SweptAt     time.Time      `json:"swept_at"`
+	BootID      string         `json:"boot_id,omitempty"`
+	DryRun      bool           `json:"dry_run,omitempty"`
+	Enabled     bool           `json:"enabled"`
+	MaxAttempts int            `json:"max_attempts"`
+	Backoff     string         `json:"backoff"`
+	MaxBackoff  string         `json:"max_backoff"`
+	Hold        *RecoveryHold  `json:"hold,omitempty"`
+	Enrolled    int            `json:"enrolled,omitempty"`
+	Recovered   int            `json:"recovered,omitempty"`
+	Deferred    int            `json:"deferred,omitempty"`
+	Exhausted   int            `json:"exhausted,omitempty"`
+	Delegated   int            `json:"delegated,omitempty"`
+	Skipped     int            `json:"skipped,omitempty"`
+	Failed      int            `json:"failed,omitempty"`
+	Items       []RecoveryItem `json:"items,omitempty"`
+}
+
+var (
+	unixLocalPathPattern    = regexp.MustCompile(`(?:^|[\s"'=(])(/(?:home|Users|tmp|var|private|etc|opt|root|srv|mnt|run|proc)[^\s"')\]};,]*)`)
+	windowsLocalPathPattern = regexp.MustCompile(`(?i)\b[a-z]:\\[^\s"')\]};,]+`)
+)
+
+func scrubRecoveryReason(text string, extraPaths ...string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	if s := apiLogRedactor(); s != nil {
+		text, _ = s.Text(text)
+	}
+	home, _ := os.UserHomeDir()
+	candidates := append([]string{}, extraPaths...)
+	candidates = append(candidates,
+		Root(),
+		OrchestratorConfigDir(),
+		home,
+		os.Getenv("HOME"),
+		os.Getenv("USERPROFILE"),
+		os.TempDir(),
+	)
+	for _, p := range candidates {
+		p = strings.TrimSpace(p)
+		if p != "" && p != "." && p != "/" && p != `\` && len(p) > 1 {
+			text = strings.ReplaceAll(text, p, "[REDACTED]")
+		}
+	}
+	text = redact.HideKitKeys(redact.PublicTokens(redact.SlackCredentials(text)), "")
+	text = mirrorSecret.ReplaceAllString(text, "[REDACTED]")
+	text = windowsLocalPathPattern.ReplaceAllString(text, "[REDACTED]")
+	text = unixLocalPathPattern.ReplaceAllStringFunc(text, func(m string) string {
+		idx := strings.IndexByte(m, '/')
+		if idx <= 0 {
+			return "[REDACTED]"
+		}
+		return m[:idx] + "[REDACTED]"
+	})
+	if len(text) > 280 {
+		text = text[:280]
+	}
+	return text
+}
+
+func recoveryRecordPath(dir string) string { return filepath.Join(dir, recoveryFile) }
+
+// LoadRecoveryRecord reads dir/recovery.json when present.
+func LoadRecoveryRecord(dir string) (RecoveryRecord, bool) {
+	var rec RecoveryRecord
+	if err := readJSON(recoveryRecordPath(dir), &rec); err != nil {
+		return RecoveryRecord{}, false
+	}
+	return rec, true
+}
+
+func saveRecoveryRecord(dir string, rec *RecoveryRecord) error {
+	rec.Version = 1
+	if len(rec.Events) > maxRecoveryEvents {
+		rec.Events = append([]RecoveryEvent(nil), rec.Events[len(rec.Events)-maxRecoveryEvents:]...)
+	}
+	rec.Reason = scrubRecoveryReason(rec.Reason, dir)
+	rec.DisabledReason = scrubRecoveryReason(rec.DisabledReason, dir)
+	for i := range rec.Events {
+		rec.Events[i].Reason = scrubRecoveryReason(rec.Events[i].Reason, dir)
+	}
+	return WriteJSON(recoveryRecordPath(dir), rec)
+}
+
+func appendRecoveryEvent(rec *RecoveryRecord, now time.Time, action, key string, attempt int, bootID, reason string) {
+	if len(rec.Events) > 0 {
+		last := rec.Events[len(rec.Events)-1]
+		if last.Action == action && last.InterruptionKey == key && last.Attempt == attempt && last.Reason == reason {
+			return
+		}
+	}
+	rec.Events = append(rec.Events, RecoveryEvent{
+		Time:            now,
+		Action:          action,
+		InterruptionKey: key,
+		Attempt:         attempt,
+		BootID:          bootID,
+		Reason:          reason,
+	})
+	if len(rec.Events) > maxRecoveryEvents {
+		rec.Events = rec.Events[len(rec.Events)-maxRecoveryEvents:]
+	}
+}
+
+func readSupervisorLeaseIdentity(dir string) (int, string) {
+	var p pidRecord
+	if readJSON(filepath.Join(dir, "supervisor.json"), &p) == nil && p.PID > 0 {
+		return p.PID, fmt.Sprint(p.Created)
+	}
+	return os.Getpid(), ""
+}
+
+func recordRecoveryActive(dir, kind, name string, start time.Time, spanID, phase string, round int) {
+	unlock, err := lockDirectory(dir)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	now := recoveryNow()
+	rec, _ := LoadRecoveryRecord(dir)
+	rec.Kind, rec.Name = kind, name
+	if rec.FirstSeenAt.IsZero() {
+		rec.FirstSeenAt = now
+	}
+	pid, created := readSupervisorLeaseIdentity(dir)
+	boot := hostBootID()
+	rec.Active = &RecoveryLease{
+		BootID:       boot,
+		PID:          pid,
+		Created:      created,
+		AttemptStart: start.UTC(),
+		SpanID:       spanID,
+		Phase:        phase,
+		Round:        round,
+		UpdatedAt:    now,
+	}
+	rec.LastEnded = nil
+	rec.PendingKey = ""
+	rec.NextAttemptAt = time.Time{}
+	if rec.Status == "" || rec.Status == "deferred" || rec.Status == "held" {
+		if rec.Attempts > 0 {
+			rec.Status = "recovered"
+		} else {
+			rec.Status = "active"
+		}
+	}
+	rec.UpdatedAt = now
+	_ = saveRecoveryRecord(dir, &rec)
+}
+
+func markRecoveryInterrupted(dir, kind, name string, start time.Time, spanID, sig, phase string, round int) {
+	unlock, err := lockDirectory(dir)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	now := recoveryNow()
+	rec, _ := LoadRecoveryRecord(dir)
+	rec.Kind, rec.Name = kind, name
+	if rec.FirstSeenAt.IsZero() {
+		rec.FirstSeenAt = now
+	}
+	boot := hostBootID()
+	pid, created := readSupervisorLeaseIdentity(dir)
+	if rec.Active == nil {
+		rec.Active = &RecoveryLease{
+			BootID:       boot,
+			PID:          pid,
+			Created:      created,
+			AttemptStart: start.UTC(),
+			SpanID:       spanID,
+		}
+	}
+	if rec.Active.BootID == "" {
+		rec.Active.BootID = boot
+	}
+	if !start.IsZero() && rec.Active.AttemptStart.IsZero() {
+		rec.Active.AttemptStart = start.UTC()
+	}
+	if spanID != "" && rec.Active.SpanID == "" {
+		rec.Active.SpanID = spanID
+	}
+	if phase != "" {
+		rec.Active.Phase = phase
+	}
+	if round > 0 {
+		rec.Active.Round = round
+	}
+	rec.Active.Interrupted = true
+	rec.Active.Signal = sig
+	rec.Active.UpdatedAt = now
+	rec.UpdatedAt = now
+	appendRecoveryEvent(&rec, now, "interrupted", "", rec.Attempts, boot, "supervisor interrupted by signal "+sig)
+	_ = saveRecoveryRecord(dir, &rec)
+}
+
+func markRecoveryChildSignaled(dir, kind, name string, start time.Time, spanID, sig, phase string, round int) {
+	unlock, err := lockDirectory(dir)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	now := recoveryNow()
+	rec, ok := LoadRecoveryRecord(dir)
+	if !ok {
+		rec.Kind, rec.Name = kind, name
+		rec.FirstSeenAt = now
+	}
+	boot := hostBootID()
+	pid, created := readSupervisorLeaseIdentity(dir)
+	if rec.Active == nil {
+		rec.Active = &RecoveryLease{
+			BootID:       boot,
+			PID:          pid,
+			Created:      created,
+			AttemptStart: start.UTC(),
+			SpanID:       spanID,
+		}
+	}
+	if phase != "" {
+		rec.Active.Phase = phase
+	}
+	if round > 0 {
+		rec.Active.Round = round
+	}
+	rec.Active.ChildSignaled = true
+	rec.Active.Signal = sig
+	rec.Active.UpdatedAt = now
+	rec.UpdatedAt = now
+	_ = saveRecoveryRecord(dir, &rec)
+}
+
+func finishRecoveryActive(dir string) {
+	unlock, err := lockDirectory(dir)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	rec, ok := LoadRecoveryRecord(dir)
+	if !ok || rec.Active == nil {
+		return
+	}
+	if rec.Active.Interrupted {
+		return
+	}
+	now := recoveryNow()
+	if rec.Active.ChildSignaled {
+		ended := *rec.Active
+		ended.UpdatedAt = now
+		rec.LastEnded = &ended
+	} else {
+		rec.LastEnded = nil
+	}
+	rec.Active = nil
+	rec.PendingKey = ""
+	rec.NextAttemptAt = time.Time{}
+	rec.UpdatedAt = now
+	_ = saveRecoveryRecord(dir, &rec)
+}
+
+// resetRecoveryForOperatorRestart clears transient deferral/exhaustion state on
+// an explicit operator rework, retry, amend, or orchestrator apply.
+func resetRecoveryForOperatorRestart(dir, kind, name string, resetAttempts bool) {
+	rec, ok := LoadRecoveryRecord(dir)
+	if !ok && !resetAttempts {
+		return
+	}
+	if !ok {
+		return
+	}
+	rec.Kind, rec.Name = kind, name
+	rec.PendingKey = ""
+	rec.NextAttemptAt = time.Time{}
+	rec.Active = nil
+	rec.LastEnded = nil
+	if resetAttempts {
+		rec.Attempts = 0
+		rec.LastInterruptionKey = ""
+	}
+	if !rec.Disabled {
+		if rec.Attempts > 0 {
+			rec.Status = "recovered"
+		} else {
+			rec.Status = "active"
+		}
+		rec.Reason = ""
+	}
+	rec.UpdatedAt = recoveryNow()
+	_ = saveRecoveryRecord(dir, &rec)
+}
+
+// RecoverySummary formats a concise single-line operator summary, or "" when
+// no notable recovery event, deferral, hold, or disablement exists.
+func RecoverySummary(rec RecoveryRecord, ok bool) string {
+	if !ok {
+		return ""
+	}
+	if rec.Disabled {
+		if rec.DisabledReason != "" {
+			return "disabled (" + rec.DisabledReason + ")"
+		}
+		return "disabled"
+	}
+	switch rec.Status {
+	case "", "active":
+		if rec.Attempts > 0 {
+			maxText := ""
+			if rec.MaxAttempts > 0 {
+				maxText = fmt.Sprintf("/%d", rec.MaxAttempts)
+			}
+			return fmt.Sprintf("recovered %d%s", rec.Attempts, maxText)
+		}
+		return ""
+	case "recovered":
+		maxText := ""
+		if rec.MaxAttempts > 0 {
+			maxText = fmt.Sprintf("/%d", rec.MaxAttempts)
+		}
+		out := fmt.Sprintf("recovered %d%s", rec.Attempts, maxText)
+		if !rec.LastRecoveredAt.IsZero() {
+			out += " (last " + rec.LastRecoveredAt.UTC().Format(time.RFC3339) + ")"
+		}
+		return out
+	case "deferred", "held":
+		out := rec.Status
+		if rec.Reason != "" {
+			out += ": " + rec.Reason
+		}
+		if !rec.NextAttemptAt.IsZero() {
+			out += " (next " + rec.NextAttemptAt.UTC().Format(time.RFC3339) + ")"
+		}
+		return out
+	case "exhausted", "failed", "delegated":
+		if rec.Reason != "" {
+			return rec.Status + ": " + rec.Reason
+		}
+		return rec.Status
+	case "skipped":
+		if rec.Attempts > 0 {
+			if rec.Reason != "" {
+				return fmt.Sprintf("recovered %d; %s", rec.Attempts, rec.Reason)
+			}
+			return fmt.Sprintf("recovered %d", rec.Attempts)
+		}
+		return ""
+	}
+	return ""
+}
+
+func recoveryHoldPath() string   { return filepath.Join(Root(), recoveryHoldFile) }
+func recoveryStatusPath() string { return filepath.Join(Root(), recoveryStatusFile) }
+
+// CurrentRecoveryHold returns the active host recovery hold, or nil when none
+// is set or an earlier timed hold has expired.
+func CurrentRecoveryHold(now time.Time) (*RecoveryHold, error) {
+	var h RecoveryHold
+	err := readJSON(recoveryHoldPath(), &h)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !h.ExpiresAt.IsZero() && !now.Before(h.ExpiresAt) {
+		return nil, nil
+	}
+	return &h, nil
+}
+
+// SetRecoveryHold sets or updates the host-wide recovery hold.
+func SetRecoveryHold(duration time.Duration, reason, by string) (RecoveryHold, error) {
+	if err := os.MkdirAll(Root(), 0700); err != nil {
+		return RecoveryHold{}, err
+	}
+	unlock, err := lockRoot()
+	if err != nil {
+		return RecoveryHold{}, err
+	}
+	defer unlock()
+	now := recoveryNow()
+	h := RecoveryHold{
+		HeldAt: now,
+		Reason: scrubRecoveryReason(reason),
+		By:     scrubRecoveryReason(by),
+	}
+	if duration > 0 {
+		h.ExpiresAt = now.Add(duration)
+	}
+	if h.Reason == "" {
+		h.Reason = "operator hold"
+	}
+	if err := WriteJSON(recoveryHoldPath(), h); err != nil {
+		return RecoveryHold{}, err
+	}
+	return h, nil
+}
+
+// ReleaseRecoveryHold clears any host-wide recovery hold.
+func ReleaseRecoveryHold() error {
+	if !exists(Root()) {
+		return nil
+	}
+	unlock, err := lockRoot()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	err = os.Remove(recoveryHoldPath())
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+// ControlItemRecovery disables or re-enables automatic recovery for a single
+// worker (NAME) or orchestrator (o-NAME).
+func ControlItemRecovery(target string, disable, reset bool, reason string) (RecoveryRecord, error) {
+	unlock, err := lockRoot()
+	if err != nil {
+		return RecoveryRecord{}, err
+	}
+	defer unlock()
+	kind := "run"
+	name := strings.TrimSpace(target)
+	var dir string
+	if strings.HasPrefix(name, "o-") {
+		kind = "orch"
+		name = strings.TrimPrefix(name, "o-")
+		if !ValidName(name) {
+			return RecoveryRecord{}, fmt.Errorf("invalid orchestrator name")
+		}
+		if _, err := LoadOrchestrator(name); err != nil {
+			return RecoveryRecord{}, fmt.Errorf("orchestrator not found: %s", name)
+		}
+		dir = OrchestratorDir(name)
+	} else {
+		if !ValidName(name) {
+			return RecoveryRecord{}, fmt.Errorf("invalid run name")
+		}
+		dir = filepath.Join(Root(), name)
+		var m Meta
+		if err := readJSON(filepath.Join(dir, "meta.json"), &m); err != nil {
+			if _, oerr := LoadOrchestrator(name); oerr == nil {
+				kind = "orch"
+				dir = OrchestratorDir(name)
+			} else {
+				return RecoveryRecord{}, fmt.Errorf("order not found: %s", name)
+			}
+		}
+	}
+	now := recoveryNow()
+	rec, _ := LoadRecoveryRecord(dir)
+	rec.Kind, rec.Name = kind, name
+	if rec.FirstSeenAt.IsZero() {
+		rec.FirstSeenAt = now
+	}
+	boot := hostBootID()
+	if disable {
+		rec.Disabled = true
+		rec.DisabledReason = scrubRecoveryReason(reason, dir)
+		if rec.DisabledReason == "" {
+			rec.DisabledReason = "disabled by operator"
+		}
+		rec.Status = "disabled"
+		rec.Reason = rec.DisabledReason
+		rec.NextAttemptAt = time.Time{}
+		appendRecoveryEvent(&rec, now, "disabled", "", rec.Attempts, boot, rec.DisabledReason)
+	} else {
+		rec.Disabled = false
+		rec.DisabledReason = ""
+		rec.NextAttemptAt = time.Time{}
+		if reset {
+			rec.Attempts = 0
+			rec.LastInterruptionKey = ""
+			rec.PendingKey = ""
+		}
+		if rec.Attempts > 0 {
+			rec.Status = "recovered"
+			rec.Reason = "recovery re-enabled by operator"
+		} else {
+			rec.Status = "active"
+			rec.Reason = ""
+		}
+		appendRecoveryEvent(&rec, now, "enabled", "", rec.Attempts, boot, "recovery enabled by operator")
+	}
+	rec.UpdatedAt = now
+	if err := saveRecoveryRecord(dir, &rec); err != nil {
+		return RecoveryRecord{}, err
+	}
+	return rec, nil
+}
+
+// RecoveryStatus returns the most recent persisted sweep summary plus current
+// policy and hold state.
+func RecoveryStatus(now time.Time) (RecoveryReport, error) {
+	var rep RecoveryReport
+	_ = readJSON(recoveryStatusPath(), &rep)
+	policy, err := recoveryPolicy()
+	if err != nil {
+		return rep, err
+	}
+	hold, err := CurrentRecoveryHold(now)
+	if err != nil {
+		return rep, err
+	}
+	rep.BootID = hostBootID()
+	rep.Enabled = policy.Recovery.EnabledOrDefault()
+	rep.MaxAttempts = policy.Recovery.MaxAttemptsOrDefault()
+	rep.Backoff = policy.Recovery.BackoffOrDefault().String()
+	rep.MaxBackoff = policy.Recovery.MaxBackoffOrDefault().String()
+	rep.Hold = hold
+	return rep, nil
+}
+
+func recoveryPolicy() (Config, error) {
+	policy, err := targetPolicy()
+	if err != nil {
+		return Config{}, fmt.Errorf("target recovery config: %w", err)
+	}
+	return policy, nil
+}
+
+func recoveryBackoffDuration(attemptsSoFar int, base, maxDelay time.Duration) time.Duration {
+	if attemptsSoFar <= 0 {
+		return 0
+	}
+	d := base
+	for i := 1; i < attemptsSoFar; i++ {
+		if d >= maxDelay/2 {
+			return maxDelay
+		}
+		d *= 2
+	}
+	if d > maxDelay {
+		return maxDelay
+	}
+	return d
+}
+
+// recoveryPending reports whether SweepDiedRuns should hold off sending a
+// terminal died notification because automatic recovery still owns the run.
+func recoveryPending(dir string, r Result) bool {
+	var m Meta
+	if readJSON(filepath.Join(dir, "meta.json"), &m) != nil || m.Imported || m.Forward != nil {
+		return false
+	}
+	if m.Swarm != "" {
+		// SwarmTick owns unit retries unless the swarm itself was brought down.
+		if _, st, err := loadSwarm(m.Swarm); err == nil && !st.Down && !exists(filepath.Join(OrchestratorDir(m.Swarm), "stop")) {
+			return true
+		}
+		return false
+	}
+	policy, err := recoveryPolicy()
+	if err != nil || !policy.Recovery.EnabledOrDefault() || policy.Recovery.MaxAttemptsOrDefault() <= 0 {
+		return false
+	}
+	rec, ok := LoadRecoveryRecord(dir)
+	if !ok {
+		return false
+	}
+	if rec.Disabled {
+		return false
+	}
+	switch rec.Status {
+	case "deferred", "held":
+		return true
+	case "exhausted", "skipped", "failed", "disabled":
+		return false
+	}
+	if rec.Active != nil && rec.Attempts < policy.Recovery.MaxAttemptsOrDefault() {
+		return true
+	}
+	return false
+}
+
+// SweepRecovery reconciles interrupted workers and orchestrators on this host.
+func SweepRecovery(ctx context.Context) (RecoveryReport, error) {
+	return reconcileRecovery(ctx, false)
+}
+
+// SweepRecoveryBackstop runs host-local recovery reconciliation either through
+// an explicit HEV_DISPATCH_RECEIVER wrapper when configured or in-process.
+func SweepRecoveryBackstop(ctx context.Context) (RecoveryReport, error) {
+	if receiver := strings.TrimSpace(os.Getenv("HEV_DISPATCH_RECEIVER")); receiver != "" {
+		rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := helperCommand(rctx, receiver, "dispatch", "recover", "--json")
+		out, err := cmd.CombinedOutput()
+		var rep RecoveryReport
+		_ = json.Unmarshal(out, &rep)
+		if err != nil {
+			return rep, fmt.Errorf("receiver recovery sweep: %w: %s", err, scrubRecoveryReason(string(out)))
+		}
+		return rep, nil
+	}
+	return SweepRecovery(ctx)
+}
+
+// PreviewRecovery evaluates host-local recovery without mutating processes or
+// launching work.
+func PreviewRecovery(ctx context.Context) (RecoveryReport, error) {
+	return reconcileRecovery(ctx, true)
+}
+
+func lockRecoverySweep(ctx context.Context) (func(), error) {
+	lockFile := filepath.Join(Root(), ".recovery-sweep.lock")
+	for ctx.Err() == nil {
+		unlock, err := platformops.LockPath(lockFile, true)
+		if err == nil {
+			return unlock, nil
+		}
+		if !platformops.IsLockBusy(err) && !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("lock dispatch for recovery sweep: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	return nil, ctx.Err()
+}
+
+func reconcileRecovery(ctx context.Context, dryRun bool) (RecoveryReport, error) {
+	now := recoveryNow()
+	bootID := hostBootID()
+	policy, err := recoveryPolicy()
+	if err != nil {
+		return RecoveryReport{}, err
+	}
+	maxAttempts := policy.Recovery.MaxAttemptsOrDefault()
+	baseBackoff := policy.Recovery.BackoffOrDefault()
+	maxBackoff := policy.Recovery.MaxBackoffOrDefault()
+	enabled := policy.Recovery.EnabledOrDefault()
+
+	rep := RecoveryReport{
+		SweptAt:     now,
+		BootID:      bootID,
+		DryRun:      dryRun,
+		Enabled:     enabled,
+		MaxAttempts: maxAttempts,
+		Backoff:     baseBackoff.String(),
+		MaxBackoff:  maxBackoff.String(),
+	}
+	if _, err := os.Stat(Root()); os.IsNotExist(err) {
+		if _, oerr := os.Stat(OrchestratorConfigDir()); os.IsNotExist(oerr) {
+			return rep, nil
+		}
+	}
+	if err := os.MkdirAll(Root(), 0700); err != nil {
+		return rep, err
+	}
+	if !dryRun {
+		unlockSweep, err := lockRecoverySweep(ctx)
+		if err != nil {
+			return rep, err
+		}
+		defer unlockSweep()
+	}
+	hold, err := CurrentRecoveryHold(now)
+	if err != nil {
+		return rep, err
+	}
+	rep.Hold = hold
+
+	recordItem := func(item RecoveryItem) {
+		switch item.Action {
+		case "enrolled":
+			rep.Enrolled++
+		case "recovered":
+			rep.Recovered++
+		case "deferred", "held":
+			rep.Deferred++
+		case "exhausted":
+			rep.Exhausted++
+		case "delegated":
+			rep.Delegated++
+		case "skipped", "disabled":
+			rep.Skipped++
+		case "failed":
+			rep.Failed++
+		case "active", "":
+			return
+		}
+		if item.Action == "skipped" && !dryRun {
+			return
+		}
+		if len(rep.Items) < maxRecoveryReportItems {
+			rep.Items = append(rep.Items, item)
+		}
+	}
+
+	// 1. Reconcile orchestrators first (including swarm/climb/follow supervisors)
+	// so managing orchestrators and swarm ticks are back up alongside workers.
+	orchNames, err := discoverLocalOrchestrators()
+	if err != nil {
+		return rep, err
+	}
+	var sweepErr error
+	for _, name := range orchNames {
+		if err := ctx.Err(); err != nil {
+			return rep, err
+		}
+		item, err := reconcileOrchestrator(ctx, name, policy, hold, bootID, now, dryRun)
+		if err != nil && sweepErr == nil {
+			sweepErr = err
+		}
+		recordItem(item)
+	}
+
+	// 2. Reconcile local workers in deterministic name order.
+	runNames, err := discoverLocalRuns()
+	if err != nil {
+		return rep, errors.Join(sweepErr, err)
+	}
+	for _, name := range runNames {
+		if err := ctx.Err(); err != nil {
+			return rep, err
+		}
+		item, err := reconcileWorker(ctx, name, policy, hold, bootID, now, dryRun)
+		if err != nil && sweepErr == nil {
+			sweepErr = err
+		}
+		recordItem(item)
+	}
+
+	if !dryRun {
+		_ = WriteJSON(recoveryStatusPath(), rep)
+	}
+	return rep, errors.Join(sweepErr, ctx.Err())
+}
+
+func discoverLocalOrchestrators() ([]string, error) {
+	seen := map[string]bool{}
+	if entries, err := os.ReadDir(OrchestratorConfigDir()); err == nil {
+		for _, f := range entries {
+			if strings.HasSuffix(f.Name(), ".md") {
+				n := strings.TrimSuffix(f.Name(), ".md")
+				if ValidName(n) {
+					seen[n] = true
+				}
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if dirs, err := os.ReadDir(Root()); err == nil {
+		for _, d := range dirs {
+			if d.IsDir() && orchestratorStateDir(d.Name()) {
+				n := strings.TrimPrefix(d.Name(), "orch-")
+				if ValidName(n) {
+					seen[n] = true
+				}
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	names := make([]string, 0, len(seen))
+	for n := range seen {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func discoverLocalRuns() ([]string, error) {
+	dirs, err := os.ReadDir(Root())
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, d := range dirs {
+		if !d.IsDir() || !ValidName(d.Name()) || orchestratorStateDir(d.Name()) {
+			continue
+		}
+		if exists(filepath.Join(Root(), d.Name(), "meta.json")) {
+			names = append(names, d.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// reapOrphanedHarness terminates a harness whose supervisor is confirmed dead
+// and waits for kernel exit confirmation before allowing any relaunch.
+func reapOrphanedHarness(ctx context.Context, dir string) (bool, error) {
+	if processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
+		return false, nil
+	}
+	hPath := filepath.Join(dir, "harness.json")
+	if !exists(hPath) {
+		return true, nil
+	}
+	if !processRecordLive(hPath) {
+		if processRecordMayBeLive(hPath) {
+			return false, fmt.Errorf("ambiguous harness liveness; refusing duplicate launch")
+		}
+		_ = os.Remove(hPath)
+		return true, nil
+	}
+	if err := stopHarness(dir); err != nil {
+		return false, err
+	}
+	deadline := time.Now().Add(orphanHarnessReapWait)
+	for {
+		if !processRecordMayBeLive(hPath) {
+			_ = os.Remove(hPath)
+			return true, nil
+		}
+		if time.Now().After(deadline) {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func orchestratorRepeatPolicy(dir string, s OrchestratorSpec) (repeat bool, maxLifetime string) {
+	repeat = s.Mode == "loop"
+	maxLifetime = s.MaxLifetime
+	if raw, err := os.ReadFile(filepath.Join(dir, "order.md")); err == nil {
+		if legacy, err := Parse(string(raw)); err == nil && legacy.Until == "all followed runs merged or abandoned" {
+			repeat = true
+			if legacy.MaxLifetime != "" {
+				maxLifetime = legacy.MaxLifetime
+			}
+		}
+	}
+	return repeat, maxLifetime
+}
+
+func orchestratorHalted(dir string, start time.Time) bool {
+	store := steer.Store{Dir: filepath.Join(dir, "steer")}
+	if _, pending := store.ActiveHalt(); pending {
+		return true
+	}
+	state := store.LoadState()
+	return state.Halted && (state.HaltedAt == nil || start.IsZero() || !state.HaltedAt.Before(start))
+}
+
+func workerHalted(dir string, start time.Time) bool {
+	store := steer.Store{Dir: filepath.Join(dir, "steer")}
+	if _, pending := store.ActiveHalt(); pending {
+		return true
+	}
+	state := store.LoadState()
+	return state.Halted && (state.HaltedAt == nil || start.IsZero() || !state.HaltedAt.Before(start))
+}
+
+func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold *RecoveryHold, bootID string, now time.Time, dryRun bool) (RecoveryItem, error) {
+	dir := OrchestratorDir(name)
+	maxAttempts := policy.Recovery.MaxAttemptsOrDefault()
+	item := RecoveryItem{Kind: "orch", Name: "o-" + name, MaxAttempts: maxAttempts}
+
+	spec, err := LoadOrchestrator(name)
+	if err != nil {
+		item.Action, item.Reason = "skipped", "unreadable orchestrator spec"
+		return item, nil
+	}
+	st, err := orchestratorState(name)
+	if err != nil || st.State == "broken" {
+		item.Action, item.Reason = "skipped", "unreadable orchestrator state"
+		return item, nil
+	}
+	if exists(filepath.Join(dir, "scope-owner.json")) {
+		item.Action, item.Reason = "skipped", "scope-only registration"
+		return item, nil
+	}
+
+	rec, hasRec := LoadRecoveryRecord(dir)
+	rec.Kind, rec.Name, rec.MaxAttempts = "orch", name, maxAttempts
+
+	supPath := filepath.Join(dir, "supervisor.json")
+	if supervisorLive(dir) {
+		if !hasRec || rec.Active == nil {
+			if !dryRun {
+				phase := st.State
+				if phase == "" {
+					phase = "waiting"
+				}
+				recordRecoveryActive(dir, "orch", name, st.Start, "", phase, st.Rounds)
+			}
+			item.Action, item.Reason = "enrolled", "enrolled active orchestrator"
+			return item, nil
+		}
+		item.Action = "active"
+		return item, nil
+	}
+	if processRecordMayBeLive(supPath) {
+		item.Action, item.Reason = "skipped", "ambiguous supervisor liveness; refusing duplicate launch"
+		return item, nil
+	}
+	if exists(filepath.Join(dir, supervisorLaunchFile)) && !st.Start.IsZero() && now.Sub(st.Start) < launchGrace {
+		item.Action, item.Reason = "deferred", "scheduled launch in progress"
+		return item, nil
+	}
+	hPath := filepath.Join(dir, "harness.json")
+	if !processRecordLive(hPath) && processRecordMayBeLive(hPath) {
+		item.Action, item.Reason = "skipped", "ambiguous round harness liveness; refusing duplicate launch"
+		return item, nil
+	}
+
+	markSkipped := func(reason string) (RecoveryItem, error) {
+		item.Action, item.Reason = "skipped", scrubRecoveryReason(reason, dir)
+		keepSameBootChildSignal := reason == "historical failure" &&
+			rec.LastEnded != nil && rec.LastEnded.ChildSignaled &&
+			rec.LastEnded.BootID == bootID &&
+			(rec.LastEnded.UpdatedAt.IsZero() || now.Sub(rec.LastEnded.UpdatedAt) <= sameBootShutdownWindow)
+		if !dryRun && hasRec && (rec.Active != nil || (rec.LastEnded != nil && !keepSameBootChildSignal) || rec.Status == "deferred" || rec.Status == "held") {
+			rec.Active = nil
+			if !keepSameBootChildSignal {
+				rec.LastEnded = nil
+			}
+			rec.PendingKey = ""
+			rec.NextAttemptAt = time.Time{}
+			rec.Status = "skipped"
+			rec.Reason = item.Reason
+			rec.UpdatedAt = now
+			_ = saveRecoveryRecord(dir, &rec)
+		}
+		return item, nil
+	}
+
+	if exists(filepath.Join(dir, "stop")) {
+		return markSkipped("explicit stop file present")
+	}
+	if exists(filepath.Join(dir, "pause")) || st.State == "paused" {
+		return markSkipped("paused")
+	}
+	if exists(filepath.Join(dir, "handoff.json")) || st.State == "handed-off" {
+		return markSkipped("handed-off")
+	}
+	if st.State == "stopped" {
+		return markSkipped("stopped")
+	}
+	if st.State == "complete" {
+		return markSkipped("complete")
+	}
+	if IsSwarm(name) {
+		if _, swSt, err := loadSwarm(name); err == nil && swSt.Down {
+			return markSkipped("swarm down")
+		}
+	}
+	if IsClimb(name) {
+		if _, clSt, err := loadClimb(name); err == nil && (clSt.Down || clSt.Stopped) {
+			return markSkipped("climb ended")
+		}
+	}
+	if orchestratorHalted(dir, st.Start) {
+		return markSkipped("halted")
+	}
+
+	repeat, maxLifetime := orchestratorRepeatPolicy(dir, spec)
+	if maxLifetime != "" && !st.Start.IsZero() {
+		if life, err := OrchestratorDuration(maxLifetime); err == nil && life > 0 && !now.Before(st.Start.Add(life)) {
+			return markSkipped("max_lifetime expired")
+		}
+	}
+	if date, err := time.Parse("2006-01-02", spec.Until); err == nil && !now.Before(date) {
+		return markSkipped("until deadline expired")
+	}
+
+	crossBootChildSignal := rec.LastEnded != nil && rec.LastEnded.ChildSignaled && rec.LastEnded.BootID != "" && bootID != "" && rec.LastEnded.BootID != bootID
+	if !repeat && st.State == "failed" && !crossBootChildSignal && !(rec.Active != nil && rec.Active.Interrupted) {
+		return markSkipped("historical failure")
+	}
+
+	// Require positive evidence of a previously running supervisor: an active
+	// recovery lease, a cross-boot shutdown signal on a running round child, or
+	// an uncleaned pre-upgrade supervisor.json.
+	preUpgradeSupervisor := !hasRec && exists(supPath)
+	if rec.Active == nil && !crossBootChildSignal && !preUpgradeSupervisor {
+		return markSkipped("not previously running")
+	}
+
+	if w, err := workspace.Named(workspaceOfRun(spec.WorkspaceName)); err != nil || w.RequireHost(hostlabel.Self(os.Hostname)) != nil {
+		return markSkipped("workspace host boundary")
+	}
+
+	interruptionKey := orchestratorInterruptionKey(dir, st, rec, supPath)
+	if interruptionKey != "" && interruptionKey == rec.LastInterruptionKey {
+		item.Action, item.Reason = "skipped", "interruption already recovered"
+		return item, nil
+	}
+
+	if rec.Disabled {
+		item.Action, item.Reason = "disabled", rec.DisabledReason
+		if item.Reason == "" {
+			item.Reason = "disabled by operator"
+		}
+		return item, nil
+	}
+	if !policy.Recovery.EnabledOrDefault() {
+		item.Action, item.Reason = "disabled", "recovery disabled in dispatch.toml"
+		return item, nil
+	}
+	if hold != nil {
+		reason := "host recovery hold: " + hold.Reason
+		item.Action, item.Reason = "held", scrubRecoveryReason(reason, dir)
+		if !dryRun {
+			rec.Status, rec.Reason, rec.UpdatedAt = "held", item.Reason, now
+			_ = saveRecoveryRecord(dir, &rec)
+		}
+		return item, nil
+	}
+
+	if rec.Attempts >= maxAttempts {
+		reason := fmt.Sprintf("recovery attempts exhausted (%d/%d)", rec.Attempts, maxAttempts)
+		item.Action, item.Reason, item.Attempt = "exhausted", reason, rec.Attempts
+		if !dryRun {
+			if rec.FirstSeenAt.IsZero() {
+				rec.FirstSeenAt = now
+			}
+			rec.Status, rec.Reason = "exhausted", reason
+			rec.Active, rec.LastEnded = nil, nil
+			rec.PendingKey, rec.NextAttemptAt = "", time.Time{}
+			rec.UpdatedAt = now
+			appendRecoveryEvent(&rec, now, "exhausted", interruptionKey, rec.Attempts, bootID, reason)
+			_ = saveRecoveryRecord(dir, &rec)
+		}
+		return item, nil
+	}
+
+	// Enforce exponential backoff across repeated interruptions.
+	if rec.Attempts > 0 {
+		if rec.PendingKey != interruptionKey || rec.NextAttemptAt.IsZero() {
+			delay := recoveryBackoffDuration(rec.Attempts, policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
+			base := now
+			if !rec.LastRecoveredAt.IsZero() && rec.LastRecoveredAt.After(base) {
+				base = rec.LastRecoveredAt
+			}
+			rec.PendingKey = interruptionKey
+			rec.NextAttemptAt = base.Add(delay)
+		}
+		if now.Before(rec.NextAttemptAt) {
+			reason := "backoff until " + rec.NextAttemptAt.UTC().Format(time.RFC3339)
+			item.Action, item.Reason, item.Attempt, item.NextAttempt = "deferred", reason, rec.Attempts+1, rec.NextAttemptAt
+			if !dryRun {
+				if rec.FirstSeenAt.IsZero() {
+					rec.FirstSeenAt = now
+				}
+				rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
+				appendRecoveryEvent(&rec, now, "deferred", interruptionKey, rec.Attempts+1, bootID, reason)
+				_ = saveRecoveryRecord(dir, &rec)
+			}
+			return item, nil
+		}
+	}
+
+	wasMidRound := st.State == "running" ||
+		(rec.Active != nil && rec.Active.Phase == "running") ||
+		(crossBootChildSignal && rec.LastEnded != nil && rec.LastEnded.Phase == "running")
+
+	if dryRun {
+		mode := "preserving schedule"
+		if wasMidRound {
+			mode = "waking interrupted round from checkpoint"
+		}
+		if processRecordLive(hPath) {
+			mode += " after reaping orphaned round harness"
+		}
+		item.Action, item.Attempt, item.Reason = "recovered", rec.Attempts+1, "would recover orchestrator ("+mode+")"
+		return item, nil
+	}
+
+	reaped, err := reapOrphanedHarness(ctx, dir)
+	if err != nil {
+		item.Action, item.Reason = "skipped", scrubRecoveryReason(err.Error(), dir)
+		return item, nil
+	}
+	if !reaped {
+		reason := "waiting for orphaned round harness termination"
+		item.Action, item.Reason, item.Attempt = "deferred", reason, rec.Attempts+1
+		rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
+		appendRecoveryEvent(&rec, now, "deferred", interruptionKey, rec.Attempts+1, bootID, reason)
+		_ = saveRecoveryRecord(dir, &rec)
+		return item, nil
+	}
+
+	// Re-check control markers right before launch under root lock.
+	unlock, err := lockRoot()
+	if err != nil {
+		return item, err
+	}
+	if processRecordMayBeLive(supPath) || exists(filepath.Join(dir, "stop")) || exists(filepath.Join(dir, "pause")) || exists(filepath.Join(dir, "handoff.json")) {
+		unlock()
+		item.Action, item.Reason = "skipped", "state changed before launch"
+		return item, nil
+	}
+	latestSt, err := orchestratorState(name)
+	if err != nil || latestSt.State == "stopped" || latestSt.State == "complete" || latestSt.State == "handed-off" || latestSt.State == "paused" {
+		unlock()
+		item.Action, item.Reason = "skipped", "state became terminal before launch"
+		return item, nil
+	}
+	_ = os.Remove(supPath)
+	if crossBootChildSignal && latestSt.State == "failed" {
+		latestSt.State = "running"
+		latestSt.Error = ""
+		if latestSt.ConsecutiveFailures > 0 {
+			latestSt.ConsecutiveFailures--
+		}
+		_ = WriteJSON(filepath.Join(dir, "state.json"), latestSt)
+	}
+	if wasMidRound {
+		_ = os.WriteFile(filepath.Join(dir, "wake"), []byte("recovery"), 0600)
+	}
+	unlock()
+
+	if err := recoveryOrchestratorLauncher(name); err != nil {
+		reason := scrubRecoveryReason("launch orchestrator: "+err.Error(), dir)
+		item.Action, item.Reason, item.Attempt = "failed", reason, rec.Attempts+1
+		if rec.FirstSeenAt.IsZero() {
+			rec.FirstSeenAt = now
+		}
+		delay := recoveryBackoffDuration(max(1, rec.Attempts+1), policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
+		rec.PendingKey = interruptionKey
+		rec.NextAttemptAt = now.Add(delay)
+		rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
+		appendRecoveryEvent(&rec, now, "failed", interruptionKey, rec.Attempts+1, bootID, reason)
+		_ = saveRecoveryRecord(dir, &rec)
+		return item, err
+	}
+
+	if rec.FirstSeenAt.IsZero() {
+		rec.FirstSeenAt = now
+	}
+	rec.Attempts++
+	rec.LastInterruptionKey = interruptionKey
+	rec.PendingKey = ""
+	rec.NextAttemptAt = time.Time{}
+	rec.LastRecoveredAt = now
+	rec.LastEnded = nil
+	pid, created := readSupervisorLeaseIdentity(dir)
+	phase := latestSt.State
+	if wasMidRound {
+		phase = "running"
+	}
+	rec.Active = &RecoveryLease{
+		BootID:       bootID,
+		PID:          pid,
+		Created:      created,
+		AttemptStart: latestSt.Start.UTC(),
+		Phase:        phase,
+		Round:        latestSt.Rounds,
+		UpdatedAt:    now,
+	}
+	reason := "resumed from checkpoint preserving schedule"
+	if wasMidRound {
+		reason = "resumed interrupted round from checkpoint"
+	}
+	rec.Status, rec.Reason, rec.UpdatedAt = "recovered", reason, now
+	appendRecoveryEvent(&rec, now, "recovered", interruptionKey, rec.Attempts, bootID, reason)
+	_ = saveRecoveryRecord(dir, &rec)
+
+	item.Action, item.Attempt, item.Reason = "recovered", rec.Attempts, reason
+	return item, nil
+}
+
+func orchestratorInterruptionKey(dir string, st OrchestratorState, rec RecoveryRecord, supPath string) string {
+	if rec.Active != nil && (rec.Active.PID > 0 || rec.Active.Created != "" || !rec.Active.AttemptStart.IsZero()) {
+		return fmt.Sprintf("orch:%s:%d:%s:%d", st.Start.UTC().Format(time.RFC3339Nano), rec.Active.PID, rec.Active.Created, rec.Active.Round)
+	}
+	if rec.LastEnded != nil {
+		return fmt.Sprintf("orch-child:%s:%s:%d:%s:%d", st.Start.UTC().Format(time.RFC3339Nano), rec.LastEnded.BootID, rec.LastEnded.PID, rec.LastEnded.Created, rec.LastEnded.Round)
+	}
+	var p pidRecord
+	if readJSON(supPath, &p) == nil && p.PID > 0 {
+		return fmt.Sprintf("orch-sup:%s:%d:%v:%d", st.Start.UTC().Format(time.RFC3339Nano), p.PID, p.Created, st.Rounds)
+	}
+	return fmt.Sprintf("orch-state:%s:%d:%s", st.Start.UTC().Format(time.RFC3339Nano), st.Rounds, st.State)
+}
+
+func reconcileWorker(ctx context.Context, name string, policy Config, hold *RecoveryHold, bootID string, now time.Time, dryRun bool) (RecoveryItem, error) {
+	dir := filepath.Join(Root(), name)
+	maxAttempts := policy.Recovery.MaxAttemptsOrDefault()
+	item := RecoveryItem{Kind: "run", Name: name, MaxAttempts: maxAttempts}
+
+	var m Meta
+	if err := readJSON(filepath.Join(dir, "meta.json"), &m); err != nil {
+		item.Action, item.Reason = "skipped", "unreadable run metadata"
+		return item, nil
+	}
+	if m.Imported || m.Forward != nil {
+		item.Action, item.Reason = "skipped", "non-local run record"
+		return item, nil
+	}
+	if exists(queuePath(name)) {
+		item.Action, item.Reason = "skipped", "queued or partial queue admission"
+		return item, nil
+	}
+
+	rec, hasRec := LoadRecoveryRecord(dir)
+	rec.Kind, rec.Name, rec.MaxAttempts = "run", name, maxAttempts
+
+	admPath := filepath.Join(dir, "admission.json")
+	supPath := filepath.Join(dir, "supervisor.json")
+	hPath := filepath.Join(dir, "harness.json")
+
+	if processRecordMayBeLive(admPath) {
+		item.Action = "active"
+		return item, nil
+	}
+	if supervisorLive(dir) {
+		if !hasRec || rec.Active == nil {
+			if !dryRun {
+				var r Result
+				_ = readJSON(filepath.Join(dir, "result.json"), &r)
+				start := r.Start
+				if start.IsZero() {
+					start = m.Start
+				}
+				recordRecoveryActive(dir, "run", name, start, m.SpanID, "running", loadSchedule(dir).Rounds)
+			}
+			item.Action, item.Reason = "enrolled", "enrolled active worker"
+			return item, nil
+		}
+		item.Action = "active"
+		return item, nil
+	}
+	if processRecordMayBeLive(supPath) {
+		item.Action, item.Reason = "skipped", "ambiguous supervisor liveness; refusing duplicate launch"
+		return item, nil
+	}
+	if exists(filepath.Join(dir, supervisorLaunchFile)) && !m.Start.IsZero() && now.Sub(m.Start) < launchGrace {
+		item.Action, item.Reason = "deferred", "scheduled launch in progress"
+		return item, nil
+	}
+	if !processRecordLive(hPath) && processRecordMayBeLive(hPath) {
+		item.Action, item.Reason = "skipped", "ambiguous harness liveness; refusing duplicate launch"
+		return item, nil
+	}
+
+	markSkipped := func(reason string) (RecoveryItem, error) {
+		item.Action, item.Reason = "skipped", scrubRecoveryReason(reason, dir)
+		keepSameBootChildSignal := reason == "historical failure" &&
+			rec.LastEnded != nil && rec.LastEnded.ChildSignaled &&
+			rec.LastEnded.BootID == bootID &&
+			(rec.LastEnded.UpdatedAt.IsZero() || now.Sub(rec.LastEnded.UpdatedAt) <= sameBootShutdownWindow)
+		if !dryRun && hasRec && (rec.Active != nil || (rec.LastEnded != nil && !keepSameBootChildSignal) || rec.Status == "deferred" || rec.Status == "held") {
+			rec.Active = nil
+			if !keepSameBootChildSignal {
+				rec.LastEnded = nil
+			}
+			rec.PendingKey = ""
+			rec.NextAttemptAt = time.Time{}
+			rec.Status = "skipped"
+			rec.Reason = item.Reason
+			rec.UpdatedAt = now
+			_ = saveRecoveryRecord(dir, &rec)
+		}
+		return item, nil
+	}
+
+	if stopData, err := os.ReadFile(filepath.Join(dir, "stop")); err == nil {
+		if string(stopData) == "amend" && !m.Start.IsZero() && now.Sub(m.Start) < launchGrace {
+			item.Action, item.Reason = "deferred", "amend restart in progress"
+			return item, nil
+		}
+		return markSkipped("explicit stop file present")
+	}
+
+	var r Result
+	hasResult := readJSON(filepath.Join(dir, "result.json"), &r) == nil
+	if !hasResult {
+		if !m.Start.IsZero() && now.Sub(m.Start) < diedLaunchGrace {
+			item.Action, item.Reason = "deferred", "within initial launch grace"
+			return item, nil
+		}
+		if rec.Active == nil && !exists(supPath) {
+			return markSkipped("uncertain admission without result record")
+		}
+	}
+
+	if r.Closed() || r.SupersededBy != "" {
+		return markSkipped("closed")
+	}
+	if r.Stopped {
+		return markSkipped("stopped")
+	}
+	if r.LaunchUnconfirmed || strings.HasPrefix(r.Error, "supervisor did not confirm launch") {
+		return markSkipped("launch unconfirmed")
+	}
+	if r.AdmissionFailed {
+		return markSkipped("admission failed")
+	}
+	if r.Halted || r.HaltEscalated || workerHalted(dir, r.Start) {
+		return markSkipped("halted")
+	}
+	if r.Timeout {
+		return markSkipped("timed out")
+	}
+	if r.NeedsReview {
+		return markSkipped("waiting for review")
+	}
+	if r.Outcome == OutcomeBlocked {
+		return markSkipped("blocked")
+	}
+	if r.Outcome == OutcomeNeedsDecision {
+		return markSkipped("waiting for decision")
+	}
+	if m.Parent == "" && m.Every == "" {
+		if statusBytes, err := os.ReadFile(filepath.Join(dir, "status.md")); err == nil {
+			if outcome, _, _ := ParseOutcome(string(statusBytes)); outcome != "" {
+				return markSkipped("status.md already reached " + outcome)
+			}
+		}
+	}
+
+	crossBootChildSignal := rec.LastEnded != nil && rec.LastEnded.ChildSignaled && rec.LastEnded.BootID != "" && bootID != "" && rec.LastEnded.BootID != bootID
+
+	if m.Every != "" {
+		sched := loadSchedule(dir)
+		if !sched.End.IsZero() {
+			reason := "repeat ended"
+			if sched.Reason != "" {
+				reason += ": " + sched.Reason
+			}
+			return markSkipped(reason)
+		}
+		if m.Until != "" {
+			var met struct {
+				Met    bool   `json:"met"`
+				Reason string `json:"reason"`
+			}
+			if readJSON(filepath.Join(dir, "until-met.json"), &met) == nil && met.Met && met.Reason != "" {
+				return markSkipped("until condition already met")
+			}
+		}
+		start := sched.Start
+		if start.IsZero() {
+			start = m.Start
+		}
+		if m.MaxLifetime != "" && !start.IsZero() {
+			if life, err := time.ParseDuration(m.MaxLifetime); err == nil && life > 0 && !now.Before(start.Add(life)) {
+				return markSkipped("max_lifetime expired")
+			}
+		}
+	} else {
+		if hasResult && !r.End.IsZero() && !r.Interrupted && !(rec.Active != nil && rec.Active.Interrupted) && !crossBootChildSignal {
+			if r.ExitCode == 0 {
+				return markSkipped("completed")
+			}
+			return markSkipped("historical failure")
+		}
+		refStart := r.Start
+		if refStart.IsZero() {
+			refStart = m.Start
+		}
+		if !refStart.IsZero() && now.Sub(refStart) < diedLaunchGrace && !r.Interrupted && !(rec.Active != nil && rec.Active.Interrupted) && !crossBootChildSignal {
+			item.Action, item.Reason = "deferred", "within launch grace"
+			return item, nil
+		}
+		if !m.Start.IsZero() && m.Timeout > 0 && !now.Before(m.Start.Add(time.Duration(m.Timeout)*time.Minute)) {
+			return markSkipped("timeout budget expired")
+		}
+	}
+
+	if m.Compacted || !exists(filepath.Join(dir, "wt")) {
+		return markSkipped("worktree unavailable")
+	}
+
+	// Require positive interruption evidence so historical pre-upgrade dead
+	// runs without an uncleaned supervisor record are never blanket-revived.
+	preUpgradeSupervisor := !hasRec && exists(supPath) && (r.Start.IsZero() || !r.DiedNoticeStart.Equal(r.Start))
+	if rec.Active == nil && !r.Interrupted && !crossBootChildSignal && !preUpgradeSupervisor {
+		return markSkipped("no positive interruption evidence")
+	}
+
+	// Coordinate with SwarmTick / ClimbTick retry ownership.
+	if m.Swarm != "" {
+		reason := "retry owned by swarm " + m.Swarm
+		item.Action, item.Reason = "delegated", reason
+		if !dryRun {
+			if rec.FirstSeenAt.IsZero() {
+				rec.FirstSeenAt = now
+			}
+			rec.Status, rec.Reason = "delegated", reason
+			rec.Active, rec.LastEnded = nil, nil
+			rec.UpdatedAt = now
+			appendRecoveryEvent(&rec, now, "delegated", "", rec.Attempts, bootID, reason)
+			_ = saveRecoveryRecord(dir, &rec)
+		}
+		return item, nil
+	}
+
+	if w, err := workspace.Named(workspaceOfRun(m.WorkspaceName)); err != nil || w.RequireHost(hostlabel.Self(os.Hostname)) != nil {
+		return markSkipped("workspace host boundary")
+	}
+
+	interruptionKey := workerInterruptionKey(m, r, rec, supPath)
+	if interruptionKey != "" && interruptionKey == rec.LastInterruptionKey {
+		item.Action, item.Reason = "skipped", "interruption already recovered"
+		return item, nil
+	}
+
+	if rec.Disabled {
+		item.Action, item.Reason = "disabled", rec.DisabledReason
+		if item.Reason == "" {
+			item.Reason = "disabled by operator"
+		}
+		return item, nil
+	}
+	if !policy.Recovery.EnabledOrDefault() {
+		item.Action, item.Reason = "disabled", "recovery disabled in dispatch.toml"
+		return item, nil
+	}
+	if hold != nil {
+		reason := "host recovery hold: " + hold.Reason
+		item.Action, item.Reason = "held", scrubRecoveryReason(reason, dir)
+		if !dryRun {
+			rec.Status, rec.Reason, rec.UpdatedAt = "held", item.Reason, now
+			_ = saveRecoveryRecord(dir, &rec)
+		}
+		return item, nil
+	}
+
+	if rec.Attempts >= maxAttempts {
+		reason := fmt.Sprintf("recovery attempts exhausted (%d/%d)", rec.Attempts, maxAttempts)
+		item.Action, item.Reason, item.Attempt = "exhausted", reason, rec.Attempts
+		if !dryRun {
+			if rec.FirstSeenAt.IsZero() {
+				rec.FirstSeenAt = now
+			}
+			rec.Status, rec.Reason = "exhausted", reason
+			rec.Active, rec.LastEnded = nil, nil
+			rec.PendingKey, rec.NextAttemptAt = "", time.Time{}
+			rec.UpdatedAt = now
+			appendRecoveryEvent(&rec, now, "exhausted", interruptionKey, rec.Attempts, bootID, reason)
+			_ = saveRecoveryRecord(dir, &rec)
+			if r.Interrupted {
+				deliverExhaustedInterruptedNotice(ctx, dir, m, r)
+			}
+		}
+		return item, nil
+	}
+
+	if rec.Attempts > 0 {
+		if rec.PendingKey != interruptionKey || rec.NextAttemptAt.IsZero() {
+			delay := recoveryBackoffDuration(rec.Attempts, policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
+			base := now
+			if !rec.LastRecoveredAt.IsZero() && rec.LastRecoveredAt.After(base) {
+				base = rec.LastRecoveredAt
+			}
+			rec.PendingKey = interruptionKey
+			rec.NextAttemptAt = base.Add(delay)
+		}
+		if now.Before(rec.NextAttemptAt) {
+			reason := "backoff until " + rec.NextAttemptAt.UTC().Format(time.RFC3339)
+			item.Action, item.Reason, item.Attempt, item.NextAttempt = "deferred", reason, rec.Attempts+1, rec.NextAttemptAt
+			if !dryRun {
+				if rec.FirstSeenAt.IsZero() {
+					rec.FirstSeenAt = now
+				}
+				rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
+				appendRecoveryEvent(&rec, now, "deferred", interruptionKey, rec.Attempts+1, bootID, reason)
+				_ = saveRecoveryRecord(dir, &rec)
+			}
+			return item, nil
+		}
+	}
+
+	if dryRun {
+		desc := "would recover worker preserving worktree, order, inbox, ownership, and remaining budget"
+		if processRecordLive(hPath) {
+			desc += " after reaping orphaned live harness"
+		}
+		item.Action, item.Attempt, item.Reason = "recovered", rec.Attempts+1, desc
+		return item, nil
+	}
+
+	reaped, err := reapOrphanedHarness(ctx, dir)
+	if err != nil {
+		item.Action, item.Reason = "skipped", scrubRecoveryReason(err.Error(), dir)
+		return item, nil
+	}
+	if !reaped {
+		reason := "waiting for orphaned harness termination"
+		item.Action, item.Reason, item.Attempt = "deferred", reason, rec.Attempts+1
+		rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
+		appendRecoveryEvent(&rec, now, "deferred", interruptionKey, rec.Attempts+1, bootID, reason)
+		_ = saveRecoveryRecord(dir, &rec)
+		return item, nil
+	}
+
+	deferredReason, skippedReason, err := recoverWorkerLocked(name, dir, policy, now)
+	if skippedReason != "" {
+		return markSkipped(skippedReason)
+	}
+	if deferredReason != "" {
+		reason := scrubRecoveryReason(deferredReason, dir)
+		item.Action, item.Reason, item.Attempt = "deferred", reason, rec.Attempts+1
+		if rec.FirstSeenAt.IsZero() {
+			rec.FirstSeenAt = now
+		}
+		rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
+		appendRecoveryEvent(&rec, now, "deferred", interruptionKey, rec.Attempts+1, bootID, reason)
+		_ = saveRecoveryRecord(dir, &rec)
+		return item, nil
+	}
+	if err != nil {
+		reason := scrubRecoveryReason("recover worker: "+err.Error(), dir)
+		item.Action, item.Reason, item.Attempt = "failed", reason, rec.Attempts+1
+		if rec.FirstSeenAt.IsZero() {
+			rec.FirstSeenAt = now
+		}
+		delay := recoveryBackoffDuration(max(1, rec.Attempts+1), policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
+		rec.PendingKey = interruptionKey
+		rec.NextAttemptAt = now.Add(delay)
+		rec.Status, rec.Reason, rec.UpdatedAt = "deferred", reason, now
+		appendRecoveryEvent(&rec, now, "failed", interruptionKey, rec.Attempts+1, bootID, reason)
+		_ = saveRecoveryRecord(dir, &rec)
+		return item, err
+	}
+
+	var refreshed Meta
+	_ = readJSON(filepath.Join(dir, "meta.json"), &refreshed)
+	if rec.FirstSeenAt.IsZero() {
+		rec.FirstSeenAt = now
+	}
+	rec.Attempts++
+	rec.LastInterruptionKey = interruptionKey
+	rec.PendingKey = ""
+	rec.NextAttemptAt = time.Time{}
+	rec.LastRecoveredAt = now
+	rec.LastEnded = nil
+	pid, created := readSupervisorLeaseIdentity(dir)
+	rec.Active = &RecoveryLease{
+		BootID:       bootID,
+		PID:          pid,
+		Created:      created,
+		AttemptStart: refreshed.Start.UTC(),
+		SpanID:       refreshed.SpanID,
+		Phase:        "running",
+		Round:        loadSchedule(dir).Rounds,
+		UpdatedAt:    now,
+	}
+	reason := "recovered in place preserving worktree, order, inbox, ownership, and remaining budget"
+	rec.Status, rec.Reason, rec.UpdatedAt = "recovered", reason, now
+	appendRecoveryEvent(&rec, now, "recovered", interruptionKey, rec.Attempts, bootID, reason)
+	_ = saveRecoveryRecord(dir, &rec)
+
+	item.Action, item.Attempt, item.Reason = "recovered", rec.Attempts, reason
+	return item, nil
+}
+
+func workerInterruptionKey(m Meta, r Result, rec RecoveryRecord, supPath string) string {
+	start := r.Start
+	if start.IsZero() {
+		start = m.Start
+	}
+	span := r.SpanID
+	if span == "" {
+		span = m.SpanID
+	}
+	if rec.Active != nil {
+		return fmt.Sprintf("run:%s:%s:%d:%s:%d", start.UTC().Format(time.RFC3339Nano), span, rec.Active.PID, rec.Active.Created, rec.Active.Round)
+	}
+	if rec.LastEnded != nil {
+		return fmt.Sprintf("run-child:%s:%s:%s:%d:%s", start.UTC().Format(time.RFC3339Nano), span, rec.LastEnded.BootID, rec.LastEnded.PID, rec.LastEnded.Created)
+	}
+	var p pidRecord
+	if readJSON(supPath, &p) == nil && p.PID > 0 {
+		return fmt.Sprintf("run-sup:%s:%s:%d:%v", start.UTC().Format(time.RFC3339Nano), span, p.PID, p.Created)
+	}
+	return fmt.Sprintf("run-state:%s:%s:%d", start.UTC().Format(time.RFC3339Nano), span, m.Recovered)
+}
+
+func checkManagingOrchestratorConcurrency(m Meta, live map[string]bool) (deferredReason, skippedReason string) {
+	orchNames, err := discoverLocalOrchestrators()
+	if err != nil {
+		return "", ""
+	}
+	order := m.Order
+	if m.Parent != "" {
+		order.Name = m.Parent
+	}
+	for _, orchName := range orchNames {
+		s, err := LoadOrchestrator(orchName)
+		if err != nil {
+			continue
+		}
+		dir := OrchestratorDir(orchName)
+		if exists(filepath.Join(dir, "scope-owner.json")) || !s.Includes(order) {
+			continue
+		}
+		if exists(filepath.Join(dir, "stop")) {
+			return "", "managing orchestrator o-" + orchName + " is stopped"
+		}
+		if exists(filepath.Join(dir, "pause")) {
+			return "managing orchestrator o-" + orchName + " is paused", ""
+		}
+		if s.Budget.ConcurrentRuns > 0 {
+			count := 0
+			for n := range live {
+				var lm Meta
+				if readJSON(filepath.Join(Root(), n, "meta.json"), &lm) == nil {
+					lo := lm.Order
+					if lm.Parent != "" {
+						lo.Name = lm.Parent
+					}
+					if s.Includes(lo) {
+						count++
+					}
+				}
+			}
+			if count >= s.Budget.ConcurrentRuns {
+				return fmt.Sprintf("managing orchestrator o-%s concurrent_runs cap (%d) full", orchName, s.Budget.ConcurrentRuns), ""
+			}
+		}
+	}
+	return "", ""
+}
+
+// recoverWorkerLocked performs the atomic in-place relaunch of an interrupted
+// worker, preserving order.md, inbox.md, status.md, report.md, wt/, branch,
+// ownership, history.json, authority, and original timeout/lifetime budget.
+func recoverWorkerLocked(name, dir string, policy Config, now time.Time) (deferredReason, skippedReason string, err error) {
+	unlock, err := lockRoot()
+	if err != nil {
+		return "", "", err
+	}
+	locked := true
+	releaseRoot := func() {
+		if locked {
+			unlock()
+			locked = false
+		}
+	}
+	defer releaseRoot()
+
+	if processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
+		return "", "run became active before recovery", nil
+	}
+	if exists(filepath.Join(dir, "stop")) || exists(queuePath(name)) {
+		return "", "run state changed before recovery", nil
+	}
+	if err := checkCheckoutIdle(dir); err != nil {
+		return "worktree checkout busy", "", nil
+	}
+
+	var m Meta
+	if err := readJSON(filepath.Join(dir, "meta.json"), &m); err != nil {
+		return "", "unreadable run metadata", nil
+	}
+	if m.Compacted || !exists(filepath.Join(dir, "wt")) {
+		return "", "worktree unavailable", nil
+	}
+	if m.Every == "" && !m.Start.IsZero() && m.Timeout > 0 && !now.Before(m.Start.Add(time.Duration(m.Timeout)*time.Minute)) {
+		return "", "timeout budget expired", nil
+	}
+	if err := admitTargetRepo(filepath.Join(dir, "wt"), m.Repo, m.Host); err != nil {
+		return "", "repository admission refused", nil
+	}
+
+	live, err := liveNames()
+	if err != nil {
+		return "", "", err
+	}
+	if err := addReservations(live); err != nil {
+		return "", "", err
+	}
+	if live[name] {
+		return "", "run already live", nil
+	}
+	if err := CheckCap(len(live), policy.Cap); err != nil {
+		return err.Error(), "", nil
+	}
+	if err := admitClass(policy.Classes, m.Class, name, live); err != nil {
+		return err.Error(), "", nil
+	}
+	if def, skip := checkManagingOrchestratorConcurrency(m, live); def != "" || skip != "" {
+		return def, skip, nil
+	}
+
+	cfg, err := loadTarget(m.ConfigPath, m.Host)
+	if err != nil && (!os.IsNotExist(err) || m.ConfigPath != "") {
+		return "", "", err
+	}
+	pro, err := workspacePro(policy.WorkspacePolicy)
+	if err != nil {
+		return "", "", err
+	}
+	m.WorkspaceCap = 0
+	if pro {
+		m.WorkspaceCap = policy.Cap
+	}
+
+	// Bind the interrupted attempt's result onto history.json before archiving
+	// result.json and log. Do NOT rename order.md, inbox.md, status.md, or report.md.
+	priorHistory := history(dir, m)
+	stamp := fmt.Sprint(now.UnixNano())
+	archiveNames := []string{"result.json"}
+	if m.Every == "" {
+		archiveNames = append(archiveNames, "log")
+	}
+	for _, file := range archiveNames {
+		p := filepath.Join(dir, file)
+		if exists(p) {
+			if err := os.Rename(p, p+"."+stamp); err != nil {
+				return "", "", err
+			}
+		}
+	}
+	if m.Parent != "" {
+		_ = os.Remove(filepath.Join(dir, "verdict.json"))
+	}
+
+	resolveLaunch(&m, cfg)
+	if err := reserve(dir); err != nil {
+		return "", "", err
+	}
+	defer os.Remove(filepath.Join(dir, "admission.json"))
+
+	releaseRoot()
+	if err := awaitUpdateSwitch(); err != nil {
+		return err.Error(), "", nil
+	}
+
+	unlockLaunch, err := lockRoot()
+	if err != nil {
+		return "", "", err
+	}
+	defer unlockLaunch()
+	if exists(filepath.Join(dir, "stop")) {
+		return "", "explicit stop file written before launch", nil
+	}
+	_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+
+	m.Recovered++
+	beginAttempt(&m, "")
+	orderText, err := os.ReadFile(filepath.Join(dir, "order.md"))
+	if err != nil {
+		return "", "", err
+	}
+	contextErr := prepareContext(dir, &m, string(orderText))
+	if err := WriteJSON(filepath.Join(dir, "meta.json"), m); err != nil {
+		return "", "", err
+	}
+	priorHistory.Attempts = append(priorHistory.Attempts, Attempt{
+		Number:   len(priorHistory.Attempts) + 1,
+		Revision: len(priorHistory.Revisions),
+		Meta:     m,
+	})
+	if err := WriteJSON(filepath.Join(dir, "history.json"), priorHistory); err != nil {
+		return "", "", err
+	}
+	if contextErr != nil {
+		failAttempt(dir, m, contextErr)
+		return "", "", contextErr
+	}
+	if m.Sandbox {
+		_ = os.Remove(filepath.Join(dir, "sandbox.json"))
+	}
+	if err := runLauncher(dir, name); err != nil {
+		if errors.Is(err, errLaunchUnconfirmed) {
+			recordUnconfirmed(dir, m, err)
+		}
+		return "", "", err
+	}
+	return "", "", nil
+}
+
+func deliverExhaustedInterruptedNotice(ctx context.Context, dir string, m Meta, r Result) {
+	if r.DiedNoticeStart.Equal(r.Start) {
+		return
+	}
+	cfg, err := Load(m.ConfigPath)
+	if err != nil || (m.Reply == "" && len(cfg.Notify) == 0) {
+		return
+	}
+	r.DiedNoticeStart = r.Start
+	_ = WriteJSON(filepath.Join(dir, "result.json"), r)
+	notifyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	_ = Notify(notifyCtx, cfg.Notify, m, r)
+	noticeRunEnd(dir, m, r)
+}

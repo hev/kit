@@ -141,6 +141,9 @@ func printOrchestratorBrief(w io.Writer, b orchestratorBrief) {
 		}
 		fmt.Fprintf(&o, "Caps:         %s\n", strings.Join(caps, ", "))
 	}
+	if recSummary := recoverySummaryFromJSON(b.files["recovery.json"]); recSummary != "" {
+		fmt.Fprintf(&o, "Recovery:     %s\n", recSummary)
+	}
 	fmt.Fprint(w, scrubShown(o.String()))
 }
 
@@ -153,6 +156,9 @@ func localOrchestratorBrief(name, host, dir string) (orchestratorBrief, error) {
 			return b, e
 		}
 		b.files[f] = string(raw)
+	}
+	if raw, e := os.ReadFile(filepath.Join(dir, "recovery.json")); e == nil {
+		b.files["recovery.json"] = string(raw)
 	}
 	entries, e := os.ReadDir(filepath.Join(dir, "rounds"))
 	if e != nil && !os.IsNotExist(e) {
