@@ -19,6 +19,13 @@ On macOS or Linux with Homebrew:
 brew install hev/tap/hev
 ```
 
+On Apple Silicon Macs, the Homebrew formula also builds the
+[Vouch preview](https://github.com/hev/homebrew-tap#vouch-preview) from
+pinned source. Review the formula before granting any Homebrew trust prompt.
+Installation and `hev up` leave sudo unchanged. Read the migration and recovery
+notes before choosing `vouch-laptop-setup --local`, especially if you use
+Oshioki. Removing Kit does not undo setup. Intel Macs and Linux skip Vouch.
+
 Linux and Windows binaries are on [GitHub Releases](https://github.com/hev/kit/releases)
 (see the [Windows guide](https://hevkit.com/docs/windows) for capture service
 setup). With Git and Go 1.26+:
