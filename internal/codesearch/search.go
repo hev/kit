@@ -9,6 +9,7 @@ import (
 
 type Selection struct {
 	Scope    string `json:"scope"`
+	Mode     string `json:"mode"`
 	Repo     string `json:"repo_id,omitempty"`
 	Branch   string `json:"branch,omitempty"`
 	Commit   string `json:"commit,omitempty"`
@@ -18,9 +19,17 @@ type Selection struct {
 	History  bool   `json:"history,omitempty"`
 }
 
-var ErrSelection = errors.New("invalid or contradictory code search filters")
+var (
+	ErrSelection = errors.New("invalid or contradictory code search filters")
+	ErrMode      = errors.New("invalid code search mode (choose lexical, hybrid or vector)")
+)
 
 func (s Selection) Validate() error {
+	switch s.Mode {
+	case "", "lexical", "hybrid", "vector":
+	default:
+		return ErrMode
+	}
 	if s.Scope != "" && s.Scope != "worktree" && s.Scope != "workspace" {
 		return ErrSelection
 	}
@@ -53,7 +62,6 @@ type searchRequest struct {
 	Version int    `json:"version"`
 	Context Scope  `json:"context"`
 	Query   string `json:"query"`
-	Mode    string `json:"mode"`
 	TopK    int    `json:"top_k"`
 	Selection
 }
@@ -62,16 +70,25 @@ func (c Client) Search(ctx context.Context, scope Scope, s Selection, query stri
 	if s.Scope == "" {
 		s.Scope = "worktree"
 	}
-	if !scope.valid() || s.Validate() != nil || s.Scope == "worktree" && !s.intersects(scope) {
+	if s.Mode == "" {
+		s.Mode = "lexical"
+	}
+	if err := s.Validate(); err != nil {
+		return Results{}, err
+	}
+	if !scope.valid() || s.Scope == "worktree" && !s.intersects(scope) {
 		return Results{}, ErrSelection
 	}
 	if len(query) > 4096 || strings.TrimSpace(query) == "" || !utf8.ValidString(query) || sensitive(query) ||
 		c.containsKey(query, s.Repo, s.Host, s.Worktree, s.Agent, s.Branch, scope.WorkspaceID, scope.HostID, scope.WorktreeID, scope.RepoID) {
 		return Results{}, errors.New("invalid or sensitive code search query")
 	}
-	req := searchRequest{Version: 1, Context: scope, Query: query, Mode: "lexical", TopK: 10, Selection: s}
+	req := searchRequest{Version: 1, Context: scope, Query: query, TopK: 10, Selection: s}
 	var result Results
-	if c.Post(ctx, "/v2/git/search", req, &result) != nil || !result.valid(req) {
+	if err := c.Post(ctx, "/v2/git/search", req, &result); err != nil {
+		return Results{}, err
+	}
+	if !result.valid(req) {
 		return Results{}, ErrUnavailable
 	}
 	return result, nil

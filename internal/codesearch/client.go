@@ -12,7 +12,11 @@ import (
 	"time"
 )
 
-var ErrUnavailable = errors.New("code service unavailable or access denied")
+var (
+	ErrUnavailable       = errors.New("code service unavailable or access denied")
+	errSearchUnavailable = errors.New("code search unavailable (check the snapshot and Layer embedding provider)")
+	errWorkerWarming     = errors.New("Layer embedding worker warming up or temporarily unavailable (retry after 5 seconds)")
+)
 
 // Client uses the existing Layer bearer transport. It never follows redirects,
 // logs requests, or returns untrusted response/error bodies on failure.
@@ -63,6 +67,16 @@ func (c Client) Post(ctx context.Context, route string, in, out any) error {
 		return ErrUnavailable
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		if q, ok := in.(searchRequest); ok && (q.Mode == "hybrid" || q.Mode == "vector") {
+			// Git v1 also uses 503 for missing snapshots. Only the worker
+			// response carries this hint. Never echo headers or retry here.
+			if after := resp.Header.Values("Retry-After"); len(after) == 1 && after[0] == "5" {
+				return errWorkerWarming
+			}
+			return errSearchUnavailable
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return ErrUnavailable
 	}
