@@ -27,7 +27,6 @@ func init() {
 	d := newDispatchCommand()
 	v, _, _ := d.Find([]string{"validate"})
 	d.RemoveCommand(v)
-	v.Short = "Validate a completed browser dispatch order"
 	v.Flags().AddFlagSet(d.PersistentFlags())
 	rootCmd.AddCommand(v)
 }
@@ -135,6 +134,7 @@ func newDispatchCommand() *cobra.Command {
 		var live, compact, active, brief bool
 		var repo, match, states, sections string
 		var tail int
+		var legacyHosts, validatorHosts []string
 		c := &cobra.Command{Use: action, Args: cobra.NoArgs}
 		if action != "ls" && action != "hosts" {
 			c.Use += " NAME"
@@ -179,6 +179,51 @@ func newDispatchCommand() *cobra.Command {
 					return e
 				}
 			}
+			if action == "validate" {
+				if len(legacyHosts) > 0 && len(validatorHosts) > 0 {
+					return fmt.Errorf("cannot combine --host and --validator-host")
+				}
+				if len(legacyHosts) > 1 || len(validatorHosts) > 1 {
+					return fmt.Errorf("specify only one host selector")
+				}
+				source, _, err := dispatch.SplitRunAddress(args[0])
+				if err != nil {
+					return err
+				}
+				var target string
+				if len(validatorHosts) > 0 {
+					target = validatorHosts[0]
+					if source == "" || strings.TrimSpace(target) == "" {
+						return fmt.Errorf("use validate SOURCE/NAME --validator-host TARGET")
+					}
+				}
+				if len(legacyHosts) > 0 {
+					host = legacyHosts[0]
+					if strings.TrimSpace(host) == "" {
+						return fmt.Errorf("--host requires a host")
+					}
+					if source != "" && source != host {
+						return fmt.Errorf("run address and --host disagree; use SOURCE/NAME --validator-host TARGET")
+					}
+				}
+				cfg, err := load()
+				if err != nil {
+					return err
+				}
+				ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
+				defer cancel()
+				var r dispatch.Response
+				if target != "" {
+					r, err = dispatch.ValidateOn(ctx, cfg, args[0], target, allowSame)
+				} else {
+					r, err = dispatch.Validate(ctx, cfg, args[0], host, allowSame)
+				}
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), r.Message)
+				return nil
+			}
 			cfg, e := load()
 			if e != nil {
 				return e
@@ -192,23 +237,11 @@ func newDispatchCommand() *cobra.Command {
 					if host != "" && host != namedHost {
 						return fmt.Errorf("run address and --host disagree")
 					}
-					if action != "validate" {
-						host = namedHost
-						args[0] = name
-					}
+					host = namedHost
+					args[0] = name
 				}
 			}
 			cmd.SetContext(dispatch.WorkspaceContext(cmd.Context(), cfg.SelectedWorkspace))
-			if action == "validate" {
-				ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
-				defer cancel()
-				r, err := dispatch.Validate(ctx, cfg, args[0], host, allowSame)
-				if err != nil {
-					return err
-				}
-				fmt.Fprintln(cmd.OutOrStdout(), r.Message)
-				return nil
-			}
 			if action == "adopt" && adoptTo == "" {
 				if adoptTo, e = ownerOwnAddress(cmd.Context()); e != nil {
 					return e
@@ -453,6 +486,12 @@ func newDispatchCommand() *cobra.Command {
 			}
 		}
 		if action == "validate" {
+			c.Use = "validate [SOURCE/]NAME"
+			c.Short = "Validate a completed dispatch order"
+			c.Long = "Validate SOURCE/NAME on [validation].host or use SOURCE/NAME --validator-host TARGET to select a separate validator. Both hosts must be in scope. Do not combine --host and --validator-host."
+			// Shadow the inherited flag so repeated selectors cannot silently overwrite each other.
+			c.Flags().StringArrayVar(&legacyHosts, "host", nil, "With NAME, select the validator `HOST` (in an orchestrator, select the source)")
+			c.Flags().StringArrayVar(&validatorHosts, "validator-host", nil, "Validator `TARGET` for SOURCE/NAME, overriding [validation].host")
 			c.Flags().BoolVar(&allowSame, "allow-same-model", false, "Allow the implementer's harness and model")
 		}
 		if action == "rework" {

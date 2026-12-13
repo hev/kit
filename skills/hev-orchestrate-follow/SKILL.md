@@ -19,7 +19,12 @@ its current head. Never infer readiness from a worker's success report.
 
 For finished work review the exact head at high reasoning effort against the
 original acceptance criteria, diff and tests. Then perform an independent
-verification using `hev dispatch validate NAME --host HOST`. This launches the
+verification using `hev dispatch validate SOURCE/NAME` with the configured
+validator. If `hev dispatch validate --help` lists `--validator-host`, use
+`hev dispatch validate SOURCE/NAME --validator-host TARGET` to select a
+different admitted host. In a round, legacy `NAME --host SOURCE` selects the
+implementation. Never expand scope or retry on the implementation host.
+This launches the
 configured [validation].harness/model with a fresh context. Read validation.json
 and verdict.json next round, checking that their head SHA matches the current
 head. Never launch an ad hoc harness or infer verification from worker success.

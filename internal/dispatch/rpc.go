@@ -221,7 +221,7 @@ func RPC(ctx context.Context, h Host, q Request) (Response, error) {
 	}
 
 	requestOrchestratorIdentity(&q)
-	if q.Orchestrator != "" && !q.AdmissionOnly && !workerInternal(q.Action) {
+	if q.Orchestrator != "" && !q.AdmissionOnly && !workerInternal(q) {
 		// Pin a live say to inbox-only delivery so a liveness race cannot turn
 		// a non-launching message into unreserved rework on the target.
 		if q.Action == "say" {
@@ -382,8 +382,11 @@ func Inventory(c Config, host string) map[string]Response {
 	wg.Wait()
 	return out
 }
-func workerInternal(action string) bool {
-	return action == "validation-reserve" || action == "validation-result"
+
+// An explicit reservation is a caller mutation and needs validate authority.
+// Automatic follow-through and worker callbacks carry no caller.
+func workerInternal(q Request) bool {
+	return (q.Action == "validation-reserve" && q.Caller == nil) || q.Action == "validation-result"
 }
 
 func Handle(q Request) (r Response, handleErr error) {
@@ -420,7 +423,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			return r, err
 		}
 	}
-	if workerInternal(q.Action) {
+	if workerInternal(q) {
 		q.Orchestrator = ""
 	}
 	if e := admitOrchestrator(q); e != nil {
@@ -1335,6 +1338,9 @@ func Handle(q Request) (r Response, handleErr error) {
 			return r, err
 		}
 		defer unlock()
+		if q.Meta.Revision != "" && q.Meta.Revision != currentHead(dir) {
+			return r, fmt.Errorf("implementation head changed before validation reservation")
+		}
 		r.Message, e = reserveValidation(dir, q.Name)
 		if e == nil && q.Caller != nil {
 			// An explicit validate is a follow-up ask on the source run.
