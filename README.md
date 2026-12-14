@@ -201,3 +201,43 @@ semantic search on [hev layer](https://hevlayer.com).
 
 Full documentation lives at [hevkit.com/docs](https://hevkit.com/docs). See
 [release notes](releases/) and the [Layer schema policy](schemas/layer/).
+
+## Contributing
+
+For changes to user-facing behavior,
+update the [public docs](https://hevkit.com/docs) in `hev/kit-cloud` under `site/`.
+
+### Running tests on a shared host
+
+A checkout shares the host's default tmux socket. A test that closes sessions
+there can disconnect other workers. Give the suite a private socket directory
+and a temporary home for Kit and harness configuration.
+
+```sh
+(
+  set -e
+  unset TMUX TMUX_PANE
+  TMUX_TMPDIR=$(mktemp -d)
+  HOME=$(mktemp -d)
+  export TMUX_TMPDIR HOME
+  go test ./...
+)
+```
+
+Keep test specs out of live configuration. One invalid spec can stop all
+orchestrators from loading. Stop only processes the test started, by PID.
+Never kill a tmux server or stop processes by name or pattern.
+
+### Preparing a pull request
+
+- Test what each rule rejects and what it keeps. For errors, archives, logs
+  and hosted pages, verify that secrets, keys and local paths are redacted.
+- Set timeouts for network calls and subprocesses. Cap or prune caches, maps
+  and usage records.
+- Run the relevant Python and Node checks listed in [CI](.github/workflows/ci.yml).
+  For changes to build-tagged files, process handling, signals or tmux, also
+  run `GOOS=windows go vet ./...`.
+- Target `main`. Update a published branch with `git merge origin/main`.
+  Rebase or force-push it only with explicit authorization.
+- Check that CI passes on the latest pushed commit. Investigate failures
+  before retrying. If a test passes on retry, report it by name as flaky.
