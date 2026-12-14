@@ -246,55 +246,93 @@ func validProcessCreatedToken(created string) bool {
 }
 
 func validProcessCreatedTokenForGOOS(goos, created string) bool {
+	_, ok := canonicalProcessCreatedTokenForGOOS(goos, created)
+	return ok
+}
+
+func canonicalProcessCreatedToken(created string) (string, bool) {
+	return canonicalProcessCreatedTokenForGOOS(runtime.GOOS, created)
+}
+
+func canonicalProcessCreatedTokenForGOOS(goos, created string) (string, bool) {
 	switch goos {
 	case "linux", "windows":
-		return validDecimalProcessCreatedToken(created)
+		v, ok := parseDecimalProcessCreatedToken(created)
+		if !ok {
+			return "", false
+		}
+		return strconv.FormatUint(v, 10), true
 	default:
-		return validLstartProcessCreatedToken(created)
+		_, canon, ok := parseCanonicalLstartProcessCreatedToken(created)
+		return canon, ok
+	}
+}
+
+func processCreatedTokensEqual(a, b string) bool {
+	return processCreatedTokensEqualForGOOS(runtime.GOOS, a, b)
+}
+
+func processCreatedTokensEqualForGOOS(goos, a, b string) bool {
+	switch goos {
+	case "linux", "windows":
+		va, okA := parseDecimalProcessCreatedToken(a)
+		vb, okB := parseDecimalProcessCreatedToken(b)
+		return okA && okB && va == vb
+	default:
+		ta, _, okA := parseCanonicalLstartProcessCreatedToken(a)
+		tb, _, okB := parseCanonicalLstartProcessCreatedToken(b)
+		return okA && okB && ta.Equal(tb)
 	}
 }
 
 func validDecimalProcessCreatedToken(created string) bool {
+	_, ok := parseDecimalProcessCreatedToken(created)
+	return ok
+}
+
+func parseDecimalProcessCreatedToken(created string) (uint64, bool) {
 	if len(created) == 0 || created != strings.TrimSpace(created) {
-		return false
+		return 0, false
 	}
 	if created[0] < '1' || created[0] > '9' {
-		return false
+		return 0, false
 	}
 	for i := 1; i < len(created); i++ {
 		if created[i] < '0' || created[i] > '9' {
-			return false
+			return 0, false
 		}
 	}
 	v, err := strconv.ParseUint(created, 10, 64)
-	return err == nil && v > 0
-}
-
-var lstartTokenLayouts = []string{
-	"Mon Jan 2 15:04:05 2006",
-	"Mon Jan 2 03:04:05 PM 2006",
-	"Mon Jan 2 15:04:05 MST 2006",
-	"Mon 2 Jan 15:04:05 2006",
-	"Mon 2 Jan 2006 15:04:05",
+	if err != nil || v == 0 || strconv.FormatUint(v, 10) != created {
+		return 0, false
+	}
+	return v, true
 }
 
 func validLstartProcessCreatedToken(created string) bool {
-	if len(created) < 20 || len(created) > 40 || created != strings.TrimSpace(created) {
-		return false
+	_, _, ok := parseCanonicalLstartProcessCreatedToken(created)
+	return ok
+}
+
+func parseCanonicalLstartProcessCreatedToken(created string) (time.Time, string, bool) {
+	if len(created) != len(time.ANSIC) || created != strings.TrimSpace(created) {
+		return time.Time{}, "", false
 	}
 	for i := 0; i < len(created); i++ {
 		ch := created[i]
 		if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == ' ' || ch == ':') {
-			return false
+			return time.Time{}, "", false
 		}
 	}
-	norm := strings.Join(strings.Fields(created), " ")
-	for _, layout := range lstartTokenLayouts {
-		if t, err := time.Parse(layout, norm); err == nil && t.Year() >= 1970 && t.Year() <= 9999 {
-			return true
-		}
+	t, err := time.ParseInLocation(time.ANSIC, created, time.UTC)
+	if err != nil || t.Year() < 1970 || t.Year() > 9999 {
+		return time.Time{}, "", false
 	}
-	return false
+	canon := t.Format(time.ANSIC)
+	if canon != created {
+		return time.Time{}, "", false
+	}
+	return t, canon, true
 }
 
 func inspectProcessRecord(path string) (processRecordState, int, string) {
@@ -391,7 +429,7 @@ func validRecoveryEvidenceStruct(b *RecoveryEvidence) bool {
 		if b.SupervisorPID <= 0 || !validProcessCreatedToken(b.SupervisorCreated) {
 			return false
 		}
-		if b.SupervisorPID != b.LeasePID || b.SupervisorCreated != b.LeaseCreated {
+		if b.SupervisorPID != b.LeasePID || !processCreatedTokensEqual(b.SupervisorCreated, b.LeaseCreated) {
 			return false
 		}
 	} else if b.SupervisorPID != 0 || b.SupervisorCreated != "" {
@@ -706,7 +744,7 @@ func recordRecoveryActive(dir, kind, name string, start time.Time, spanID, phase
 		}
 		rec.PendingLaunch = nil
 		if rec.Active != nil && rec.Active.Interrupted && rec.Active.PID == pid &&
-			rec.Active.BootID == boot && strings.TrimSpace(rec.Active.Created) == strings.TrimSpace(created) {
+			rec.Active.BootID == boot && processCreatedTokensEqual(rec.Active.Created, created) {
 			if phase != "" {
 				rec.Active.Phase = phase
 			}
@@ -980,7 +1018,7 @@ func leaseConsistentWithSupervisorFile(lease *RecoveryLease, currentBootID strin
 	if supState != processRecordDead || supPID <= 0 || !validProcessCreatedToken(supCreated) {
 		return false
 	}
-	return lease.PID == supPID && strings.TrimSpace(lease.Created) == strings.TrimSpace(supCreated)
+	return lease.PID == supPID && processCreatedTokensEqual(lease.Created, supCreated)
 }
 
 func supervisorExitedRecordMalformed(dir string) bool {
@@ -1024,7 +1062,7 @@ func boundMatchesOrchestrator(bound *RecoveryEvidence, st OrchestratorState, cur
 		return false
 	}
 	if bound.SupervisorPresent {
-		return supState == processRecordDead && supPID == bound.SupervisorPID && strings.TrimSpace(supCreated) == strings.TrimSpace(bound.SupervisorCreated)
+		return supState == processRecordDead && supPID == bound.SupervisorPID && processCreatedTokensEqual(supCreated, bound.SupervisorCreated)
 	}
 	return supState == processRecordAbsent
 }
@@ -1053,7 +1091,7 @@ func boundMatchesWorker(bound *RecoveryEvidence, m Meta, r Result, hasResult boo
 		return false
 	}
 	if bound.SupervisorPresent {
-		return supState == processRecordDead && supPID == bound.SupervisorPID && strings.TrimSpace(supCreated) == strings.TrimSpace(bound.SupervisorCreated)
+		return supState == processRecordDead && supPID == bound.SupervisorPID && processCreatedTokensEqual(supCreated, bound.SupervisorCreated)
 	}
 	return supState == processRecordAbsent
 }
@@ -1801,13 +1839,13 @@ func evaluateOrchestratorEvidence(dir, _ string, st OrchestratorState, repeat bo
 		switch rec.Bound.Source {
 		case "active":
 			if ev.activeLease == nil || ev.activeLease.BootID != rec.Bound.LeaseBootID ||
-				ev.activeLease.PID != rec.Bound.LeasePID || strings.TrimSpace(ev.activeLease.Created) != strings.TrimSpace(rec.Bound.LeaseCreated) {
+				ev.activeLease.PID != rec.Bound.LeasePID || !processCreatedTokensEqual(ev.activeLease.Created, rec.Bound.LeaseCreated) {
 				ev.skipReason = "bound recovery evidence mismatch"
 				return ev
 			}
 		case "child_signal":
 			if !ev.crossBootChild || rec.LastEnded == nil || rec.LastEnded.BootID != rec.Bound.LeaseBootID ||
-				rec.LastEnded.PID != rec.Bound.LeasePID || strings.TrimSpace(rec.LastEnded.Created) != strings.TrimSpace(rec.Bound.LeaseCreated) {
+				rec.LastEnded.PID != rec.Bound.LeasePID || !processCreatedTokensEqual(rec.LastEnded.Created, rec.Bound.LeaseCreated) {
 				ev.skipReason = "bound recovery evidence mismatch"
 				return ev
 			}
@@ -1929,13 +1967,13 @@ func evaluateWorkerEvidence(dir, _ string, m Meta, r Result, hasResult bool, sch
 		switch rec.Bound.Source {
 		case "active":
 			if ev.activeLease == nil || ev.activeLease.BootID != rec.Bound.LeaseBootID ||
-				ev.activeLease.PID != rec.Bound.LeasePID || strings.TrimSpace(ev.activeLease.Created) != strings.TrimSpace(rec.Bound.LeaseCreated) {
+				ev.activeLease.PID != rec.Bound.LeasePID || !processCreatedTokensEqual(ev.activeLease.Created, rec.Bound.LeaseCreated) {
 				ev.skipReason = "bound recovery evidence mismatch"
 				return ev
 			}
 		case "child_signal":
 			if !ev.crossBootChild || rec.LastEnded == nil || rec.LastEnded.BootID != rec.Bound.LeaseBootID ||
-				rec.LastEnded.PID != rec.Bound.LeasePID || strings.TrimSpace(rec.LastEnded.Created) != strings.TrimSpace(rec.Bound.LeaseCreated) {
+				rec.LastEnded.PID != rec.Bound.LeasePID || !processCreatedTokensEqual(rec.LastEnded.Created, rec.Bound.LeaseCreated) {
 				if !hasResult {
 					ev.skipReason = "uncertain admission without result record"
 				} else {
@@ -2103,7 +2141,7 @@ func liveOrchestratorHarnessExplained(ev orchestratorEvidenceEval, supState proc
 		ev.wasMidRound &&
 		supState == processRecordDead &&
 		supPID == ev.activeLease.PID &&
-		strings.TrimSpace(supCreated) == strings.TrimSpace(ev.activeLease.Created)
+		processCreatedTokensEqual(supCreated, ev.activeLease.Created)
 }
 
 func liveWorkerHarnessExplained(ev workerEvidenceEval, m Meta, sched Schedule, supState processRecordState, supPID int, supCreated string) bool {
@@ -2111,7 +2149,7 @@ func liveWorkerHarnessExplained(ev workerEvidenceEval, m Meta, sched Schedule, s
 		!ev.legacyShutdown &&
 		supState == processRecordDead &&
 		supPID == ev.activeLease.PID &&
-		strings.TrimSpace(supCreated) == strings.TrimSpace(ev.activeLease.Created) &&
+		processCreatedTokensEqual(supCreated, ev.activeLease.Created) &&
 		(m.Every == "" || ev.activeLease.Phase == "running" || sched.Next.IsZero())
 }
 
@@ -2663,6 +2701,11 @@ func recoveryPending(dir string, r Result) bool {
 	if _, blocked, _ := inspectRecoveryRecordProcesses(rec, bootID); blocked {
 		return false
 	}
+	now := recoveryNow()
+	if rec.PendingLaunch != nil && !rec.PendingLaunch.CommittedAt.IsZero() &&
+		!now.Before(rec.PendingLaunch.CommittedAt) && now.Sub(rec.PendingLaunch.CommittedAt) < launchGrace {
+		return true
+	}
 	admState, _, _ := inspectProcessRecord(filepath.Join(dir, "admission.json"))
 	if admState == processRecordLiveNow || admState == processRecordMalformed || admState == processRecordAmbiguous {
 		return false
@@ -2682,7 +2725,6 @@ func recoveryPending(dir string, r Result) bool {
 			return false
 		}
 	}
-	now := recoveryNow()
 	if _, schedSkip := checkScheduledLaunchFile(dir, m.Start, rec.Active != nil, now); schedSkip != "" {
 		return false
 	}
@@ -2697,6 +2739,167 @@ func recoveryPending(dir string, r Result) bool {
 		return false
 	}
 	return true
+}
+
+func queueDirBlocksAdmissionOverwrite(dir string) bool {
+	supPath := filepath.Join(dir, "supervisor.json")
+	admPath := filepath.Join(dir, "admission.json")
+	hPath := filepath.Join(dir, "harness.json")
+	return processRecordMayBeLive(admPath) ||
+		processRecordBlocksLaunch(admPath) ||
+		processRecordMayBeLive(supPath) ||
+		processRecordBlocksLaunch(supPath) ||
+		processRecordMayBeLive(hPath) ||
+		processRecordBlocksLaunch(hPath) ||
+		exists(filepath.Join(dir, supervisorLaunchFile)) ||
+		recoveryRecordBlocksLaunch(dir) ||
+		exists(recoveryRecordPath(dir))
+}
+
+func queueMayKillLiveHarness(dir string) bool {
+	if exists(filepath.Join(dir, supervisorLaunchFile)) {
+		return false
+	}
+	name := filepath.Base(dir)
+	isOrch := orchestratorStateDir(name)
+	expectedKind, expectedName := "run", name
+	if isOrch {
+		expectedKind = "orch"
+		expectedName = strings.TrimPrefix(name, "orch-")
+	}
+	rec, hasRec, recErr := loadRecoveryRecordState(dir, expectedKind, expectedName)
+	if recErr != nil {
+		return false
+	}
+	now := recoveryNow()
+	if !hasRec {
+		if _, herr := CurrentRecoveryHold(now); herr != nil {
+			return false
+		}
+		return true
+	}
+	if rec.Disabled || rec.Status == "disabled" || rec.Status == "held" || rec.PendingLaunch != nil {
+		return false
+	}
+	if hold, herr := CurrentRecoveryHold(now); herr != nil || hold != nil {
+		return false
+	}
+	policy, perr := recoveryPolicy()
+	if perr != nil || !policy.Recovery.EnabledOrDefault() {
+		return false
+	}
+	bootID := strings.TrimSpace(hostBootID())
+	if bootID == "" {
+		return false
+	}
+	if _, blocked, _ := inspectRecoveryRecordProcesses(rec, bootID); blocked {
+		return false
+	}
+	supState, supPID, supCreated := inspectProcessRecord(filepath.Join(dir, "supervisor.json"))
+	if supState != processRecordDead {
+		return false
+	}
+	if isOrch {
+		spec, err := LoadOrchestrator(expectedName)
+		if err != nil || exists(filepath.Join(dir, "scope-owner.json")) ||
+			exists(filepath.Join(dir, "stop")) || exists(filepath.Join(dir, "pause")) || exists(filepath.Join(dir, "handoff.json")) {
+			return false
+		}
+		var strictSt OrchestratorState
+		st, stErr := orchestratorState(expectedName)
+		if readJSONObjectStrict(filepath.Join(dir, "state.json"), &strictSt) != nil || stErr != nil ||
+			st.State == "broken" || st.Start.IsZero() || (st.Name != "" && st.Name != expectedName) ||
+			st.State == "paused" || st.State == "handed-off" || st.State == "stopped" || st.State == "complete" {
+			return false
+		}
+		repeat, _ := orchestratorRepeatPolicy(dir, spec)
+		ev := evaluateOrchestratorEvidence(dir, expectedName, st, repeat, rec, true, supState, supPID, supCreated, bootID, now)
+		return ev.ok && liveOrchestratorHarnessExplained(ev, supState, supPID, supCreated)
+	}
+	var m Meta
+	if readJSONObjectStrict(filepath.Join(dir, "meta.json"), &m) != nil ||
+		m.Start.IsZero() || strings.TrimSpace(m.Harness) == "" || (m.Name != "" && m.Name != expectedName) ||
+		m.Imported || m.Forward != nil || m.Swarm != "" || exists(queuePath(expectedName)) || exists(filepath.Join(dir, "stop")) {
+		return false
+	}
+	var r Result
+	resErr := readJSONObjectStrict(filepath.Join(dir, "result.json"), &r)
+	if resErr != nil && !os.IsNotExist(resErr) {
+		return false
+	}
+	hasResult := resErr == nil
+	if hasResult && (r.Start.IsZero() || !workerResultMatchesMeta(m, r)) {
+		return false
+	}
+	var sched Schedule
+	if m.Every != "" {
+		schedPath := filepath.Join(dir, "schedule.json")
+		if exists(schedPath) && readJSONObjectStrict(schedPath, &sched) != nil {
+			return false
+		}
+	}
+	ev := evaluateWorkerEvidence(dir, expectedName, m, r, hasResult, sched, rec, true, supState, supPID, supCreated, bootID, now)
+	return ev.ok && liveWorkerHarnessExplained(ev, m, sched, supState, supPID, supCreated)
+}
+
+func queueReapOrUnlinkHarness(dir string) error {
+	supPath := filepath.Join(dir, "supervisor.json")
+	admPath := filepath.Join(dir, "admission.json")
+	hPath := filepath.Join(dir, "harness.json")
+	if !exists(hPath) ||
+		processRecordMayBeLive(supPath) ||
+		processRecordMayBeLive(admPath) ||
+		processRecordBlocksLaunch(supPath) ||
+		processRecordBlocksLaunch(admPath) ||
+		processRecordUnknownOrMalformed(hPath) ||
+		exists(filepath.Join(dir, supervisorLaunchFile)) ||
+		recoveryRecordBlocksLaunch(dir) {
+		return nil
+	}
+	unlockDir, err := lockDirectory(dir)
+	if err != nil {
+		return nil
+	}
+	defer unlockDir()
+	if processRecordMayBeLive(supPath) ||
+		processRecordMayBeLive(admPath) ||
+		processRecordBlocksLaunch(supPath) ||
+		processRecordBlocksLaunch(admPath) ||
+		processRecordUnknownOrMalformed(hPath) ||
+		exists(filepath.Join(dir, supervisorLaunchFile)) ||
+		recoveryRecordBlocksLaunch(dir) {
+		return nil
+	}
+	hState, _, _ := inspectProcessRecord(hPath)
+	switch hState {
+	case processRecordAbsent, processRecordMalformed, processRecordAmbiguous:
+		return nil
+	case processRecordDead:
+		if !processRecordUnknownOrMalformed(hPath) && !processRecordMayBeLive(hPath) {
+			_ = os.Remove(hPath)
+		}
+		return nil
+	case processRecordLiveNow:
+		if !queueMayKillLiveHarness(dir) {
+			return nil
+		}
+		if err := stopHarness(dir); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(200 * time.Millisecond)
+		for {
+			curState, _, _ := inspectProcessRecord(hPath)
+			if curState == processRecordDead && !processRecordUnknownOrMalformed(hPath) && !processRecordMayBeLive(hPath) {
+				_ = os.Remove(hPath)
+				return nil
+			}
+			if curState == processRecordAbsent || curState == processRecordMalformed || curState == processRecordAmbiguous || time.Now().After(deadline) {
+				return nil
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	return nil
 }
 
 // SweepRecovery reconciles interrupted workers and orchestrators on this host.
@@ -2933,7 +3136,7 @@ func reapOrphanedHarness(ctx context.Context, dir string, expectedLease *Recover
 	}
 	supState, supPID, supCreated := inspectProcessRecord(supPath)
 	if expectedLease == nil || inspectLeaseProcess(expectedLease, currentBootID) != processRecordDead ||
-		supState != processRecordDead || supPID != expectedLease.PID || strings.TrimSpace(supCreated) != strings.TrimSpace(expectedLease.Created) {
+		supState != processRecordDead || supPID != expectedLease.PID || !processCreatedTokensEqual(supCreated, expectedLease.Created) {
 		return false, fmt.Errorf("unexplained live harness process; refusing duplicate launch")
 	}
 	if err := stopHarness(dir); err != nil {
@@ -3578,10 +3781,12 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 
 func orchestratorInterruptionKey(_ string, st OrchestratorState, rec RecoveryRecord, _ string) string {
 	if validRecoveryLeaseStruct(rec.Active) {
-		return fmt.Sprintf("orch:%s:%s:%d:%s:%d", st.Start.UTC().Format(time.RFC3339Nano), strings.TrimSpace(rec.Active.BootID), rec.Active.PID, strings.TrimSpace(rec.Active.Created), rec.Active.Round)
+		canon, _ := canonicalProcessCreatedToken(rec.Active.Created)
+		return fmt.Sprintf("orch:%s:%s:%d:%s:%d", st.Start.UTC().Format(time.RFC3339Nano), strings.TrimSpace(rec.Active.BootID), rec.Active.PID, canon, rec.Active.Round)
 	}
 	if validRecoveryLeaseStruct(rec.LastEnded) {
-		return fmt.Sprintf("orch-child:%s:%s:%d:%s:%d", st.Start.UTC().Format(time.RFC3339Nano), strings.TrimSpace(rec.LastEnded.BootID), rec.LastEnded.PID, strings.TrimSpace(rec.LastEnded.Created), rec.LastEnded.Round)
+		canon, _ := canonicalProcessCreatedToken(rec.LastEnded.Created)
+		return fmt.Sprintf("orch-child:%s:%s:%d:%s:%d", st.Start.UTC().Format(time.RFC3339Nano), strings.TrimSpace(rec.LastEnded.BootID), rec.LastEnded.PID, canon, rec.LastEnded.Round)
 	}
 	return ""
 }
@@ -4134,10 +4339,12 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 func workerInterruptionKey(m Meta, r Result, rec RecoveryRecord, _ string) string {
 	start, span := workerAttemptIdentity(m, r, !r.Start.IsZero())
 	if validRecoveryLeaseStruct(rec.Active) {
-		return fmt.Sprintf("run:%s:%s:%s:%d:%s:%d", start.UTC().Format(time.RFC3339Nano), span, strings.TrimSpace(rec.Active.BootID), rec.Active.PID, strings.TrimSpace(rec.Active.Created), rec.Active.Round)
+		canon, _ := canonicalProcessCreatedToken(rec.Active.Created)
+		return fmt.Sprintf("run:%s:%s:%s:%d:%s:%d", start.UTC().Format(time.RFC3339Nano), span, strings.TrimSpace(rec.Active.BootID), rec.Active.PID, canon, rec.Active.Round)
 	}
 	if validRecoveryLeaseStruct(rec.LastEnded) {
-		return fmt.Sprintf("run-child:%s:%s:%s:%d:%s", start.UTC().Format(time.RFC3339Nano), span, strings.TrimSpace(rec.LastEnded.BootID), rec.LastEnded.PID, strings.TrimSpace(rec.LastEnded.Created))
+		canon, _ := canonicalProcessCreatedToken(rec.LastEnded.Created)
+		return fmt.Sprintf("run-child:%s:%s:%s:%d:%s", start.UTC().Format(time.RFC3339Nano), span, strings.TrimSpace(rec.LastEnded.BootID), rec.LastEnded.PID, canon)
 	}
 	return ""
 }
@@ -4412,7 +4619,7 @@ func recoverWorkerWithBoundLocked(name, dir, interruptionKey string, expectedBou
 		return out, fmt.Errorf("admission reservation unconfirmed")
 	}
 	defer func() {
-		if curState, curPID, curCreated := inspectProcessRecord(admPath); curState == processRecordLiveNow && curPID == admPID && curCreated == admCreated {
+		if curState, curPID, curCreated := inspectProcessRecord(admPath); curState == processRecordLiveNow && curPID == admPID && processCreatedTokensEqual(curCreated, admCreated) {
 			_ = os.Remove(admPath)
 		}
 	}()
@@ -4429,7 +4636,7 @@ func recoverWorkerWithBoundLocked(name, dir, interruptionKey string, expectedBou
 	}
 	defer unlockLaunch()
 	curAdmState, curAdmPID, curAdmCreated := inspectProcessRecord(admPath)
-	if curAdmState != processRecordLiveNow || curAdmPID != admPID || curAdmCreated != admCreated ||
+	if curAdmState != processRecordLiveNow || curAdmPID != admPID || !processCreatedTokensEqual(curAdmCreated, admCreated) ||
 		processRecordBlocksLaunch(supPath) || processRecordBlocksLaunch(filepath.Join(dir, "harness.json")) || recoveryRecordBlocksLaunch(dir) {
 		out.skippedReason = "run became active before launch"
 		return out, nil

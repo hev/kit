@@ -33,7 +33,19 @@ type pidRecord struct {
 var created = processCreated
 var launch = launchSupervisor
 
+var errWindowsProcessExited = errors.New("process exited")
+
+func isWindowsProcessGoneError(err error) bool {
+	return errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, windows.ERROR_INVALID_PARAMETER) ||
+		errors.Is(err, errWindowsProcessExited) ||
+		(err != nil && err.Error() == "process exited")
+}
+
 func processCreated(pid int) (uint64, error) {
+	if pid <= 0 {
+		return 0, windows.ERROR_INVALID_PARAMETER
+	}
 	h, e := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if e != nil {
 		return 0, e
@@ -44,14 +56,18 @@ func processCreated(pid int) (uint64, error) {
 		return 0, e
 	}
 	if exit != 259 {
-		return 0, fmt.Errorf("process exited")
+		return 0, errWindowsProcessExited
 	}
 	var a, b, c, d windows.Filetime
 	e = windows.GetProcessTimes(h, &a, &b, &c, &d)
 	if e != nil {
 		return 0, e
 	}
-	return uint64(a.HighDateTime)<<32 | uint64(a.LowDateTime), nil
+	ts := uint64(a.HighDateTime)<<32 | uint64(a.LowDateTime)
+	if ts == 0 {
+		return 0, fmt.Errorf("process creation time unavailable")
+	}
+	return ts, nil
 }
 func writeProcessRecord(path string, pid int) error {
 	t, e := created(pid)
@@ -67,11 +83,11 @@ func processRecordLiveContext(_ context.Context, path string) bool { return proc
 
 func processRecordLive(path string) bool {
 	var p pidRecord
-	if readJSON(path, &p) != nil {
+	if readJSON(path, &p) != nil || p.PID <= 0 || p.Created == 0 {
 		return false
 	}
 	t, e := created(p.PID)
-	return e == nil && t == p.Created
+	return e == nil && t > 0 && t == p.Created
 }
 func terminationSignals() []os.Signal { return []os.Signal{os.Interrupt, syscall.SIGTERM} }
 func recordHarness(dir string, c *exec.Cmd) error {
@@ -250,15 +266,18 @@ func notificationSessionExists(name string) bool { return false }
 // as when Windows has reused the PID for a service.
 func processRecordMayBeLive(path string) bool {
 	var p pidRecord
-	if readJSON(path, &p) != nil {
+	if readJSON(path, &p) != nil || p.PID <= 0 || p.Created == 0 {
 		return false
 	}
 	t, e := created(p.PID)
 	if e == nil {
-		return t == p.Created
+		return t > 0 && t == p.Created
+	}
+	if isWindowsProcessGoneError(e) {
+		return false
 	}
 	if !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
-		return false
+		return true
 	}
 	image, e := processImage(p.PID)
 	if errors.Is(e, os.ErrNotExist) {
@@ -309,22 +328,25 @@ func currentProcessIdentity() (int, string, error) {
 }
 
 func inspectProcessIdentity(pid int, createdToken string) processRecordState {
-	if pid <= 0 || !validProcessCreatedToken(createdToken) {
-		return processRecordMalformed
-	}
-	want, err := strconv.ParseUint(createdToken, 10, 64)
-	if err != nil || want == 0 {
+	want, ok := parseDecimalProcessCreatedToken(createdToken)
+	if pid <= 0 || !ok {
 		return processRecordMalformed
 	}
 	t, e := created(pid)
 	if e == nil {
+		if t == 0 {
+			return processRecordAmbiguous
+		}
 		if t == want {
 			return processRecordLiveNow
 		}
 		return processRecordDead
 	}
-	if !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
+	if isWindowsProcessGoneError(e) {
 		return processRecordDead
+	}
+	if !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
+		return processRecordAmbiguous
 	}
 	image, ie := processImage(pid)
 	if errors.Is(ie, os.ErrNotExist) {

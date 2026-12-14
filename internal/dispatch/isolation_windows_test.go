@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func isolateTestProcesses() func() {
@@ -15,7 +17,7 @@ func isolateTestProcesses() func() {
 		if pid == self {
 			return 1, nil
 		}
-		return 0, fmt.Errorf("process %d is not owned by this test", pid)
+		return 0, fmt.Errorf("process %d is not owned by this test: %w", pid, windows.ERROR_INVALID_PARAMETER)
 	}
 	processImage = func(pid int) (string, error) {
 		return "", fmt.Errorf("process %d is not owned by this test", pid)
@@ -56,7 +58,7 @@ func startTestChild(t *testing.T, c *exec.Cmd) {
 			return 0, err
 		}
 		if current != stamp {
-			return 0, fmt.Errorf("process %d is no longer owned by this test", candidate)
+			return 0, fmt.Errorf("process %d is no longer owned by this test: %w", candidate, errWindowsProcessExited)
 		}
 		return current, nil
 	}

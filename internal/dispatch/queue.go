@@ -169,13 +169,11 @@ func sweepQueue(exclude string) error {
 				!processRecordMayBeLive(filepath.Join(dir, "admission.json")) &&
 				!processRecordBlocksLaunch(filepath.Join(dir, "supervisor.json")) &&
 				!processRecordBlocksLaunch(filepath.Join(dir, "admission.json")) &&
+				!processRecordUnknownOrMalformed(filepath.Join(dir, "harness.json")) &&
 				!recoveryRecordBlocksLaunch(dir) {
-				if err := stopHarness(dir); err != nil {
+				if err := queueReapOrUnlinkHarness(dir); err != nil {
 					unlock()
 					return err
-				}
-				if !processRecordMayBeLive(filepath.Join(dir, "harness.json")) {
-					_ = os.Remove(filepath.Join(dir, "harness.json"))
 				}
 			}
 		}
@@ -185,8 +183,9 @@ func sweepQueue(exclude string) error {
 			// entry. Preserve that run for inspection and advance the FIFO once
 			// its admission owner is gone; never launch the same name twice.
 			dir := filepath.Join(Root(), entries[0].Request.Name)
-			if exists(dir) && !processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
-				if !processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) {
+			admPath := filepath.Join(dir, "admission.json")
+			if exists(dir) && !processRecordMayBeLive(admPath) && !processRecordBlocksLaunch(admPath) {
+				if !queueDirBlocksAdmissionOverwrite(dir) {
 					var m Meta
 					if readJSON(filepath.Join(dir, "meta.json"), &m) != nil {
 						if err = WriteJSON(filepath.Join(dir, "meta.json"), entries[0].Request.Meta); err != nil {
@@ -237,9 +236,18 @@ func sweepQueue(exclude string) error {
 			}
 			if exists(queuePath(q.Name)) {
 				dir := filepath.Join(Root(), q.Name)
-				if processRecordLive(filepath.Join(dir, "admission.json")) || supervisorLive(dir) {
+				admPath := filepath.Join(dir, "admission.json")
+				if processRecordMayBeLive(admPath) || processRecordBlocksLaunch(admPath) || supervisorLive(dir) {
 					unlock()
 					return nil
+				}
+				if exists(dir) && queueDirBlocksAdmissionOverwrite(dir) {
+					if e := os.Remove(queuePath(q.Name)); e != nil {
+						unlock()
+						return e
+					}
+					unlock()
+					continue
 				}
 				if e := os.MkdirAll(dir, 0700); e != nil {
 					unlock()

@@ -7,12 +7,46 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+type trackedSleeper struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+}
+
+func spawnDetachedSleeper(t *testing.T, recordPath string) trackedSleeper {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", "exec sleep 60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProcessRecord(recordPath, cmd.Process.Pid); err != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	})
+	return trackedSleeper{cmd: cmd, done: done}
+}
 
 // TestRecoverySupervisorEntryPoint lets isolated tests spawn a real detached
 // worker or orchestrator supervisor process from the test binary itself.
@@ -1132,38 +1166,6 @@ func TestSubprocessAmbiguousLeaseLivenessUnexplainedLiveHarnessAndFailedStartupR
 	setBoot("boot-rev9-unix-1")
 	setNow(start)
 
-	type trackedSleeper struct {
-		cmd  *exec.Cmd
-		done chan struct{}
-	}
-	spawnDetachedSleeper := func(t *testing.T, recordPath string) trackedSleeper {
-		t.Helper()
-		cmd := exec.Command("sh", "-c", "exec sleep 60")
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		if err := writeProcessRecord(recordPath, cmd.Process.Pid); err != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-			t.Fatal(err)
-		}
-		done := make(chan struct{})
-		go func() {
-			_ = cmd.Wait()
-			close(done)
-		}()
-		t.Cleanup(func() {
-			if cmd.Process != nil {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				_ = cmd.Process.Kill()
-				<-done
-			}
-		})
-		return trackedSleeper{cmd: cmd, done: done}
-	}
-
 	// 1. Ambiguous kernel lease liveness (PID 1 real creation token when non-root) with supervisor.json DELETED.
 	hasAmbigPID1 := false
 	var pid1Token string
@@ -1493,5 +1495,369 @@ func TestSubprocessOrphanReapWaitDefersWithoutPrematureRetryAndRecoversAfterObse
 	setNow(tReboot.Add(time.Minute))
 	if rep3, err := SweepRecovery(context.Background()); err != nil || rep3.Recovered != 0 || len(workerLaunches) != 1 || len(orchLaunches) != 1 {
 		t.Fatalf("sweep 3 duplicated launch: err=%v rep=%+v w=%v o=%v", err, rep3, workerLaunches, orchLaunches)
+	}
+}
+
+func TestSubprocessQueueDiedRecoveryChainSafetyAcrossOpenHeldDisabled(t *testing.T) {
+	for _, reverseOrder := range []bool{false, true} {
+		orderName := "recovery_queue_died_recovery"
+		if reverseOrder {
+			orderName = "queue_died_recovery_recovery"
+		}
+		for _, mode := range []string{"open", "held", "disabled"} {
+			t.Run(orderName+"_"+mode, func(t *testing.T) {
+				setNow, setBoot := setupRecoveryEnv(t, "cap = 32\n")
+				setBoot("boot-qchain-1")
+				start := time.Date(2026, 12, 14, 13, 45, 0, 0, time.UTC)
+				tReboot := start.Add(2 * time.Minute)
+				setNow(start)
+
+				// Check whether PID 1 provides a live-ambiguous EPERM process record on this Unix host.
+				hasAmbigPID1 := false
+				if os.Geteuid() != 0 {
+					probe := filepath.Join(t.TempDir(), "pid1-probe.json")
+					if writeProcessRecord(probe, 1) == nil && !processRecordLive(probe) && processRecordMayBeLive(probe) &&
+						processRecordUnknownOrMalformed(probe) {
+						hasAmbigPID1 = true
+					}
+				}
+
+				// Build orchestrator fixtures first (before spawning any harness.json sleeper).
+				truncO := createInterruptedOrchestratorFixture(t, "qc-trunc-o", start, 81001)
+				_ = os.Remove(filepath.Join(truncO, "supervisor.json"))
+
+				malTokO := createInterruptedOrchestratorFixture(t, "qc-maltok-o", start, 81002)
+				_ = os.Remove(filepath.Join(malTokO, "supervisor.json"))
+
+				var ambigO string
+				if hasAmbigPID1 {
+					ambigO = createInterruptedOrchestratorFixture(t, "qc-ambig-o", start, 81003)
+					_ = os.Remove(filepath.Join(ambigO, "supervisor.json"))
+				}
+
+				unexpNoSupO := createInterruptedOrchestratorFixture(t, "qc-unexp-nosup-o", start, 81004)
+				_ = os.Remove(filepath.Join(unexpNoSupO, "supervisor.json"))
+
+				unexpWaitO := createInterruptedOrchestratorFixture(t, "qc-unexp-wait-o", start, 81005)
+				waitSt, _ := orchestratorState("qc-unexp-wait-o")
+				waitSt.Start, waitSt.Rounds, waitSt.State = start, 1, "waiting"
+				_ = WriteJSON(filepath.Join(unexpWaitO, "state.json"), waitSt)
+				_ = saveRecoveryRecord(unexpWaitO, &RecoveryRecord{
+					Version: 1, Kind: "orch", Name: "qc-unexp-wait-o", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-qchain-1", PID: 81005, Created: testDeadBootToken(),
+						AttemptStart: start, Phase: "waiting", Round: 1, UpdatedAt: start,
+					},
+				})
+
+				explainedOrphanO := createInterruptedOrchestratorFixture(t, "qc-exp-orphan-o", start, 81006)
+
+				// Build worker fixtures:
+				truncW := createInterruptedWorkerFixture(t, "qc-trunc-w", start, false)
+				_ = os.Remove(filepath.Join(truncW, "supervisor.json"))
+
+				malTokW := createInterruptedWorkerFixture(t, "qc-maltok-w", start, false)
+				_ = os.Remove(filepath.Join(malTokW, "supervisor.json"))
+
+				var ambigW string
+				if hasAmbigPID1 {
+					ambigW = createInterruptedWorkerFixture(t, "qc-ambig-w", start, false)
+					_ = os.Remove(filepath.Join(ambigW, "supervisor.json"))
+				}
+
+				unexpNoSupW := createInterruptedWorkerFixture(t, "qc-unexp-nosup-w", start, false)
+				_ = os.Remove(filepath.Join(unexpNoSupW, "supervisor.json"))
+
+				unexpAsleepW := createInterruptedWorkerFixture(t, "qc-unexp-asleep-w", start, false)
+				var asleepM Meta
+				_ = readJSON(filepath.Join(unexpAsleepW, "meta.json"), &asleepM)
+				asleepM.Every, asleepM.MaxLifetime = "30m", "4h"
+				_ = WriteJSON(filepath.Join(unexpAsleepW, "meta.json"), asleepM)
+				_ = WriteJSON(filepath.Join(unexpAsleepW, "schedule.json"), Schedule{
+					Start: start, Rounds: 1, Last: start, Completed: start.Add(10 * time.Second), Next: start.Add(30 * time.Minute),
+				})
+				writeDeadSupervisorRecord(t, unexpAsleepW, 81007)
+				_ = saveRecoveryRecord(unexpAsleepW, &RecoveryRecord{
+					Version: 1, Kind: "run", Name: "qc-unexp-asleep-w", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-qchain-1", PID: 81007, Created: testDeadBootToken(),
+						AttemptStart: start, SpanID: asleepM.SpanID, Phase: "asleep", Round: 1, UpdatedAt: start,
+					},
+				})
+
+				explainedOrphanW := createInterruptedWorkerFixture(t, "qc-exp-orphan-w", start, false)
+
+				// Normal legacy (no recovery.json) cases:
+				// (a) Legacy directory with live orphaned harness.json and dead supervisor.json -> SweepQueue MUST reap & unlink!
+				legacyOrphanDir := filepath.Join(Root(), "qc-legacy-orphan")
+				if err := os.MkdirAll(legacyOrphanDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				writeDeadSupervisorRecord(t, legacyOrphanDir, 81008)
+
+				// (b) Legacy directory with stale PID-reused harness.json (valid mismatching token on live private group) ->
+				// SweepQueue MUST unlink harness.json WITHOUT killing the unrelated live process group!
+				legacyReuseDir := filepath.Join(Root(), "qc-legacy-reuse")
+				if err := os.MkdirAll(legacyReuseDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				// Spawn private live sleeper process groups with concurrent Wait() tracking:
+				var mustStayAlive []trackedSleeper
+				var protectedHarnessDirs []string
+
+				// 1. Truncated JSON harness.json
+				_ = os.WriteFile(filepath.Join(truncW, "harness.json"), []byte("{"), 0o600)
+				_ = os.WriteFile(filepath.Join(truncO, "harness.json"), []byte("{"), 0o600)
+				protectedHarnessDirs = append(protectedHarnessDirs, truncW, truncO)
+
+				// 2. Live private process group with malformed token in harness.json ("!" and "stale-identity")
+				malSleeperW := spawnDetachedSleeper(t, filepath.Join(t.TempDir(), "mal-w.json"))
+				_ = os.WriteFile(filepath.Join(malTokW, "harness.json"), []byte(`{"pid":`+itoaTest(malSleeperW.cmd.Process.Pid)+`,"created":"!"}`+"\n"), 0o600)
+				malSleeperO := spawnDetachedSleeper(t, filepath.Join(t.TempDir(), "mal-o.json"))
+				_ = os.WriteFile(filepath.Join(malTokO, "harness.json"), []byte(`{"pid":`+itoaTest(malSleeperO.cmd.Process.Pid)+`,"created":"stale-identity"}`+"\n"), 0o600)
+				mustStayAlive = append(mustStayAlive, malSleeperW, malSleeperO)
+				protectedHarnessDirs = append(protectedHarnessDirs, malTokW, malTokO)
+
+				// 3. Ambiguous PID 1 harness.json
+				if hasAmbigPID1 {
+					if err := writeProcessRecord(filepath.Join(ambigW, "harness.json"), 1); err != nil {
+						t.Fatal(err)
+					}
+					if err := writeProcessRecord(filepath.Join(ambigO, "harness.json"), 1); err != nil {
+						t.Fatal(err)
+					}
+					protectedHarnessDirs = append(protectedHarnessDirs, ambigW, ambigO)
+				}
+
+				// 4. Unexplained live harness.json private process groups
+				for _, unexpDir := range []string{unexpNoSupW, unexpNoSupO, unexpAsleepW, unexpWaitO} {
+					mustStayAlive = append(mustStayAlive, spawnDetachedSleeper(t, filepath.Join(unexpDir, "harness.json")))
+					protectedHarnessDirs = append(protectedHarnessDirs, unexpDir)
+				}
+
+				// 5. Explained mid-round orphan live harness.json private process groups:
+				// - In "open" mode: reaped and recovered once!
+				// - In "held" and "disabled" modes: MUST NOT be killed or unlinked by SweepRecovery OR SweepQueue!
+				expSleeperW := spawnDetachedSleeper(t, filepath.Join(explainedOrphanW, "harness.json"))
+				expSleeperO := spawnDetachedSleeper(t, filepath.Join(explainedOrphanO, "harness.json"))
+				if mode != "open" {
+					mustStayAlive = append(mustStayAlive, expSleeperW, expSleeperO)
+					protectedHarnessDirs = append(protectedHarnessDirs, explainedOrphanW, explainedOrphanO)
+				}
+
+				// 6. Legacy genuine orphan & legacy PID-reused unrelated group
+				legacyOrphanSleeper := spawnDetachedSleeper(t, filepath.Join(legacyOrphanDir, "harness.json"))
+				reuseSleeper := spawnDetachedSleeper(t, filepath.Join(t.TempDir(), "reuse.json"))
+				reuseActualTok, err := processIdentity(reuseSleeper.cmd.Process.Pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mismatchTok := testDeadBootToken()
+				if processCreatedTokensEqual(mismatchTok, reuseActualTok) {
+					mismatchTok = testAltDeadBootToken()
+				}
+				_ = WriteJSON(filepath.Join(legacyReuseDir, "harness.json"), pidRecord{PID: reuseSleeper.cmd.Process.Pid, Created: mismatchTok})
+				mustStayAlive = append(mustStayAlive, reuseSleeper)
+
+				// Apply mode controls BEFORE transitioning to post-reboot sweeps:
+				switch mode {
+				case "held":
+					setNow(tReboot)
+					if _, err := SetRecoveryHold(time.Hour, "rollout hold check", "adam"); err != nil {
+						t.Fatal(err)
+					}
+				case "disabled":
+					for _, target := range []string{
+						"qc-trunc-w", "o-qc-trunc-o",
+						"qc-maltok-w", "o-qc-maltok-o",
+						"qc-unexp-nosup-w", "o-qc-unexp-nosup-o",
+						"qc-unexp-asleep-w", "o-qc-unexp-wait-o",
+						"qc-exp-orphan-w", "o-qc-exp-orphan-o",
+					} {
+						if _, err := ControlItemRecovery(target, true, false, "operator disabled"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if hasAmbigPID1 {
+						for _, target := range []string{"qc-ambig-w", "o-qc-ambig-o"} {
+							if _, err := ControlItemRecovery(target, true, false, "operator disabled"); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+				}
+
+				// Enqueue a real FIFO waiting order in .queue to verify FIFO progress alongside SweepQueue.
+				source := filepath.Join(t.TempDir(), "fifo-src")
+				initGitWorktreeFixture(t, source, "main")
+				repo := filepath.Join(t.TempDir(), "fifo-repo")
+				if _, err := command("", "git", "clone", source, repo); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(Root(), ".queue"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				qReq := queueRequest("qc-fifo-head")
+				qReq.Order = strings.Replace(qReq.Order, "repo: kit", "repo: "+filepath.ToSlash(repo), 1)
+				qReq.Meta.Order, _ = Parse(qReq.Order)
+				qReq.Meta.Start = start.Add(time.Second)
+				if err := WriteJSON(queuePath("qc-fifo-head"), queueEntry{Request: qReq, Enqueued: start.Add(time.Second)}); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := sweepDiedRuns(context.Background(), start.Add(-time.Minute), func(context.Context, []string, Meta, Result) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+
+				setBoot("boot-qchain-2")
+				setNow(tReboot)
+
+				var workerLaunches, orchLaunches []string
+				runLauncher = func(d, name string) error {
+					workerLaunches = append(workerLaunches, name)
+					return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+				}
+				recoveryOrchestratorLauncher = func(name string) error {
+					orchLaunches = append(orchLaunches, name)
+					return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+				}
+
+				var diedNotified []string
+				runDiedSweep := func(at time.Time) {
+					t.Helper()
+					if err := sweepDiedRuns(context.Background(), at, func(_ context.Context, _ []string, m Meta, _ Result) error {
+						diedNotified = append(diedNotified, m.Name)
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				if !reverseOrder {
+					if _, err := SweepRecovery(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					if err := SweepQueue(); err != nil {
+						t.Fatal(err)
+					}
+					runDiedSweep(tReboot)
+				} else {
+					if err := SweepQueue(); err != nil {
+						t.Fatal(err)
+					}
+					runDiedSweep(tReboot)
+					if _, err := SweepRecovery(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				// Second SweepRecovery tick after SweepQueue + SweepDiedRuns:
+				setNow(tReboot.Add(30 * time.Second))
+				rep2, err := SweepRecovery(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rep2.Recovered != 0 {
+					t.Fatalf("second SweepRecovery tick must launch 0 additional items, got rep=%+v w=%v o=%v",
+						rep2, workerLaunches, orchLaunches)
+				}
+
+				// Verify expected launches per mode:
+				if mode == "open" {
+					gotW := slices.Sorted(slices.Values(workerLaunches))
+					if !slices.Equal(gotW, []string{"qc-exp-orphan-w", "qc-fifo-head"}) ||
+						strings.Join(orchLaunches, ",") != "qc-exp-orphan-o" {
+						t.Fatalf("open mode expected ONLY qc-exp-orphan-w + qc-fifo-head and qc-exp-orphan-o, got w=%v o=%v",
+							workerLaunches, orchLaunches)
+					}
+					select {
+					case <-expSleeperW.done:
+					case <-time.After(5 * time.Second):
+						t.Fatal("open mode did not reap explained worker orphan")
+					}
+					select {
+					case <-expSleeperO.done:
+					case <-time.After(5 * time.Second):
+						t.Fatal("open mode did not reap explained orchestrator orphan")
+					}
+				} else {
+					if strings.Join(workerLaunches, ",") != "qc-fifo-head" || len(orchLaunches) != 0 {
+						t.Fatalf("%s mode expected ONLY FIFO queue head qc-fifo-head (0 recovery launches), got w=%v o=%v",
+							mode, workerLaunches, orchLaunches)
+					}
+				}
+
+				// Verify legacy genuine orphan WAS reaped & unlinked, and legacy PID-reused harness.json WAS unlinked without killing reuseSleeper:
+				select {
+				case <-legacyOrphanSleeper.done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("SweepQueue did not reap genuine legacy orphan harness")
+				}
+				if exists(filepath.Join(legacyOrphanDir, "harness.json")) {
+					t.Fatal("genuine legacy orphan harness.json remained on disk")
+				}
+				if exists(filepath.Join(legacyReuseDir, "harness.json")) {
+					t.Fatal("stale PID-reused legacy harness.json remained on disk")
+				}
+
+				// Verify ZERO protected harness.json files were deleted, ZERO protected live process groups were killed,
+				// and ZERO false died notices were emitted!
+				for _, pDir := range protectedHarnessDirs {
+					if !exists(filepath.Join(pDir, "harness.json")) {
+						t.Fatalf("protected harness.json was deleted in %s (mode=%s order=%s)", filepath.Base(pDir), mode, orderName)
+					}
+				}
+				for i, ts := range mustStayAlive {
+					select {
+					case werr := <-ts.done:
+						t.Fatalf("protected live process group #%d (pid %d) was killed (mode=%s order=%s): %v",
+							i, ts.cmd.Process.Pid, mode, orderName, werr)
+					default:
+					}
+					if err := syscall.Kill(ts.cmd.Process.Pid, 0); err != nil {
+						t.Fatalf("protected live process group #%d (pid %d) is no longer alive: %v", i, ts.cmd.Process.Pid, err)
+					}
+				}
+				if len(diedNotified) != 0 {
+					t.Fatalf("SweepDiedRuns emitted unexpected died notices: %v", diedNotified)
+				}
+
+				// In held mode, release the hold and verify ONLY the two explained orphans now reap & recover once,
+				// while every truncated/malformed/ambiguous/unexplained item STILL stays untouched and unkilled!
+				if mode == "held" {
+					if err := ReleaseRecoveryHold(); err != nil {
+						t.Fatal(err)
+					}
+					setNow(tReboot.Add(time.Minute))
+					repRel, err := SweepRecovery(context.Background())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if repRel.Recovered != 2 ||
+						strings.Join(workerLaunches, ",") != "qc-fifo-head,qc-exp-orphan-w" ||
+						strings.Join(orchLaunches, ",") != "qc-exp-orphan-o" {
+						t.Fatalf("after hold release expected ONLY explained orphans to recover once, got rep=%+v w=%v o=%v",
+							repRel, workerLaunches, orchLaunches)
+					}
+					select {
+					case <-expSleeperW.done:
+					case <-time.After(5 * time.Second):
+						t.Fatal("post-release did not reap explained worker orphan")
+					}
+					select {
+					case <-expSleeperO.done:
+					case <-time.After(5 * time.Second):
+						t.Fatal("post-release did not reap explained orchestrator orphan")
+					}
+					// All malformed & unexplained sleepers MUST still be alive!
+					for i, ts := range []trackedSleeper{malSleeperW, malSleeperO, reuseSleeper} {
+						if err := syscall.Kill(ts.cmd.Process.Pid, 0); err != nil {
+							t.Fatalf("post-release killed protected sleeper #%d (pid %d): %v", i, ts.cmd.Process.Pid, err)
+						}
+					}
+				}
+			})
+		}
 	}
 }

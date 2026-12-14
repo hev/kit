@@ -47,7 +47,9 @@ func processIdentityContext(ctx context.Context, pid int) (string, error) {
 		}
 		return identity, nil
 	}
-	out, err := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
+	cmd := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=")
+	cmd.Env = append(cmd.Env, "LC_ALL=C")
+	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
@@ -84,11 +86,11 @@ func liveProcessRecord(path string) (pidRecord, bool) {
 
 func liveProcessRecordContext(ctx context.Context, path string) (pidRecord, bool) {
 	var p pidRecord
-	if readJSON(path, &p) != nil || p.PID <= 0 || p.Created == "" {
+	if readJSON(path, &p) != nil || p.PID <= 0 || !validProcessCreatedToken(p.Created) {
 		return p, false
 	}
 	identity, err := processIdentityContext(ctx, p.PID)
-	return p, err == nil && identity == p.Created && syscall.Kill(p.PID, 0) == nil
+	return p, err == nil && processCreatedTokensEqual(identity, p.Created) && syscall.Kill(p.PID, 0) == nil
 }
 
 func processRecordLive(path string) bool {
@@ -316,11 +318,17 @@ func processRecordMayBeLive(path string) bool {
 		return true
 	}
 	var p pidRecord
-	if readJSON(path, &p) != nil || p.PID <= 0 || p.Created == "" {
+	if readJSON(path, &p) != nil || p.PID <= 0 || !validProcessCreatedToken(p.Created) {
 		return false
 	}
 	identity, err := processIdentity(p.PID)
-	return err == nil && identity == p.Created && syscall.Kill(p.PID, 0) == syscall.EPERM
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) || err.Error() == "process exited" {
+			return false
+		}
+		return syscall.Kill(p.PID, 0) == syscall.EPERM
+	}
+	return processCreatedTokensEqual(identity, p.Created) && syscall.Kill(p.PID, 0) == syscall.EPERM
 }
 
 func currentProcessIdentity() (int, string, error) {
@@ -329,11 +337,16 @@ func currentProcessIdentity() (int, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	return pid, id, nil
+	canon, ok := canonicalProcessCreatedToken(id)
+	if !ok {
+		return 0, "", fmt.Errorf("noncanonical current process identity %q", id)
+	}
+	return pid, canon, nil
 }
 
 func inspectProcessIdentity(pid int, createdToken string) processRecordState {
-	if pid <= 0 || !validProcessCreatedToken(createdToken) {
+	createdCanon, ok := canonicalProcessCreatedToken(createdToken)
+	if pid <= 0 || !ok {
 		return processRecordMalformed
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -348,7 +361,11 @@ func inspectProcessIdentity(pid int, createdToken string) processRecordState {
 		}
 		return processRecordAmbiguous
 	}
-	if identity != createdToken {
+	idCanon, idOK := canonicalProcessCreatedToken(identity)
+	if !idOK {
+		return processRecordAmbiguous
+	}
+	if !processCreatedTokensEqual(idCanon, createdCanon) {
 		return processRecordDead
 	}
 	kerr := syscall.Kill(pid, 0)

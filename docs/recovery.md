@@ -22,10 +22,11 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      (`superviseOrchestrator`) writes a complete `active` lease immediately at
      confirmed supervisor startup carrying a non-empty kernel boot session ID
      (`boot_id`), positive process ID (`pid > 0`), platform-valid kernel
-     creation token (`created`: positive 64-bit unsigned integer clock ticks /
-     FILETIME on Linux and Windows, or a valid `ps -o lstart=` timestamp on
-     macOS/BSD), non-zero `attempt_start`, exact `span_id` (for workers; empty
-     for orchestrators), `round`, and `phase` (`starting`, `running`, `asleep`,
+     creation token (`created`: canonical positive 64-bit unsigned integer clock
+     ticks / FILETIME on Linux and Windows, or an exact 24-character POSIX
+     `time.ANSIC` `ps -o lstart=` timestamp on macOS/BSD compared via parsed
+     canonical timestamps), non-zero `attempt_start`, exact `span_id` (for workers;
+     empty for orchestrators), `round`, and `phase` (`starting`, `running`, `asleep`,
      `waiting`, `idle`, `stalled`). Normal completion, explicit `stop`, `halt`,
      or non-interrupted startup/runtime failure retires `active` before
      `supervisor.json` is unlinked.
@@ -124,10 +125,17 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      unlinked, before any side effects (including `recovery.json` clearing,
      `SweepDiedRuns` notification, or orphan reaping) and again under lock at
      launch recheck. Absence from `hev peers` never implies death.
-   - When kernel liveness for any process file or lease is live, ambiguous (`EPERM`
-     or Windows `ERROR_ACCESS_DENIED`), or malformed (including any token that does
-     not match the host OS's native kernel creation-token format), recovery fails
-     closed and refuses to launch, clear `recovery.json`, or reap `harness.json`.
+   - When kernel liveness for any process file or lease is live, ambiguous (`EPERM`,
+     Windows `ERROR_ACCESS_DENIED` on a `hev` image, or any unexpected kernel /
+     Win32 process-query failure that does not positively establish process exit),
+     or malformed (including noncanonical spacing, mismatched calendar weekday,
+     uncertain/noncanonical time zones, or any token outside the host OS's native
+     creation-token format), recovery fails closed and refuses to launch, clear
+     `recovery.json`, or reap `harness.json`. `SweepQueue` and `SweepDiedRuns`
+     enforce the same guards: `SweepQueue` unlinks only proven dead `harness.json`
+     records, respects recovery holds and per-item/policy disablement, never kills
+     unexplained live harnesses on recovery-tracked items, and preserves normal
+     legacy orphan cleanup and FIFO `.queue` progress.
      Kernel `(pid, created)` verification runs unconditionally even when a lease or
      bound evidence carries a different `boot_id` and `supervisor.json` is absent:
      an exact `(pid, created)` collision with a live or ambiguous process blocks

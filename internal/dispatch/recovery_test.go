@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -5249,7 +5250,7 @@ func TestLiveIdentityConflictMalformedTokenAndCrossBootPIDReuse(t *testing.T) {
 			}
 			for _, wrongOS := range []string{
 				"Mon Dec 14 13:23:56 2026",
-				"Mon Dec  4 09:05:06 2026",
+				"Fri Dec  4 09:05:06 2026",
 				"Fri Jan  2 00:00:01 1970",
 			} {
 				if validProcessCreatedTokenForGOOS(goos, wrongOS) {
@@ -5258,17 +5259,24 @@ func TestLiveIdentityConflictMalformedTokenAndCrossBootPIDReuse(t *testing.T) {
 			}
 		}
 
-		// Darwin / non-Linux Unix requires valid ps lstart timestamps and rejects bare integers or tampered strings.
+		// Darwin / non-Linux Unix requires canonical 24-char POSIX time.ANSIC ps lstart timestamps
+		// (matching weekday, exact ctime spacing, no ambiguous/noncanonical time zones or 12-hour AM/PM)
+		// and compares parsed canonical timestamps.
 		for _, good := range []string{
 			"Mon Dec 14 13:23:56 2026",
-			"Mon Dec  4 09:05:06 2026",
+			"Fri Dec  4 09:05:06 2026",
 			"Fri Jan  2 00:00:01 1970",
-			"Mon Dec 14 01:23:56 PM 2026",
-			"Mon Dec 14 13:23:56 UTC 2026",
+			"Thu Jan  1 00:00:01 1970",
 		} {
 			if !validProcessCreatedTokenForGOOS("darwin", good) {
-				t.Fatalf("expected goos=darwin to accept valid lstart token %q", good)
+				t.Fatalf("expected goos=darwin to accept canonical lstart token %q", good)
 			}
+			if !processCreatedTokensEqualForGOOS("darwin", good, good) {
+				t.Fatalf("expected canonical darwin token %q to equal itself", good)
+			}
+		}
+		if processCreatedTokensEqualForGOOS("darwin", "Mon Dec 14 13:23:56 2026", "Fri Jan  2 00:00:01 1970") {
+			t.Fatal("distinct darwin timestamps must not compare equal")
 		}
 		for _, badDarwin := range []string{
 			"1",
@@ -5281,9 +5289,25 @@ func TestLiveIdentityConflictMalformedTokenAndCrossBootPIDReuse(t *testing.T) {
 			"Mon Dec 14 13:23:56 1969",
 			" Mon Dec 14 13:23:56 2026",
 			"Mon Dec 14 13:23:56 2026 ",
+			"Mon  Dec 14 13:23:56 2026",
+			"Mon Dec  14 13:23:56 2026",
+			"Fri Jan 2 00:00:01 1970",
+			"Fri Jan   2 00:00:01 1970",
+			"Fri Jan 02 00:00:01 1970",
+			"Tue Dec 14 13:23:56 2026",
+			"Mon Dec  4 09:05:06 2026",
+			"mon dec 14 13:23:56 2026",
+			"Mon Dec 14 01:23:56 PM 2026",
+			"Mon Dec 14 13:23:56 UTC 2026",
+			"Mon Dec 14 13:23:56 EST 2026",
+			"Mon Dec 14 13:23:56 MST 2026",
+			"Mon 14 Dec 13:23:56 2026",
 		} {
 			if validProcessCreatedTokenForGOOS("darwin", badDarwin) {
-				t.Fatalf("expected goos=darwin to reject malformed token %q", badDarwin)
+				t.Fatalf("expected goos=darwin to reject noncanonical/malformed token %q", badDarwin)
+			}
+			if processCreatedTokensEqualForGOOS("darwin", "Mon Dec 14 13:23:56 2026", badDarwin) {
+				t.Fatalf("expected processCreatedTokensEqualForGOOS to reject noncanonical token %q", badDarwin)
 			}
 		}
 
@@ -5792,4 +5816,318 @@ func TestWindowsRecoveryLiveIdentityConflictAndMalformedToken(t *testing.T) {
 	if rep2, err := SweepRecovery(context.Background()); err != nil || rep2.Recovered != 0 || len(launched) != 2 {
 		t.Fatalf("second sweep duplicated recovery: err=%v rep=%+v launched=%v", err, rep2, launched)
 	}
+}
+
+func TestWindowsRecoveryEquivalentCreationTimeAndQueueDiedChain(t *testing.T) {
+	t.Run("equivalent_creation_time_and_noncanonical_spacing_fail_closed", func(t *testing.T) {
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 32\n")
+		setBoot("boot-eqtime-current")
+		start := time.Date(2026, 12, 14, 13, 30, 0, 0, time.UTC)
+		now := start.Add(2 * time.Minute)
+		setNow(now)
+
+		selfPID, selfCreated, err := currentProcessIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadPID := 999991
+		for deadPID == selfPID || inspectProcessIdentity(deadPID, selfCreated) != processRecordDead {
+			deadPID++
+		}
+		reusedOldToken := testAltDeadBootToken()
+		if processCreatedTokensEqual(reusedOldToken, selfCreated) {
+			reusedOldToken = testDeadBootToken()
+		}
+
+		// Re-spell the live process's creation token without changing the instant:
+		// e.g. "Mon Dec ..." -> "Mon  Dec ..." on macOS/BSD, or leading zero / space on Linux & Windows.
+		altSpelling := "0" + selfCreated
+		if idx := strings.IndexByte(selfCreated, ' '); idx > 0 {
+			altSpelling = selfCreated[:idx] + "  " + selfCreated[idx+1:]
+		}
+		if inspectProcessIdentity(selfPID, altSpelling) != processRecordMalformed {
+			t.Fatalf("expected noncanonical spelling %q of live token %q to classify as processRecordMalformed, got %v",
+				altSpelling, selfCreated, inspectProcessIdentity(selfPID, altSpelling))
+		}
+
+		// 1. Exact live identity on prior boot without supervisor.json -> blocks both launches.
+		exactLiveW := createInterruptedWorkerFixture(t, "eq-neg-exact-w", start, true)
+		_ = os.Remove(filepath.Join(exactLiveW, "supervisor.json"))
+		_ = saveRecoveryRecord(exactLiveW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "eq-neg-exact-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-eqtime-prior", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		exactLiveO := createInterruptedOrchestratorFixture(t, "eq-neg-exact-o", start, deadPID)
+		_ = os.Remove(filepath.Join(exactLiveO, "supervisor.json"))
+		_ = saveRecoveryRecord(exactLiveO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "eq-neg-exact-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-eqtime-prior", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// 2. Noncanonical spacing/spelling of the live creation timestamp on prior boot without supervisor.json ->
+		// MUST fail closed (0 launches), never misclassified as PID reuse!
+		spacedLiveW := createInterruptedWorkerFixture(t, "eq-neg-spaced-w", start, true)
+		_ = os.Remove(filepath.Join(spacedLiveW, "supervisor.json"))
+		_ = saveRecoveryRecord(spacedLiveW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "eq-neg-spaced-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-eqtime-prior", PID: selfPID, Created: altSpelling,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		spacedLiveO := createInterruptedOrchestratorFixture(t, "eq-neg-spaced-o", start, deadPID+1)
+		_ = os.Remove(filepath.Join(spacedLiveO, "supervisor.json"))
+		_ = saveRecoveryRecord(spacedLiveO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "eq-neg-spaced-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-eqtime-prior", PID: selfPID, Created: altSpelling,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// 3. Two eligible dead controls (verified dead PID with selfCreated) -> launch once!
+		deadCtrlW := createInterruptedWorkerFixture(t, "eq-pos-dead-w", start, true)
+		_ = os.Remove(filepath.Join(deadCtrlW, "supervisor.json"))
+		_ = saveRecoveryRecord(deadCtrlW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "eq-pos-dead-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-eqtime-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		deadCtrlO := createInterruptedOrchestratorFixture(t, "eq-pos-dead-o", start, deadPID+2)
+		_ = os.Remove(filepath.Join(deadCtrlO, "supervisor.json"))
+		_ = saveRecoveryRecord(deadCtrlO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "eq-pos-dead-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-eqtime-prior", PID: deadPID + 2, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		var workerLaunches, orchLaunches []string
+		runLauncher = func(d, name string) error {
+			workerLaunches = append(workerLaunches, name)
+			return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			orchLaunches = append(orchLaunches, name)
+			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+		}
+
+		rep1, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep1.Recovered != 2 ||
+			strings.Join(workerLaunches, ",") != "eq-pos-dead-w" ||
+			strings.Join(orchLaunches, ",") != "eq-pos-dead-o" {
+			t.Fatalf("expected ONLY eq-pos-dead-w and eq-pos-dead-o, got rep=%+v w=%v o=%v",
+				rep1, workerLaunches, orchLaunches)
+		}
+		setNow(now.Add(2 * time.Minute))
+		if rep2, err := SweepRecovery(context.Background()); err != nil || rep2.Recovered != 0 || len(workerLaunches) != 1 || len(orchLaunches) != 1 {
+			t.Fatalf("second sweep duplicated or launched noncanonical live conflict: err=%v rep=%+v w=%v o=%v",
+				err, rep2, workerLaunches, orchLaunches)
+		}
+	})
+
+	t.Run("integrated_recovery_queue_died_recovery_chain_both_kinds", func(t *testing.T) {
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 16\n")
+		setBoot("boot-chain-current")
+		start := time.Date(2026, 12, 14, 13, 40, 0, 0, time.UTC)
+		now := start.Add(2 * time.Minute)
+		setNow(now)
+
+		selfPID, selfCreated, err := currentProcessIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadPID := 999991
+		for deadPID == selfPID || inspectProcessIdentity(deadPID, selfCreated) != processRecordDead {
+			deadPID++
+		}
+		reusedOldToken := testAltDeadBootToken()
+		if processCreatedTokensEqual(reusedOldToken, selfCreated) {
+			reusedOldToken = testDeadBootToken()
+		}
+
+		// Create orchestrators FIRST before attaching selfPID to any harness.json (ApplyOrchestrator parent-round check).
+		truncO := createInterruptedOrchestratorFixture(t, "chain-trunc-o", start, deadPID)
+		_ = os.Remove(filepath.Join(truncO, "supervisor.json"))
+
+		malTokO := createInterruptedOrchestratorFixture(t, "chain-maltok-o", start, deadPID+1)
+		_ = os.Remove(filepath.Join(malTokO, "supervisor.json"))
+
+		unexpLiveO := createInterruptedOrchestratorFixture(t, "chain-unexplive-o", start, deadPID+2)
+		_ = os.Remove(filepath.Join(unexpLiveO, "supervisor.json"))
+
+		disLiveO := createInterruptedOrchestratorFixture(t, "chain-dislive-o", start, deadPID+3)
+		if _, err := ControlItemRecovery("o-chain-dislive-o", true, false, "operator disabled"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Create workers (enrolled / recovery-tracked: preUpgrade=false):
+		truncW := createInterruptedWorkerFixture(t, "chain-trunc-w", start, false)
+		_ = os.Remove(filepath.Join(truncW, "supervisor.json"))
+
+		malTokW := createInterruptedWorkerFixture(t, "chain-maltok-w", start, false)
+		_ = os.Remove(filepath.Join(malTokW, "supervisor.json"))
+
+		unexpLiveW := createInterruptedWorkerFixture(t, "chain-unexplive-w", start, false)
+		_ = os.Remove(filepath.Join(unexpLiveW, "supervisor.json"))
+
+		disLiveW := createInterruptedWorkerFixture(t, "chain-dislive-w", start, false)
+		if _, err := ControlItemRecovery("chain-dislive-w", true, false, "operator disabled"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Worker with a leftover duplicate .queue entry on top of active recovery state:
+		// SweepQueue must clean up the stale .queue entry WITHOUT overwriting result.json with AdmissionFailed,
+		// allowing the subsequent SweepRecovery tick to recover it once!
+		staleQueueRecW := createInterruptedWorkerFixture(t, "chain-staleq-pos-w", start, false)
+
+		// Legacy non-recovery directory with stale PID-reused harness.json (valid mismatching token on selfPID):
+		// SweepQueue MUST unlink harness.json without harming selfPID.
+		staleReuseLegacy := filepath.Join(Root(), "chain-legacy-reuse")
+		if err := os.MkdirAll(staleReuseLegacy, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeDeadProcessFileWithToken(t, filepath.Join(staleReuseLegacy, "harness.json"), selfPID, reusedOldToken)
+
+		child := exec.Command(os.Args[0], "-test.run=^TestQueueSupervisorHelper$")
+		child.Env = append(os.Environ(), "DISPATCH_SIGNAL_HELPER=1", "QUEUE_SUPERVISOR_HELPER=1")
+		startTestChild(t, child)
+		liveChildPID := child.Process.Pid
+
+		// Attach truncated, malformed-token, and live harness.json files:
+		if err := os.WriteFile(filepath.Join(truncW, "harness.json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(truncO, "harness.json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(malTokW, "harness.json"), []byte(`{"pid":`+itoaTest(liveChildPID)+`,"created":"!"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(malTokO, "harness.json"), []byte(`{"pid":`+itoaTest(liveChildPID)+`,"created":"stale-identity"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, liveDir := range []string{unexpLiveW, unexpLiveO, disLiveW, disLiveO} {
+			if err := writeProcessRecord(filepath.Join(liveDir, "harness.json"), liveChildPID); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Populate .queue with BOTH a stale duplicate queue file for chain-staleq-pos-w AND a real waiting FIFO order!
+		source := filepath.Join(t.TempDir(), "q-source")
+		initGitWorktreeFixture(t, source, "main")
+		repo := filepath.Join(t.TempDir(), "q-repo")
+		if _, err := command("", "git", "clone", source, repo); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(Root(), ".queue"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		staleReq := queueRequest("chain-staleq-pos-w")
+		staleReq.Order = strings.Replace(staleReq.Order, "repo: kit", "repo: "+filepath.ToSlash(repo), 1)
+		staleReq.Meta.Order, _ = Parse(staleReq.Order)
+		if err := WriteJSON(queuePath("chain-staleq-pos-w"), queueEntry{Request: staleReq, Enqueued: start}); err != nil {
+			t.Fatal(err)
+		}
+		fifoReq := queueRequest("chain-fifo-next")
+		fifoReq.Order = strings.Replace(fifoReq.Order, "repo: kit", "repo: "+filepath.ToSlash(repo), 1)
+		fifoReq.Meta.Order, _ = Parse(fifoReq.Order)
+		fifoReq.Meta.Start = start.Add(time.Second)
+		if err := WriteJSON(queuePath("chain-fifo-next"), queueEntry{Request: fifoReq, Enqueued: start.Add(time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Prime died-sweep cutoff before start.
+		if err := sweepDiedRuns(context.Background(), start.Add(-time.Minute), func(context.Context, []string, Meta, Result) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+
+		var workerLaunches, orchLaunches []string
+		runLauncher = func(d, name string) error {
+			workerLaunches = append(workerLaunches, name)
+			return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			orchLaunches = append(orchLaunches, name)
+			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+		}
+
+		// Step 1: SweepRecovery tick 1 -> 0 recoveries (staleq-pos-w is still in .queue; all others blocked/disabled).
+		rep1, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep1.Recovered != 0 || len(workerLaunches) != 0 || len(orchLaunches) != 0 {
+			t.Fatalf("tick 1 SweepRecovery must launch 0 items, got rep=%+v w=%v o=%v", rep1, workerLaunches, orchLaunches)
+		}
+
+		// Step 2: SweepQueue -> must unlink ONLY chain-legacy-reuse/harness.json, preserve ALL truncated/malformed/unexplained/disabled
+		// harness.json files, clear stale .queue/chain-staleq-pos-w.json WITHOUT writing AdmissionFailed, and launch chain-fifo-next!
+		if err := SweepQueue(); err != nil {
+			t.Fatal(err)
+		}
+		if exists(filepath.Join(staleReuseLegacy, "harness.json")) {
+			t.Fatal("SweepQueue failed to unlink proven dead PID-reused legacy harness.json")
+		}
+		if strings.Join(workerLaunches, ",") != "chain-fifo-next" {
+			t.Fatalf("expected FIFO queue order chain-fifo-next to launch during SweepQueue, got %v", workerLaunches)
+		}
+		for _, keepDir := range []string{truncW, truncO, malTokW, malTokO, unexpLiveW, unexpLiveO, disLiveW, disLiveO} {
+			if !exists(filepath.Join(keepDir, "harness.json")) {
+				t.Fatalf("SweepQueue deleted protected harness.json in %s", filepath.Base(keepDir))
+			}
+		}
+		var staleQRes Result
+		if err := readJSON(filepath.Join(staleQueueRecW, "result.json"), &staleQRes); err != nil || staleQRes.AdmissionFailed {
+			t.Fatalf("SweepQueue damaged recovery-owned result.json with AdmissionFailed: %+v err=%v", staleQRes, err)
+		}
+
+		// Step 3: SweepDiedRuns -> must emit 0 false died notices for all truncated/malformed/unexplained/pending-recovery items!
+		var diedNotified []string
+		if err := sweepDiedRuns(context.Background(), now, func(_ context.Context, _ []string, m Meta, _ Result) error {
+			diedNotified = append(diedNotified, m.Name)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range diedNotified {
+			if n != "chain-dislive-w" {
+				t.Fatalf("SweepDiedRuns sent false died notice for %q (all=%v)", n, diedNotified)
+			}
+		}
+		if len(diedNotified) != 0 {
+			t.Fatalf("SweepDiedRuns sent died notice while live harness present: %v", diedNotified)
+		}
+
+		// Step 4: SweepRecovery tick 2 -> recovers ONLY chain-staleq-pos-w (now that its duplicate .queue entry was cleaned up),
+		// and launches ZERO duplicates for truncated, malformed-token, unexplained-live, or disabled items!
+		setNow(now.Add(30 * time.Second))
+		rep2, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep2.Recovered != 1 ||
+			strings.Join(workerLaunches, ",") != "chain-fifo-next,chain-staleq-pos-w" ||
+			len(orchLaunches) != 0 {
+			t.Fatalf("tick 2 SweepRecovery expected ONLY chain-staleq-pos-w recovery, got rep=%+v w=%v o=%v",
+				rep2, workerLaunches, orchLaunches)
+		}
+		for _, keepDir := range []string{truncW, truncO, malTokW, malTokO, unexpLiveW, unexpLiveO, disLiveW, disLiveO} {
+			if !exists(filepath.Join(keepDir, "harness.json")) {
+				t.Fatalf("harness.json disappeared after tick 2 SweepRecovery in %s", filepath.Base(keepDir))
+			}
+		}
+	})
 }
