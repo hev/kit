@@ -1,7 +1,6 @@
 package dispatch
 
 import (
-	"os"
 	"path/filepath"
 )
 
@@ -26,14 +25,11 @@ func HeadlessRunRow(r Row) bool {
 // orchestrators LiveOrchestrators counts.
 func LocalActivity() (Activity, error) {
 	var a Activity
-	live, e := liveNames()
+	occupied, e := occupiedRuns()
 	if e != nil {
 		return a, e
 	}
-	if e = addReservations(live); e != nil && !os.IsNotExist(e) {
-		return a, e
-	}
-	for name := range live {
+	for name := range occupied {
 		if !ValidName(name) {
 			continue
 		}

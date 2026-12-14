@@ -614,7 +614,11 @@ func Handle(q Request) (r Response, handleErr error) {
 	if e = addReservations(live); e != nil {
 		return r, e
 	}
-	r.Running = len(live)
+	occupied, e := occupiedRuns()
+	if e != nil {
+		return r, e
+	}
+	r.Running = len(occupied)
 	if q.Action == "sweep" {
 		return r, SweepQueue()
 	}
@@ -728,7 +732,9 @@ func Handle(q Request) (r Response, handleErr error) {
 			if m.Imported || checkRunWorkspace(q.WorkspaceName, m) != nil {
 				continue
 			}
+			rowActive := occupied[d.Name()]
 			if m.Forward != nil {
+				rowActive = false
 				if q.APILocalOnly {
 					continue
 				}
@@ -741,24 +747,24 @@ func Handle(q Request) (r Response, handleErr error) {
 					rp = &result
 					_ = json.Unmarshal([]byte(remote.Files["meta.json"]), &m)
 					_ = json.Unmarshal([]byte(remote.Files["result.json"]), &result)
-					live[d.Name()] = remote.Active
+					rowActive = remote.Active
 				} else {
 					result.Error = err.Error()
 				}
 			}
 			m.SameHost = m.SameHost || result.SameHost
-			row := Row{Kind: "run", Schedule: loadSchedule(filepath.Join(Root(), d.Name())), Meta: m, State: State(rp, live[d.Name()]), PR: result.PR, Head: result.Head, Trace: result.Session, Validation: result.Validation, Error: result.Error, NotifyError: result.NotifyError, Outcome: result.Outcome, Key: result.Key, Question: result.Question, Reason: result.Reason,
+			row := Row{Kind: "run", Schedule: loadSchedule(filepath.Join(Root(), d.Name())), Meta: m, State: State(rp, rowActive), PR: result.PR, Head: result.Head, Trace: result.Session, Validation: result.Validation, Error: result.Error, NotifyError: result.NotifyError, Outcome: result.Outcome, Key: result.Key, Question: result.Question, Reason: result.Reason,
 				ClosedAt: result.ClosedAt, ClosedBy: result.ClosedBy, ClosedReason: result.ClosedReason, SupersededBy: result.SupersededBy}
 			if q.APILocalOnly && result.Stopped {
 				row.State = "halted"
 			}
-			if q.APILocalOnly && live[d.Name()] && exists(filepath.Join(Root(), d.Name(), "stop")) {
+			if q.APILocalOnly && rowActive && exists(filepath.Join(Root(), d.Name(), "stop")) {
 				row.State = "halting"
 			}
 			if m.Forward == nil {
 				row.Attention = attentionStatus(filepath.Join(Root(), d.Name()))
 				row.Steer = steerCounts(filepath.Join(Root(), d.Name()))
-				if row.Steer != nil && row.Steer.Halting && live[d.Name()] {
+				if row.Steer != nil && row.Steer.Halting && rowActive {
 					row.State = "halting"
 				}
 				rec, hasRec := LoadRecoveryRecord(filepath.Join(Root(), d.Name()))
@@ -1011,14 +1017,11 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			return routeRPC(ctx, *m.Forward, q)
 		}
-		live, e = liveNames()
+		occupied, e := occupiedRuns()
 		if e != nil {
 			return r, e
 		}
-		if e = addReservations(live); e != nil {
-			return r, e
-		}
-		if q.Action == "rework" && (live[q.Name] || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json"))) {
+		if q.Action == "rework" && (occupied[q.Name] || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) || activeRecoveryLeaseOccupies(dir)) {
 			return r, fmt.Errorf("stop running order before rework")
 		}
 		policy, err := targetPolicy()
@@ -1036,7 +1039,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			cap = q.Cap
 		}
 		if q.excludeFinished != "" {
-			delete(live, q.excludeFinished)
+			delete(occupied, q.excludeFinished)
 		}
 		if q.Action == "start" && q.Meta.Parent == "" {
 			entries, err := queueEntries()
@@ -1051,7 +1054,7 @@ func Handle(q Request) (r Response, handleErr error) {
 				q = entries[0].Request
 				q.excludeFinished = exclude
 				q.Dequeue = true
-			} else if len(live) >= cap || len(entries) > 0 {
+			} else if len(occupied) >= cap || len(entries) > 0 {
 				// A queued order holds no class slot. Its probe's reservation
 				// is released here, and dequeue admits the class like any start.
 				releaseClassSlotLocked(slot)
@@ -1059,10 +1062,10 @@ func Handle(q Request) (r Response, handleErr error) {
 				return enqueue(q)
 			}
 		}
-		if e = CheckCap(len(live), cap); e != nil {
+		if e = CheckCap(len(occupied), cap); e != nil {
 			return r, e
 		}
-		if e = reserveOrchestratorBudget(q, live); e != nil {
+		if e = reserveOrchestratorBudget(q, occupied); e != nil {
 			return r, e
 		}
 		if q.Action == "start" {
@@ -1074,7 +1077,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if (o.Name != q.Name && q.Meta.Parent != o.Name) || q.Meta.Name != q.Name {
 				return r, fmt.Errorf("order name mismatch")
 			}
-			if e = admitClass(policy.Classes, o.Class, q.Name, live); e != nil {
+			if e = admitClass(policy.Classes, o.Class, q.Name, occupied); e != nil {
 				return r, e
 			}
 			m = q.Meta
@@ -1238,7 +1241,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if e = readJSON(filepath.Join(dir, "meta.json"), &m); e != nil {
 				return r, e
 			}
-			if e = admitClass(policy.Classes, m.Class, q.Name, live); e != nil {
+			if e = admitClass(policy.Classes, m.Class, q.Name, occupied); e != nil {
 				return r, e
 			}
 			cfg, err := loadTarget(m.ConfigPath, m.Host)
@@ -1440,7 +1443,7 @@ func Handle(q Request) (r Response, handleErr error) {
 	case "show":
 		h := history(dir, m)
 		r.History = &h
-		r.Active = live[q.Name]
+		r.Active = occupied[q.Name]
 		var pending Result
 		if readJSON(filepath.Join(dir, "result.json"), &pending) == nil {
 			reconcileLaunch(dir, &pending)
@@ -1572,7 +1575,11 @@ func Handle(q Request) (r Response, handleErr error) {
 		if q.APILocalOnly && checkRunWorkspace(q.WorkspaceName, m) != nil {
 			return r, fmt.Errorf("order not found")
 		}
-		if live[q.Name] || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
+		occupiedClean, err := occupiedRuns()
+		if err != nil {
+			return r, err
+		}
+		if live[q.Name] || occupiedClean[q.Name] || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) || activeRecoveryLeaseOccupies(dir) {
 			return r, fmt.Errorf("stop running order before clean")
 		}
 		var result Result

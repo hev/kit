@@ -889,3 +889,188 @@ func TestDarwinQueryFailuresAndChildQuerySweep(t *testing.T) {
 		}
 	})
 }
+
+func TestDarwinOccupiedSlotReviewLegacyAndSysctlQueryAcrossAllCapacityPaths(t *testing.T) {
+	// Native Darwin regression coverage for TestReviewOccupiedSlot/legacy,
+	// TestReviewOccupiedSlot/query, missing-supervisor active leases, class &
+	// orchestrator concurrency caps, FIFO queue draining, count-once, and
+	// release upon child reap / genuine subsecond tagged-UTC PID reuse.
+	realLegacyToken := func(t *testing.T, pid int, tz string) string {
+		t.Helper()
+		cmd := exec.Command("/bin/ps", "-p", strconv.Itoa(pid), "-o", "lstart=")
+		cmd.Env = append(withoutTerminalEnv(os.Environ()), "LC_ALL=C", "LANG=C", "TZ="+tz)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("/bin/ps lstart for pid %d TZ=%s failed: %v", pid, tz, err)
+		}
+		raw := strings.TrimSpace(string(out))
+		_, canon, ok := parseCanonicalLstartProcessCreatedToken(raw)
+		if !ok {
+			t.Fatalf("unexpected /bin/ps lstart format %q under TZ=%s", raw, tz)
+		}
+		return canon
+	}
+
+	for _, variant := range []struct {
+		name      string
+		legacyTZ  string
+		sysctlErr error
+		noSupFile bool
+	}{
+		{name: "current_tagged_control"},
+		{name: "legacy_XST5_20_19", legacyTZ: "XST5:20:19"},
+		{name: "query_ESRCH", sysctlErr: unix.ESRCH},
+		{name: "query_ENOENT", sysctlErr: unix.ENOENT},
+		{name: "query_EIO", sysctlErr: unix.EIO},
+		{name: "query_EPERM", sysctlErr: unix.EPERM},
+		{name: "missing_sup_legacy_XST5_20_19", legacyTZ: "XST5:20:19", noSupFile: true},
+		{name: "missing_sup_query_ESRCH", sysctlErr: unix.ESRCH, noSupFile: true},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			setNow, setBoot := setupRecoveryEnv(t, "cap = 1\n[classes]\ngpu = 1\n[recovery]\nenabled = true\nmax_attempts = 3\n")
+			setBoot("boot-darwin-occ-1")
+			start := time.Date(2026, 12, 14, 17, 10, 0, 0, time.UTC)
+			now := start.Add(2 * time.Minute)
+			setNow(now)
+
+			origSlice := darwinSysctlKinfoProcSlice
+			t.Cleanup(func() { darwinSysctlKinfoProcSlice = origSlice })
+
+			sleeperPID, reapSleeper := spawnDisposableSleeperPID(t)
+			taggedTok, err := processIdentity(sleeperPID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selfPID, selfTok, err := currentProcessIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			occTok := taggedTok
+			if variant.legacyTZ != "" {
+				occTok = realLegacyToken(t, sleeperPID, variant.legacyTZ)
+			}
+
+			occDir := createInterruptedWorkerFixture(t, "darwin-occupied", start, true)
+			var occMeta Meta
+			_ = readJSON(filepath.Join(occDir, "meta.json"), &occMeta)
+			occMeta.Class = "gpu"
+			_ = WriteJSON(filepath.Join(occDir, "meta.json"), occMeta)
+			_ = WriteJSON(filepath.Join(occDir, "result.json"), Result{
+				Start: start, End: start.Add(time.Minute), ExitCode: 0, Outcome: OutcomeDone,
+				Branch: "d/darwin-occupied", SpanID: "1111111111111111",
+			})
+			_ = os.Remove(filepath.Join(occDir, "supervisor.json"))
+			_ = os.Remove(filepath.Join(occDir, "recovery.json"))
+			if variant.noSupFile {
+				_ = saveRecoveryRecord(occDir, &RecoveryRecord{
+					Version: 1, Kind: "run", Name: "darwin-occupied", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-darwin-occ-1", PID: sleeperPID, Created: occTok,
+						AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+					},
+				})
+			} else {
+				writeDeadProcessFileWithToken(t, filepath.Join(occDir, "supervisor.json"), sleeperPID, occTok)
+			}
+
+			waitDir := createInterruptedWorkerFixture(t, "darwin-waiting", start, false)
+			var waitMeta Meta
+			_ = readJSON(filepath.Join(waitDir, "meta.json"), &waitMeta)
+			waitMeta.Class = "gpu"
+			_ = WriteJSON(filepath.Join(waitDir, "meta.json"), waitMeta)
+
+			if variant.sysctlErr != nil {
+				darwinSysctlKinfoProcSlice = func(name string, args ...int) ([]unix.KinfoProc, error) {
+					if len(args) > 0 && args[0] == sleeperPID {
+						return nil, variant.sysctlErr
+					}
+					return origSlice(name, args...)
+				}
+			}
+
+			var launches []string
+			runLauncher = func(d, name string) error {
+				launches = append(launches, name)
+				writeDeadProcessFileWithToken(t, filepath.Join(d, "supervisor.json"), selfPID, selfTok)
+				return nil
+			}
+
+			// Host list reports Running=1, Free=0; SweepRecovery defers darwin-waiting across repeated sweeps.
+			ls, err := Handle(Request{Action: "list"})
+			if err != nil || ls.Running != 1 || ls.Free != 0 {
+				t.Fatalf("expected Running=1 Free=0, got running=%d free=%d err=%v", ls.Running, ls.Free, err)
+			}
+			rep1, err := SweepRecovery(context.Background())
+			if err != nil || rep1.Recovered != 0 || rep1.Deferred != 1 || len(launches) != 0 {
+				t.Fatalf("sweep 1 launched waiting while occupied: rep=%+v err=%v launches=%v", rep1, err, launches)
+			}
+			setNow(now.Add(time.Minute))
+			rep2, err := SweepRecovery(context.Background())
+			if err != nil || rep2.Recovered != 0 || rep2.Deferred != 1 || len(launches) != 0 {
+				t.Fatalf("sweep 2 launched waiting while occupied: rep=%+v err=%v launches=%v", rep2, err, launches)
+			}
+			if err := syscall.Kill(sleeperPID, 0); err != nil {
+				t.Fatalf("occupied sleeper PID %d harmed: %v", sleeperPID, err)
+			}
+
+			// Reap sleeper -> slot frees, darwin-waiting launches once, next sweep launches 0.
+			reapSleeper()
+			setNow(now.Add(2 * time.Minute))
+			rep3, err := SweepRecovery(context.Background())
+			if err != nil || rep3.Recovered != 1 || strings.Join(launches, ",") != "darwin-waiting" {
+				t.Fatalf("expected darwin-waiting to launch once after reap, got rep=%+v err=%v launches=%v", rep3, err, launches)
+			}
+			setNow(now.Add(3 * time.Minute))
+			rep4, err := SweepRecovery(context.Background())
+			if err != nil || rep4.Recovered != 0 || len(launches) != 1 {
+				t.Fatalf("post-recovery sweep duplicated launch: rep=%+v err=%v launches=%v", rep4, err, launches)
+			}
+		})
+	}
+
+	t.Run("subsecond_tagged_UTC_pid_reuse_does_not_occupy_slot", func(t *testing.T) {
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 1\n[recovery]\nenabled = true\nmax_attempts = 3\n")
+		setBoot("boot-darwin-occ-reuse")
+		start := time.Date(2026, 12, 14, 17, 20, 0, 0, time.UTC)
+		now := start.Add(2 * time.Minute)
+		setNow(now)
+
+		sleeperPID, _ := spawnDisposableSleeperPID(t)
+		actualTok, err := processIdentity(sleeperPID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed := parseDarwinProcessCreatedToken(actualTok)
+		if parsed.kind != darwinTokenTaggedUTC || !parsed.hasSubsec {
+			t.Fatalf("expected subsecond tagged UTC token, got %q", actualTok)
+		}
+		otherUsec := (parsed.usec + 1) % 1000000
+		priorSameSecTok, ok := formatTaggedUTCProcessIdentityMicro(parsed.sec, otherUsec)
+		if !ok {
+			t.Fatal("failed to format subsecond reuse token")
+		}
+		selfPID, selfTok, err := currentProcessIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		reusedDir := createInterruptedWorkerFixture(t, "darwin-reused-dead", start, true)
+		_ = WriteJSON(filepath.Join(reusedDir, "result.json"), Result{Start: start, End: start.Add(time.Minute), ExitCode: 1, Branch: "d/darwin-reused-dead", SpanID: "1111111111111111"})
+		writeDeadProcessFileWithToken(t, filepath.Join(reusedDir, "supervisor.json"), sleeperPID, priorSameSecTok)
+
+		waitDir := createInterruptedWorkerFixture(t, "darwin-wait-reuse", start, false)
+		_ = waitDir
+
+		var launches []string
+		runLauncher = func(d, name string) error {
+			launches = append(launches, name)
+			writeDeadProcessFileWithToken(t, filepath.Join(d, "supervisor.json"), selfPID, selfTok)
+			return nil
+		}
+		rep, err := SweepRecovery(context.Background())
+		if err != nil || rep.Recovered != 1 || strings.Join(launches, ",") != "darwin-wait-reuse" {
+			t.Fatalf("subsecond reused PID wrongly occupied cap=1 slot: rep=%+v err=%v launches=%v", rep, err, launches)
+		}
+	})
+}

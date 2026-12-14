@@ -14,6 +14,7 @@ const darwinKernelNative = true
 
 var (
 	darwinSysctlKinfoProcSlice = unix.SysctlKinfoProcSlice
+	darwinSysctlQueryErrorHook func(pid int) error
 	darwinKillProbe            = func(pid int, sig syscall.Signal) error { return unixKillProbe(pid, sig) }
 )
 
@@ -28,7 +29,13 @@ func darwinKernelProcessStat(pid int) (identity string, alive bool, err error) {
 	if !validProcessPID(pid) {
 		return "", false, fmt.Errorf("out-of-range Darwin PID %d", pid)
 	}
-	procs, err := darwinSysctlKinfoProcSlice("kern.proc.pid", pid)
+	var procs []unix.KinfoProc
+	if darwinSysctlQueryErrorHook != nil {
+		err = darwinSysctlQueryErrorHook(pid)
+	}
+	if err == nil {
+		procs, err = darwinSysctlKinfoProcSlice("kern.proc.pid", pid)
+	}
 	if err != nil {
 		if errors.Is(probeProcessSignalZero(pid), syscall.ESRCH) {
 			return "", false, errProcessExited

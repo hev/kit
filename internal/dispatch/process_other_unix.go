@@ -9,6 +9,8 @@ import (
 
 const darwinKernelNative = false
 
+var darwinSysctlQueryErrorHook func(pid int) error
+
 func probeProcessSignalZero(pid int) error {
 	if !validProcessPID(pid) {
 		return syscall.EINVAL

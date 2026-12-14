@@ -156,8 +156,12 @@ func archiveAttempt(dir string) error {
 	return nil
 }
 
-func checkAmendAdmission(q Request, m Meta, live map[string]bool, existing bool) (Config, error) {
+func checkAmendAdmission(q Request, m Meta, _ map[string]bool, existing bool) (Config, error) {
 	policy, err := targetPolicy()
+	if err != nil {
+		return policy, err
+	}
+	occupied, err := occupiedRuns()
 	if err != nil {
 		return policy, err
 	}
@@ -165,14 +169,14 @@ func checkAmendAdmission(q Request, m Meta, live map[string]bool, existing bool)
 	if q.Cap > 0 && q.Cap < cap {
 		cap = q.Cap
 	}
-	n := len(live)
-	if existing && live[q.Name] {
+	n := len(occupied)
+	if existing && occupied[q.Name] {
 		n--
 	}
 	if err = CheckCap(n, cap); err != nil {
 		return policy, err
 	}
-	if err = admitClass(policy.Classes, m.Class, q.Name, live); err != nil {
+	if err = admitClass(policy.Classes, m.Class, q.Name, occupied); err != nil {
 		return policy, err
 	}
 	cfg, err := loadTarget(m.ConfigPath, m.Host)
@@ -291,6 +295,9 @@ func amend(q Request) (Response, error) {
 		if _, err = os.Stat(filepath.Join(dir, "wt")); err != nil {
 			return r, fmt.Errorf("worktree was cleaned")
 		}
+	}
+	if restarting && !live[q.Name] && (workerOccupiesSlot(dir) || (!processRecordLive(filepath.Join(dir, "harness.json")) && processRecordMayBeLive(filepath.Join(dir, "harness.json")))) {
+		return r, fmt.Errorf("stop running order before amend")
 	}
 	if restarting && (live[q.Name] || processRecordLive(filepath.Join(dir, "harness.json"))) {
 		if err = amendStop(dir, q.Name); err != nil {

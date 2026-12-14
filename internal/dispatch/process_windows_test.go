@@ -279,3 +279,90 @@ func TestWindowsProcessQueryErrorsFailClosedAsAmbiguous(t *testing.T) {
 			err, rep2, workerLaunches, orchLaunches)
 	}
 }
+
+func TestWindowsOccupiedSlotAmbiguousAndLeaseCapacity(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 1\n[classes]\ngpu = 1\n[recovery]\nenabled = true\nmax_attempts = 3\n")
+	setBoot("boot-win-occ-1")
+	start := time.Date(2026, 12, 14, 17, 25, 0, 0, time.UTC)
+	now := start.Add(2 * time.Minute)
+	setNow(now)
+
+	prevCreated := created
+	prevImage := processImage
+	t.Cleanup(func() {
+		created = prevCreated
+		processImage = prevImage
+	})
+
+	const occPID = 61001
+	const deadWaitPID = 61002
+	const validTok = "134101920000000000"
+	const validTokNum = 134101920000000000
+
+	occErr := error(windows.ERROR_FILE_NOT_FOUND)
+	created = func(pid int) (uint64, error) {
+		if pid == occPID {
+			return 0, occErr
+		}
+		if pid == deadWaitPID {
+			return 0, windows.ERROR_INVALID_PARAMETER
+		}
+		return prevCreated(pid)
+	}
+
+	// Missing supervisor.json with ambiguous Active lease in recovery.json holds the single cap=1 / gpu=1 slot once.
+	occDir := createInterruptedWorkerFixture(t, "win-occ-lease", start, true)
+	var occMeta Meta
+	_ = readJSON(filepath.Join(occDir, "meta.json"), &occMeta)
+	occMeta.Class = "gpu"
+	_ = WriteJSON(filepath.Join(occDir, "meta.json"), occMeta)
+	_ = WriteJSON(filepath.Join(occDir, "result.json"), Result{
+		Start: start, End: start.Add(time.Minute), ExitCode: 0, Outcome: OutcomeDone,
+		Branch: "d/win-occ-lease", SpanID: "1111111111111111",
+	})
+	_ = os.Remove(filepath.Join(occDir, "supervisor.json"))
+	_ = saveRecoveryRecord(occDir, &RecoveryRecord{
+		Version: 1, Kind: "run", Name: "win-occ-lease", Status: "active", FirstSeenAt: start,
+		Active: &RecoveryLease{
+			BootID: "boot-win-occ-1", PID: occPID, Created: validTok,
+			AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+		},
+	})
+
+	waitDir := createInterruptedWorkerFixture(t, "win-occ-wait", start, false)
+	var waitMeta Meta
+	_ = readJSON(filepath.Join(waitDir, "meta.json"), &waitMeta)
+	waitMeta.Class = "gpu"
+	_ = WriteJSON(filepath.Join(waitDir, "meta.json"), waitMeta)
+	_ = WriteJSON(filepath.Join(waitDir, "supervisor.json"), pidRecord{PID: deadWaitPID, Created: validTokNum})
+	_ = saveRecoveryRecord(waitDir, &RecoveryRecord{
+		Version: 1, Kind: "run", Name: "win-occ-wait", Status: "active", FirstSeenAt: start,
+		Active: &RecoveryLease{
+			BootID: "boot-win-occ-0", PID: deadWaitPID, Created: validTok,
+			AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+		},
+	})
+
+	var launches []string
+	runLauncher = func(d, name string) error {
+		launches = append(launches, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+
+	ls, err := Handle(Request{Action: "list"})
+	if err != nil || ls.Running != 1 || ls.Free != 0 {
+		t.Fatalf("expected Running=1 Free=0 under ambiguous Windows lease, got running=%d free=%d err=%v", ls.Running, ls.Free, err)
+	}
+	rep1, err := SweepRecovery(context.Background())
+	if err != nil || rep1.Recovered != 0 || rep1.Deferred != 1 || len(launches) != 0 {
+		t.Fatalf("expected win-occ-wait deferred while ambiguous Windows lease occupied slot, got rep=%+v err=%v launches=%v", rep1, err, launches)
+	}
+
+	// Once occPID exits (ERROR_INVALID_PARAMETER), the slot frees and win-occ-wait recovers once.
+	occErr = windows.ERROR_INVALID_PARAMETER
+	setNow(now.Add(time.Minute))
+	rep2, err := SweepRecovery(context.Background())
+	if err != nil || rep2.Recovered != 1 || strings.Join(launches, ",") != "win-occ-wait" {
+		t.Fatalf("expected win-occ-wait to recover once after occPID exited, got rep=%+v err=%v launches=%v", rep2, err, launches)
+	}
+}

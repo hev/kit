@@ -113,7 +113,7 @@ func LiveOrchestrators() (int, error) {
 	}
 	n := 0
 	for _, d := range dirs {
-		if d.IsDir() && orchestratorStateDir(d.Name()) && supervisorLive(filepath.Join(Root(), d.Name())) {
+		if d.IsDir() && orchestratorStateDir(d.Name()) && orchestratorOccupiesSupervisor(filepath.Join(Root(), d.Name())) {
 			n++
 		}
 	}
@@ -150,7 +150,7 @@ var errLaunchUnconfirmed = errors.New("supervisor launch unconfirmed")
 const launchGrace = 30 * time.Second
 
 func reconcileLaunch(dir string, r *Result) {
-	if !r.LaunchUnconfirmed || time.Since(r.Start) < launchGrace || supervisorLive(dir) {
+	if !r.LaunchUnconfirmed || time.Since(r.Start) < launchGrace || supervisorLive(dir) || workerSupervisorMayOccupy(dir) {
 		return
 	}
 	r.LaunchUnconfirmed = false

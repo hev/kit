@@ -2335,11 +2335,13 @@ func TestSubprocessUnixQueryFailuresSentinelOnlyAndQueueSweep(t *testing.T) {
 		origKill := unixKillProbe
 		origLinuxRead := linuxReadProcStat
 		origPS := psLstartOutput
+		origDarwinErrHook := darwinSysctlQueryErrorHook
 		t.Cleanup(func() {
 			processIdentityGOOS = origGOOS
 			unixKillProbe = origKill
 			linuxReadProcStat = origLinuxRead
 			psLstartOutput = origPS
+			darwinSysctlQueryErrorHook = origDarwinErrHook
 		})
 
 		childDir := t.TempDir()
@@ -2399,6 +2401,12 @@ func TestSubprocessUnixQueryFailuresSentinelOnlyAndQueueSweep(t *testing.T) {
 			{"linux", "987654321"},
 			{"freebsd", "utc:2026-12-14T16:00:00Z"},
 		}
+		if darwinKernelNative {
+			backends = append(backends, struct {
+				goos string
+				tok  string
+			}{"darwin", "utc:2026-12-14T16:00:00.123456Z"})
+		}
 
 		for _, b := range backends {
 			processIdentityGOOS = b.goos
@@ -2421,6 +2429,7 @@ func TestSubprocessUnixQueryFailuresSentinelOnlyAndQueueSweep(t *testing.T) {
 				}
 				linuxReadProcStat = func(int) ([]byte, error) { return nil, inj.err }
 				psLstartOutput = func(context.Context, int) ([]byte, error) { return nil, inj.err }
+				darwinSysctlQueryErrorHook = func(int) error { return inj.err }
 
 				// Live (self + child) -> Ambiguous, MayBeLive=true, Live=false, no errno leak.
 				for _, tc := range []struct {
@@ -2501,10 +2510,12 @@ func TestSubprocessUnixQueryFailuresSentinelOnlyAndQueueSweep(t *testing.T) {
 				origKill := unixKillProbe
 				origLinuxRead := linuxReadProcStat
 				origPS := psLstartOutput
+				origDarwinErrHook := darwinSysctlQueryErrorHook
 				t.Cleanup(func() {
 					unixKillProbe = origKill
 					linuxReadProcStat = origLinuxRead
 					psLstartOutput = origPS
+					darwinSysctlQueryErrorHook = origDarwinErrHook
 				})
 
 				selfPID, selfCreated, err := currentProcessIdentity()
@@ -2671,6 +2682,12 @@ func TestSubprocessUnixQueryFailuresSentinelOnlyAndQueueSweep(t *testing.T) {
 					}
 					return nil, inj.err
 				}
+				darwinSysctlQueryErrorHook = func(pid int) error {
+					if pid == selfPID && !failSelf {
+						return nil
+					}
+					return inj.err
+				}
 
 				// Case A: Global failure (including selfPID!) with dead controls temporarily disabled -> SweepRecovery returns err==nil and 0 launches for uqf-self-w, uqf-self-o, uqf-child-w, uqf-child-o, uqf-perm-w, uqf-perm-o!
 				if _, cerr := ControlItemRecovery("uqf-dead-w", true, false, "pause dead worker for global-self check"); cerr != nil {
@@ -2756,6 +2773,563 @@ func TestSubprocessUnixQueryFailuresSentinelOnlyAndQueueSweep(t *testing.T) {
 					t.Fatalf("%s: SweepQueue failed to unlink genuinely gone harness.json", inj.name)
 				}
 			})
+		}
+	})
+}
+
+func spawnDisposableSleeperPID(t *testing.T) (pid int, reap func()) {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", "exec sleep 60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	stop := func() {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	}
+	t.Cleanup(stop)
+	return cmd.Process.Pid, func() {
+		stop()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if errors.Is(syscall.Kill(cmd.Process.Pid, 0), syscall.ESRCH) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+func TestSubprocessOccupiedSlotConservativeCapacityAcrossAllPaths(t *testing.T) {
+	// Rule: Every live or ambiguously potentially-live worker (via supervisor.json,
+	// admission.json, or an active recovery.json lease when supervisor.json is
+	// absent — including legacy unzoned ps -o lstart= tokens under arbitrary
+	// POSIX TZ offsets like XST5:20:19 and kernel process-query failures such as
+	// ESRCH/ENOENT/EIO/EPERM while kill(pid, 0) confirms the PID is still
+	// present or EPERM) must conservatively hold its single slot across host cap,
+	// class cap, managing-orchestrator concurrent_runs, normal admission, FIFO
+	// queue draining, recovery sweeps/previews, and host capacity reports,
+	// without granting signal authority or double-counting. Reaped/exited PIDs,
+	// proven authoritative PID reuse, malformed records, and settled historical
+	// terminal items must never hold a slot.
+	t.Run("host_cap_and_fifo_across_tagged_legacy_query_and_missing_supervisor_leases", func(t *testing.T) {
+		type occupiedMode struct {
+			name       string
+			darwinMode bool
+			legacyTZ   bool
+			queryErr   error
+			noSupFile  bool
+			wrongBoot  bool
+			admOnly    bool
+		}
+		modes := []occupiedMode{
+			{name: "current_authoritative"},
+			{name: "legacy_ps_lstart_TZ_XST5_20_19", darwinMode: true, legacyTZ: true},
+			{name: "query_failure_ESRCH", queryErr: syscall.ESRCH},
+			{name: "query_failure_ENOENT", queryErr: syscall.ENOENT},
+			{name: "query_failure_EIO", queryErr: syscall.EIO},
+			{name: "query_failure_EPERM", queryErr: syscall.EPERM},
+			{name: "missing_supervisor_lease_authoritative", noSupFile: true},
+			{name: "missing_supervisor_lease_contradictory_boot", noSupFile: true, wrongBoot: true},
+			{name: "missing_supervisor_lease_legacy_TZ_XST5_20_19", darwinMode: true, legacyTZ: true, noSupFile: true},
+			{name: "missing_supervisor_lease_query_ESRCH", queryErr: syscall.ESRCH, noSupFile: true},
+			{name: "ambiguous_admission_only", queryErr: syscall.ESRCH, admOnly: true},
+		}
+
+		for _, tc := range modes {
+			t.Run(tc.name, func(t *testing.T) {
+				setNow, setBoot := setupRecoveryEnv(t, "cap = 1\n[recovery]\nenabled = true\nmax_attempts = 3\n")
+				setBoot("boot-occ-1")
+				start := time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC)
+				now := start.Add(3 * time.Minute)
+				setNow(now)
+
+				origGOOS := processIdentityGOOS
+				origLinuxRead := linuxReadProcStat
+				origPS := psLstartOutput
+				origDarwinHook := darwinSysctlQueryErrorHook
+				t.Cleanup(func() {
+					processIdentityGOOS = origGOOS
+					linuxReadProcStat = origLinuxRead
+					psLstartOutput = origPS
+					darwinSysctlQueryErrorHook = origDarwinHook
+				})
+
+				sleeperPID, reapSleeper := spawnDisposableSleeperPID(t)
+				var occToken, selfToken string
+				selfPID := os.Getpid()
+
+				if tc.darwinMode {
+					processIdentityGOOS = "darwin"
+					// Switch Linux test binary to ps-backed tagged UTC for current identity and XST5:20:19 for legacy lstart.
+					linuxReadProcStat = func(pid int) ([]byte, error) {
+						return origLinuxRead(pid)
+					}
+					cmdPS := exec.Command("ps", "-p", strconv.Itoa(sleeperPID), "-o", "lstart=")
+					cmdPS.Env = append(withoutTerminalEnv(os.Environ()), "LC_ALL=C", "LANG=C", "TZ=XST5:20:19")
+					rawLegacy, err := cmdPS.Output()
+					if err == nil {
+						trimmed := strings.TrimSpace(string(rawLegacy))
+						if _, canon, ok := parseCanonicalLstartProcessCreatedToken(trimmed); ok {
+							occToken = canon
+						}
+					}
+					if occToken == "" {
+						occToken = "Mon Dec 14 11:40:19 2026"
+					}
+					var errSelf error
+					_, selfToken, errSelf = currentProcessIdentity()
+					if errSelf != nil {
+						t.Fatal(errSelf)
+					}
+				} else {
+					var err error
+					occToken, err = processIdentity(sleeperPID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, selfToken, err = currentProcessIdentity()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				occDir := createInterruptedWorkerFixture(t, "occ-holder", start, true)
+				_ = WriteJSON(filepath.Join(occDir, "result.json"), Result{
+					Start: start, End: start.Add(time.Minute), ExitCode: 0, Outcome: OutcomeDone,
+					Branch: "d/occ-holder", SpanID: "1111111111111111",
+				})
+				_ = os.Remove(filepath.Join(occDir, "supervisor.json"))
+				_ = os.Remove(filepath.Join(occDir, "recovery.json"))
+
+				leaseBoot := "boot-occ-1"
+				if tc.wrongBoot {
+					leaseBoot = "boot-occ-0"
+				}
+				switch {
+				case tc.admOnly:
+					writeDeadProcessFileWithToken(t, filepath.Join(occDir, "admission.json"), sleeperPID, occToken)
+				case tc.noSupFile:
+					_ = saveRecoveryRecord(occDir, &RecoveryRecord{
+						Version: 1, Kind: "run", Name: "occ-holder", Status: "active", FirstSeenAt: start,
+						Active: &RecoveryLease{
+							BootID: leaseBoot, PID: sleeperPID, Created: occToken,
+							AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+						},
+					})
+				default:
+					writeDeadProcessFileWithToken(t, filepath.Join(occDir, "supervisor.json"), sleeperPID, occToken)
+				}
+
+				waitingDir := createInterruptedWorkerFixture(t, "occ-waiting", start, false)
+				// Ensure waitingDir's dead PID token matches the active processIdentityGOOS.
+				deadWaitPID := 99991
+				for deadWaitPID == selfPID || deadWaitPID == sleeperPID || !errors.Is(syscall.Kill(deadWaitPID, 0), syscall.ESRCH) {
+					deadWaitPID--
+				}
+				deadTok := testDeadBootToken()
+				writeDeadProcessFileWithToken(t, filepath.Join(waitingDir, "supervisor.json"), deadWaitPID, deadTok)
+				_ = saveRecoveryRecord(waitingDir, &RecoveryRecord{
+					Version: 1, Kind: "run", Name: "occ-waiting", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-occ-0", PID: deadWaitPID, Created: deadTok,
+						AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+					},
+				})
+
+				if tc.queryErr != nil {
+					linuxReadProcStat = func(pid int) ([]byte, error) {
+						if pid == sleeperPID {
+							return nil, tc.queryErr
+						}
+						return origLinuxRead(pid)
+					}
+					psLstartOutput = func(ctx context.Context, pid int) ([]byte, error) {
+						if pid == sleeperPID {
+							return nil, tc.queryErr
+						}
+						return origPS(ctx, pid)
+					}
+					darwinSysctlQueryErrorHook = func(pid int) error {
+						if pid == sleeperPID {
+							return tc.queryErr
+						}
+						return nil
+					}
+				}
+
+				// Verify ambiguous variants withhold signal authority and never kill sleeperPID.
+				if tc.legacyTZ || tc.queryErr != nil {
+					if !tc.noSupFile && !tc.admOnly {
+						supFile := filepath.Join(occDir, "supervisor.json")
+						if processRecordLive(supFile) || !processRecordMayBeLive(supFile) {
+							t.Fatalf("expected ambiguous mayBeLive=true live=false, got live=%v may=%v", processRecordLive(supFile), processRecordMayBeLive(supFile))
+						}
+					}
+					writeDeadProcessFileWithToken(t, filepath.Join(occDir, "harness.json"), sleeperPID, occToken)
+					_ = stopHarness(occDir)
+					_ = interruptHarness(occDir)
+					if err := syscall.Kill(sleeperPID, 0); err != nil {
+						t.Fatalf("signal authority leaked to ambiguous PID %d: %v", sleeperPID, err)
+					}
+					_ = os.Remove(filepath.Join(occDir, "harness.json"))
+				}
+
+				var launches []string
+				runLauncher = func(d, name string) error {
+					launches = append(launches, name)
+					writeDeadProcessFileWithToken(t, filepath.Join(d, "supervisor.json"), selfPID, selfToken)
+					return nil
+				}
+
+				// 1. Host report, SelectHost, show, and LocalActivity all reflect 1 occupied slot, 0 free.
+				lsFull, err := Handle(Request{Action: "list"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if lsFull.Cap != 1 || lsFull.Running != 1 || lsFull.Free != 0 {
+					t.Fatalf("list expected cap=1 running=1 free=0, got cap=%d running=%d free=%d", lsFull.Cap, lsFull.Running, lsFull.Free)
+				}
+				if _, selErr := SelectHost(Config{Hosts: map[string]Host{"local": {Local: true, Cap: 1}}}, map[string]Response{"local": lsFull}); selErr == nil {
+					t.Fatal("SelectHost selected a full host whose slot is occupied")
+				}
+				showOcc, err := Handle(Request{Action: "show", Name: "occ-holder"})
+				if err != nil || !showOcc.Active {
+					t.Fatalf("show occ-holder expected Active=true, got active=%v err=%v", showOcc.Active, err)
+				}
+				actFull, err := LocalActivity()
+				if err != nil || actFull.HeadlessRuns != 1 {
+					t.Fatalf("LocalActivity expected 1 headless run, got %+v err=%v", actFull, err)
+				}
+
+				// 2. PreviewRecovery and repeated SweepRecovery sweeps defer occ-waiting as host full (0 launches).
+				prev, err := PreviewRecovery(context.Background())
+				if err != nil || prev.Recovered != 0 || prev.Deferred != 1 || len(launches) != 0 {
+					t.Fatalf("PreviewRecovery expected 1 deferred and 0 launches, got prev=%+v err=%v launches=%v", prev, err, launches)
+				}
+				rep1, err := SweepRecovery(context.Background())
+				if err != nil || rep1.Recovered != 0 || rep1.Deferred != 1 || len(launches) != 0 {
+					t.Fatalf("sweep 1 launched waiting despite occupied slot: rep=%+v err=%v launches=%v", rep1, err, launches)
+				}
+				setNow(now.Add(time.Minute))
+				rep2, err := SweepRecovery(context.Background())
+				if err != nil || rep2.Recovered != 0 || rep2.Deferred != 1 || len(launches) != 0 {
+					t.Fatalf("sweep 2 launched waiting despite occupied slot: rep=%+v err=%v launches=%v", rep2, err, launches)
+				}
+
+				// 3. Normal start enqueues into .queue, SweepQueue keeps it waiting, and validator/rework refuse as host full.
+				qOrder := "---\nname: occ-queued\nhost: local\nrepo: kit\nbase: main\nharness: codex\n---\nQueued work.\n## Acceptance\n- ok\n"
+				qParsed, qParseErr := Parse(qOrder)
+				if qParseErr != nil {
+					t.Fatal(qParseErr)
+				}
+				qResp, err := Handle(Request{Action: "start", Name: "occ-queued", Order: qOrder, Meta: Meta{Order: qParsed}})
+				if err != nil || !strings.Contains(qResp.Message, "queued occ-queued") || len(launches) != 0 {
+					t.Fatalf("normal start did not enqueue while slot occupied: resp=%+v err=%v launches=%v", qResp, err, launches)
+				}
+				if err := SweepQueue(); err != nil {
+					t.Fatal(err)
+				}
+				qEntries, err := queueEntries()
+				if err != nil || len(qEntries) != 1 || !strings.Contains(qEntries[0].Waiting, "host full") || len(launches) != 0 {
+					t.Fatalf("SweepQueue drained FIFO despite occupied slot: entries=%+v err=%v launches=%v", qEntries, err, launches)
+				}
+				valOrder := qParsed
+				valOrder.Name = "occ-waiting-v1"
+				valReq := Request{
+					Action: "start", Name: "occ-waiting-v1", Order: qOrder,
+					Meta: Meta{Order: valOrder, Parent: "occ-waiting", ParentHostName: "local", Revision: "abc"},
+				}
+				if _, verr := Handle(valReq); verr == nil || !strings.Contains(verr.Error(), "host full") {
+					t.Fatalf("validator start bypassed occupied slot: %v", verr)
+				}
+
+				// Remove queued entry so recovery alone claims the single slot once sleeper is reaped.
+				_ = os.Remove(queuePath("occ-queued"))
+
+				// 4. Reap the disposable sleep child -> slot frees immediately, waiting recovers ONCE, second sweep adds 0 launches.
+				reapSleeper()
+				lsFree, err := Handle(Request{Action: "list"})
+				if err != nil || lsFree.Running != 0 || lsFree.Free != 1 {
+					t.Fatalf("reaped sleeper did not free slot: running=%d free=%d err=%v", lsFree.Running, lsFree.Free, err)
+				}
+				setNow(now.Add(2 * time.Minute))
+				repFree, err := SweepRecovery(context.Background())
+				if err != nil || repFree.Recovered != 1 || strings.Join(launches, ",") != "occ-waiting" {
+					t.Fatalf("expected occ-waiting to recover once after child reaped, got rep=%+v err=%v launches=%v", repFree, err, launches)
+				}
+				setNow(now.Add(3 * time.Minute))
+				repAfter, err := SweepRecovery(context.Background())
+				if err != nil || repAfter.Recovered != 0 || len(launches) != 1 {
+					t.Fatalf("post-recovery sweep added duplicate launch: rep=%+v err=%v launches=%v", repAfter, err, launches)
+				}
+			})
+		}
+	})
+
+	t.Run("class_cap_orchestrator_concurrency_count_once_and_live_orchestrators", func(t *testing.T) {
+		cfg := "cap = 4\n[classes]\ngpu = 1\n[recovery]\nenabled = true\nmax_attempts = 3\n"
+		setNow, setBoot := setupRecoveryEnv(t, cfg)
+		setBoot("boot-occ-shared-1")
+		start := time.Date(2026, 12, 14, 17, 15, 0, 0, time.UTC)
+		now := start.Add(2 * time.Minute)
+		setNow(now)
+
+		origLinuxRead := linuxReadProcStat
+		origPS := psLstartOutput
+		origDarwinHook := darwinSysctlQueryErrorHook
+		origSender := orchestratorNoticeSender
+		orchestratorNoticeSender = func(context.Context, OrchestratorNotice) error { return nil }
+		t.Cleanup(func() {
+			linuxReadProcStat = origLinuxRead
+			psLstartOutput = origPS
+			darwinSysctlQueryErrorHook = origDarwinHook
+			orchestratorNoticeSender = origSender
+		})
+
+		sleeperPID, reapSleeper := spawnDisposableSleeperPID(t)
+		occTok, err := processIdentity(sleeperPID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orchSleeperPID, _ := spawnDisposableSleeperPID(t)
+		orchTok, err := processIdentity(orchSleeperPID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selfPID, selfTok, err := currentProcessIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Apply managing orchestrator with concurrent_runs: 1 covering mgd-occ and mgd-wait.
+		orchSpec := "---\nkind: orchestrator\nname: cap-mgr\ngoal: Manage bounded runs\nmode: loop\nevery: 20m\nuntil: goal\nmax_lifetime: 24h\nharness: codex\nreply: owner\nmanages:\n  runs: {names: [mgd-occ, mgd-wait, mgd-new]}\n  repos: [kit]\nauthority: [dispatch, rework, retry, say]\nbudget: {concurrent_runs: 1, runs_per_day: 10}\n---\nManage.\n"
+		if _, err := ApplyOrchestrator(orchSpec, false); err != nil {
+			t.Fatal(err)
+		}
+		orchDir := OrchestratorDir("cap-mgr")
+		_ = os.Remove(filepath.Join(orchDir, "supervisor.json"))
+		_ = saveRecoveryRecord(orchDir, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "cap-mgr", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-occ-shared-1", PID: orchSleeperPID, Created: orchTok,
+				AttemptStart: start, Phase: "waiting", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// Occupied run mgd-occ in class gpu with BOTH supervisor.json, admission.json, AND Active lease (tests count-once too!).
+		occDir := createInterruptedWorkerFixture(t, "mgd-occ", start, true)
+		var occMeta Meta
+		_ = readJSON(filepath.Join(occDir, "meta.json"), &occMeta)
+		occMeta.Class = "gpu"
+		_ = WriteJSON(filepath.Join(occDir, "meta.json"), occMeta)
+		_ = WriteJSON(filepath.Join(occDir, "result.json"), Result{
+			Start: start, End: start.Add(time.Minute), ExitCode: 0, Outcome: OutcomeDone,
+			Branch: "d/mgd-occ", SpanID: "1111111111111111",
+		})
+		writeDeadProcessFileWithToken(t, filepath.Join(occDir, "supervisor.json"), sleeperPID, occTok)
+		writeDeadProcessFileWithToken(t, filepath.Join(occDir, "admission.json"), sleeperPID, occTok)
+		_ = saveRecoveryRecord(occDir, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "mgd-occ", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-occ-shared-1", PID: sleeperPID, Created: occTok,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+
+		// Waiting gpu worker (unmanaged) + waiting cpu worker (managed by cap-mgr).
+		gpuWaitDir := createInterruptedWorkerFixture(t, "gpu-wait", start, false)
+		var gwMeta Meta
+		_ = readJSON(filepath.Join(gpuWaitDir, "meta.json"), &gwMeta)
+		gwMeta.Class = "gpu"
+		_ = WriteJSON(filepath.Join(gpuWaitDir, "meta.json"), gwMeta)
+
+		mgdWaitDir := createInterruptedWorkerFixture(t, "mgd-wait", start, false)
+		_ = mgdWaitDir
+
+		// Inject ESRCH query failure on both live sleeper PIDs while kill(pid, 0) succeeds.
+		linuxReadProcStat = func(pid int) ([]byte, error) {
+			if pid == sleeperPID || pid == orchSleeperPID {
+				return nil, syscall.ESRCH
+			}
+			return origLinuxRead(pid)
+		}
+		psLstartOutput = func(ctx context.Context, pid int) ([]byte, error) {
+			if pid == sleeperPID || pid == orchSleeperPID {
+				return nil, syscall.ESRCH
+			}
+			return origPS(ctx, pid)
+		}
+		darwinSysctlQueryErrorHook = func(pid int) error {
+			if pid == sleeperPID || pid == orchSleeperPID {
+				return syscall.ESRCH
+			}
+			return nil
+		}
+
+		// Verify count-once: mgd-occ has 3 ambiguous records + orchestrator has 1 ambiguous lease -> Running == 1, Orchestrators == 1.
+		occMap, err := occupiedRuns()
+		if err != nil || len(occMap) != 1 || !occMap["mgd-occ"] {
+			t.Fatalf("expected mgd-occ counted exactly once in occupiedRuns, got %v err=%v", occMap, err)
+		}
+		ls, err := Handle(Request{Action: "list"})
+		if err != nil || ls.Running != 1 || ls.Free != 3 || ls.Orchestrators != 1 {
+			t.Fatalf("expected running=1 free=3 orchestrators=1, got running=%d free=%d orch=%d err=%v", ls.Running, ls.Free, ls.Orchestrators, err)
+		}
+
+		// Class reservation probe and orchestrator concurrent_runs admission both refuse while mgd-occ occupies the slot.
+		gpuProbeOrder := "---\nname: probe-gpu\nhost: local\nrepo: kit\nclass: gpu\nharness: codex\n---\nProbe.\n## Acceptance\n- ok\n"
+		if _, cerr := Handle(Request{Action: "start", Name: "probe-gpu", Order: gpuProbeOrder, AdmissionOnly: true, ReserveClass: true}); !errors.Is(cerr, errClassFull) {
+			t.Fatalf("reserveClassSlot bypassed ambiguous occupied class slot: %v", cerr)
+		}
+		mgdNewOrder := "---\nname: mgd-new\nhost: local\nrepo: kit\nharness: codex\n---\nManaged new.\n## Acceptance\n- ok\n"
+		mgdParsed, mgdParseErr := Parse(mgdNewOrder)
+		if mgdParseErr != nil {
+			t.Fatal(mgdParseErr)
+		}
+		if _, merr := Handle(Request{Action: "start", Name: "mgd-new", Order: mgdNewOrder, Meta: Meta{Order: mgdParsed}, Orchestrator: "cap-mgr"}); merr == nil || !strings.Contains(merr.Error(), "concurrent_runs budget exhausted") {
+			t.Fatalf("orchestrator admission bypassed ambiguous occupied concurrent_runs slot: %v", merr)
+		}
+		inv := map[string]Response{"local": ls}
+		loadedSpec, _ := LoadOrchestrator("cap-mgr")
+		if oerr := reserveOrchestratorInventoryCounts(loadedSpec, inv); oerr == nil || !strings.Contains(oerr.Error(), "concurrent_runs budget exhausted") {
+			t.Fatalf("owner inventory concurrent_runs bypassed ambiguous occupied worker: %v", oerr)
+		}
+
+		var launches []string
+		runLauncher = func(d, name string) error {
+			launches = append(launches, name)
+			writeDeadProcessFileWithToken(t, filepath.Join(d, "supervisor.json"), selfPID, selfTok)
+			return nil
+		}
+
+		// SweepRecovery defers BOTH gpu-wait (class gpu full) and mgd-wait (managing orchestrator concurrent_runs full)!
+		rep1, err := SweepRecovery(context.Background())
+		if err != nil || rep1.Recovered != 0 || rep1.Deferred != 2 || len(launches) != 0 {
+			t.Fatalf("expected both gpu-wait and mgd-wait deferred while mgd-occ occupied, got rep=%+v err=%v launches=%v", rep1, err, launches)
+		}
+
+		// Reaping sleeperPID frees BOTH the gpu class slot and cap-mgr's concurrent_runs slot -> both recover once!
+		reapSleeper()
+		setNow(now.Add(time.Minute))
+		rep2, err := SweepRecovery(context.Background())
+		if err != nil || rep2.Recovered != 2 || len(launches) != 2 {
+			t.Fatalf("expected gpu-wait and mgd-wait to recover once after slot freed, got rep=%+v err=%v launches=%v", rep2, err, launches)
+		}
+	})
+
+	t.Run("genuine_pid_reuse_dead_malformed_and_settled_historical_items_never_occupy_slot", func(t *testing.T) {
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 1\n[recovery]\nenabled = true\nmax_attempts = 3\n")
+		setBoot("boot-occ-clean-1")
+		start := time.Date(2026, 12, 14, 17, 30, 0, 0, time.UTC)
+		now := start.Add(5 * time.Minute)
+		setNow(now)
+
+		sleeperPID, _ := spawnDisposableSleeperPID(t)
+		actualSleeperTok, err := processIdentity(sleeperPID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reusedTok := testDeadBootToken()
+		if processCreatedTokensEqual(reusedTok, actualSleeperTok) {
+			reusedTok = testAltDeadBootToken()
+		}
+		selfPID, selfTok, err := currentProcessIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadPID := 99991
+		for deadPID == selfPID || deadPID == sleeperPID || !errors.Is(syscall.Kill(deadPID, 0), syscall.ESRCH) {
+			deadPID--
+		}
+
+		// 1. Genuine PID reuse on live sleeperPID (with supervisor.json AND with missing supervisor.json + Active lease).
+		reuseSup := createInterruptedWorkerFixture(t, "hist-reuse-sup", start, true)
+		_ = WriteJSON(filepath.Join(reuseSup, "result.json"), Result{Start: start, End: start.Add(time.Minute), ExitCode: 1, Branch: "d/hist-reuse-sup", SpanID: "1111111111111111"})
+		writeDeadProcessFileWithToken(t, filepath.Join(reuseSup, "supervisor.json"), sleeperPID, reusedTok)
+
+		reuseLease := createInterruptedWorkerFixture(t, "hist-reuse-lease", start, true)
+		_ = os.Remove(filepath.Join(reuseLease, "supervisor.json"))
+		_ = WriteJSON(filepath.Join(reuseLease, "result.json"), Result{Start: start, End: start.Add(time.Minute), ExitCode: 1, Branch: "d/hist-reuse-lease", SpanID: "1111111111111111"})
+		_ = saveRecoveryRecord(reuseLease, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "hist-reuse-lease", Status: "skipped", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-occ-clean-0", PID: sleeperPID, Created: reusedTok,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+
+		// 2. Dead reaped child control.
+		reapedChildPID, reapNow := spawnDisposableSleeperPID(t)
+		reapedTok, err := processIdentity(reapedChildPID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reapNow()
+		deadCtrl := createInterruptedWorkerFixture(t, "hist-dead-ctrl", start, true)
+		_ = WriteJSON(filepath.Join(deadCtrl, "result.json"), Result{Start: start, End: start.Add(time.Minute), ExitCode: 1, Branch: "d/hist-dead-ctrl", SpanID: "1111111111111111"})
+		writeDeadProcessFileWithToken(t, filepath.Join(deadCtrl, "supervisor.json"), reapedChildPID, reapedTok)
+
+		// 3. Malformed supervisor.json and malformed lease token on live sleeperPID (blocks self launch, MUST NOT steal global capacity slot!).
+		malSup := createInterruptedWorkerFixture(t, "hist-mal-sup", start, true)
+		_ = os.WriteFile(filepath.Join(malSup, "supervisor.json"), []byte("{\n"), 0600)
+
+		malLease := createInterruptedWorkerFixture(t, "hist-mal-lease", start, true)
+		_ = os.Remove(filepath.Join(malLease, "supervisor.json"))
+		_ = saveRecoveryRecord(malLease, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "hist-mal-lease", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-occ-clean-1", PID: sleeperPID, Created: "!",
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+
+		// 4. Settled historical closed & stopped+ended items even if an ambiguous query failure hits sleeperPID.
+		closedHist := createInterruptedWorkerFixture(t, "hist-closed", start, true)
+		_ = WriteJSON(filepath.Join(closedHist, "result.json"), Result{
+			Start: start, End: start.Add(time.Minute), ExitCode: 1, Branch: "d/hist-closed", SpanID: "1111111111111111",
+			ClosedAt: start.Add(2 * time.Minute), ClosedBy: "local:hev", ClosedReason: "historical",
+		})
+		writeDeadProcessFileWithToken(t, filepath.Join(closedHist, "supervisor.json"), deadPID, reusedTok)
+
+		// 5. One eligible interrupted waiting worker -> MUST get the single cap=1 slot and launch once!
+		eligible := createInterruptedWorkerFixture(t, "eligible-waiter", start, false)
+		writeDeadProcessFileWithToken(t, filepath.Join(eligible, "supervisor.json"), deadPID, reusedTok)
+		_ = saveRecoveryRecord(eligible, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "eligible-waiter", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-occ-clean-0", PID: deadPID, Created: reusedTok,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+
+		occ, err := occupiedRuns()
+		if err != nil || len(occ) != 0 {
+			t.Fatalf("expected 0 occupied slots from reused/dead/malformed/closed items, got %v err=%v", occ, err)
+		}
+
+		var launches []string
+		runLauncher = func(d, name string) error {
+			launches = append(launches, name)
+			writeDeadProcessFileWithToken(t, filepath.Join(d, "supervisor.json"), selfPID, selfTok)
+			return nil
+		}
+
+		rep1, err := SweepRecovery(context.Background())
+		if err != nil || rep1.Recovered != 1 || strings.Join(launches, ",") != "eligible-waiter" {
+			t.Fatalf("expected eligible-waiter to recover once with cap=1, got rep=%+v err=%v launches=%v", rep1, err, launches)
+		}
+		if err := syscall.Kill(sleeperPID, 0); err != nil {
+			t.Fatalf("reused live sleeperPID %d was harmed: %v", sleeperPID, err)
 		}
 	})
 }

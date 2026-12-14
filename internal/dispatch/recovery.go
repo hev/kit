@@ -701,6 +701,166 @@ func recoveryRecordBlocksLaunch(dir string) bool {
 	return blocked
 }
 
+func inspectRecoveryLeaseLiveness(l *RecoveryLease) processRecordState {
+	if l == nil {
+		return processRecordAbsent
+	}
+	if !validRecoveryLeaseStruct(l) {
+		return processRecordMalformed
+	}
+	return inspectProcessIdentity(l.PID, l.Created)
+}
+
+// activeRecoveryLeaseOccupies reports whether dir's recovery.json carries an
+// active supervisor lease whose process is confirmed live or conservatively
+// potentially live (ambiguous). Once a prior sweep has confirmed the lease PID
+// dead (recording Bound evidence or terminal skipped/exhausted status), only an
+// authoritative kernel identity match counts, preventing historical dead items
+// from reclaiming capacity if the OS later recycles the PID under a query error.
+func activeRecoveryLeaseOccupies(dir string) bool {
+	rec, hasRec, err := loadRecoveryRecordState(dir, "", "")
+	if err != nil || !hasRec || rec.Active == nil {
+		return false
+	}
+	switch inspectRecoveryLeaseLiveness(rec.Active) {
+	case processRecordLiveNow:
+		return true
+	case processRecordAmbiguous:
+		return rec.Bound == nil && rec.Status != "skipped" && rec.Status != "exhausted"
+	default:
+		return false
+	}
+}
+
+func workerSettledTerminalRecord(dir string) bool {
+	var m Meta
+	if readJSON(filepath.Join(dir, "meta.json"), &m) == nil && m.Forward != nil {
+		return true
+	}
+	var r Result
+	if readJSON(filepath.Join(dir, "result.json"), &r) != nil {
+		return false
+	}
+	if r.Closed() || r.SupersededBy != "" || r.AdmissionFailed {
+		return true
+	}
+	if !r.LaunchUnconfirmed && strings.HasPrefix(r.Error, "supervisor did not confirm launch") {
+		return true
+	}
+	if exists(filepath.Join(dir, "stop")) && r.Stopped && !r.End.IsZero() {
+		return true
+	}
+	return false
+}
+
+// workerOccupiesSlot reports whether a local worker run directory holds a
+// host, class, or orchestrator concurrency slot: confirmed-live admission or
+// supervisor records, confirmed-live active leases when supervisor.json is
+// absent, or conservatively potentially-live (ambiguous) admission, supervisor,
+// or active lease processes on non-settled items. Malformed, dead, and proven
+// PID-reused records never hold a slot, and no signal authority is granted.
+func workerOccupiesSlot(dir string) bool {
+	admPath := filepath.Join(dir, "admission.json")
+	supPath := filepath.Join(dir, "supervisor.json")
+	if processRecordLive(admPath) || supervisorLive(dir) {
+		return true
+	}
+	rec, hasRec, recErr := loadRecoveryRecordState(dir, "", "")
+	var leaseState processRecordState
+	if recErr == nil && hasRec && rec.Active != nil {
+		leaseState = inspectRecoveryLeaseLiveness(rec.Active)
+		if leaseState == processRecordLiveNow {
+			return true
+		}
+	}
+	ambiguous := processRecordMayBeLive(admPath) || processRecordMayBeLive(supPath) ||
+		(leaseState == processRecordAmbiguous && rec.Bound == nil && rec.Status != "skipped" && rec.Status != "exhausted")
+	if !ambiguous {
+		return false
+	}
+	return !workerSettledTerminalRecord(dir)
+}
+
+func workerSupervisorMayOccupy(dir string) bool {
+	supPath := filepath.Join(dir, "supervisor.json")
+	if supervisorLive(dir) {
+		return true
+	}
+	rec, hasRec, recErr := loadRecoveryRecordState(dir, "", "")
+	var leaseState processRecordState
+	if recErr == nil && hasRec && rec.Active != nil {
+		leaseState = inspectRecoveryLeaseLiveness(rec.Active)
+		if leaseState == processRecordLiveNow {
+			return true
+		}
+	}
+	ambiguous := processRecordMayBeLive(supPath) ||
+		(leaseState == processRecordAmbiguous && rec.Bound == nil && rec.Status != "skipped" && rec.Status != "exhausted")
+	if !ambiguous {
+		return false
+	}
+	return !workerSettledTerminalRecord(dir)
+}
+
+func orchestratorOccupiesSupervisor(dir string) bool {
+	supPath := filepath.Join(dir, "supervisor.json")
+	if supervisorLive(dir) {
+		return true
+	}
+	rec, hasRec, recErr := loadRecoveryRecordState(dir, "", "")
+	var leaseState processRecordState
+	if recErr == nil && hasRec && rec.Active != nil {
+		leaseState = inspectRecoveryLeaseLiveness(rec.Active)
+		if leaseState == processRecordLiveNow {
+			return true
+		}
+	}
+	ambiguous := processRecordMayBeLive(supPath) ||
+		(leaseState == processRecordAmbiguous && rec.Bound == nil && rec.Status != "skipped" && rec.Status != "exhausted")
+	if !ambiguous {
+		return false
+	}
+	if exists(filepath.Join(dir, "scope-owner.json")) {
+		return false
+	}
+	var st OrchestratorState
+	if readJSON(filepath.Join(dir, "state.json"), &st) == nil {
+		if st.State == "complete" || st.State == "handed-off" || (st.State == "stopped" && exists(filepath.Join(dir, "stop"))) {
+			return false
+		}
+	}
+	return true
+}
+
+// occupiedRuns returns every local worker run that currently holds a host,
+// class, or orchestrator concurrency slot. Each run name is recorded at most
+// once regardless of how many process or lease records it carries.
+func occupiedRuns() (map[string]bool, error) {
+	occupied, err := liveNames()
+	if err != nil {
+		return nil, err
+	}
+	if err := addReservations(occupied); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	dirs, err := os.ReadDir(Root())
+	if os.IsNotExist(err) {
+		return occupied, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range dirs {
+		if !d.IsDir() || orchestratorStateDir(d.Name()) || occupied[d.Name()] {
+			continue
+		}
+		if workerOccupiesSlot(filepath.Join(Root(), d.Name())) {
+			occupied[d.Name()] = true
+		}
+	}
+	return occupied, nil
+}
+
 func recoveryRecordPath(dir string) string { return filepath.Join(dir, recoveryFile) }
 
 func loadRecoveryRecordState(dir, expectedKind, expectedName string) (RecoveryRecord, bool, error) {
@@ -4406,6 +4566,30 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 	}
 
 	if dryRun {
+		occupied, occErr := occupiedRuns()
+		if occErr != nil {
+			return item, occErr
+		}
+		if occupied[name] {
+			item.Action, item.Reason = "skipped", "run already live"
+			return item, nil
+		}
+		if capErr := CheckCap(len(occupied), policy.Cap); capErr != nil {
+			item.Action, item.Attempt, item.Reason = "deferred", rec.Attempts+1, scrubRecoveryReason(capErr.Error(), dir)
+			return item, nil
+		}
+		if classErr := admitClass(policy.Classes, m.Class, name, occupied); classErr != nil {
+			item.Action, item.Attempt, item.Reason = "deferred", rec.Attempts+1, scrubRecoveryReason(classErr.Error(), dir)
+			return item, nil
+		}
+		if def, skip := checkManagingOrchestratorConcurrency(m, occupied); def != "" || skip != "" {
+			if skip != "" {
+				item.Action, item.Reason = "skipped", scrubRecoveryReason(skip, dir)
+			} else {
+				item.Action, item.Attempt, item.Reason = "deferred", rec.Attempts+1, scrubRecoveryReason(def, dir)
+			}
+			return item, nil
+		}
 		desc := "would recover worker preserving worktree, order, inbox, ownership, and remaining budget"
 		if processRecordLive(hPath) {
 			desc += " after reaping orphaned live harness"
@@ -4767,26 +4951,23 @@ func recoverWorkerWithBoundLocked(name, dir, interruptionKey string, expectedBou
 		return out, nil
 	}
 
-	live, err := liveNames()
+	occupied, err := occupiedRuns()
 	if err != nil {
 		return out, err
 	}
-	if err := addReservations(live); err != nil {
-		return out, err
-	}
-	if live[name] {
+	if occupied[name] {
 		out.skippedReason = "run already live"
 		return out, nil
 	}
-	if err := CheckCap(len(live), policy.Cap); err != nil {
+	if err := CheckCap(len(occupied), policy.Cap); err != nil {
 		out.deferredReason = err.Error()
 		return out, nil
 	}
-	if err := admitClass(policy.Classes, m.Class, name, live); err != nil {
+	if err := admitClass(policy.Classes, m.Class, name, occupied); err != nil {
 		out.deferredReason = err.Error()
 		return out, nil
 	}
-	if def, skip := checkManagingOrchestratorConcurrency(m, live); def != "" || skip != "" {
+	if def, skip := checkManagingOrchestratorConcurrency(m, occupied); def != "" || skip != "" {
 		out.deferredReason, out.skippedReason = def, skip
 		return out, nil
 	}

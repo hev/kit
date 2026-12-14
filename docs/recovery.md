@@ -163,6 +163,19 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      `ESRCH`/exited legacy PIDs and proven PID reuse across distinct authoritative
      creation tokens (including subsecond reuse within the same second on macOS)
      are recognized as dead and allowed to recover once.
+   - **Conservative slot occupancy across shared capacity paths**: Ambiguously
+     potentially-live workers (`supervisor.json`, `admission.json`, or an active
+     `recovery.json` lease when `supervisor.json` is absent — such as a present
+     macOS/BSD PID holding an unzoned legacy `ps -o lstart=` token or encountering
+     a transient kernel process-query failure while `kill(pid, 0)` succeeds or
+     returns `EPERM`) retain their capacity reservation (counted at most once per
+     run, without granting signal authority) across host `cap`, `[classes]` caps,
+     managing-orchestrator `concurrent_runs`, normal admission, FIFO `.queue`
+     draining, `SweepRecovery` / `--dry-run`, and host capacity reports
+     (`Running`/`Free`, `LiveOrchestrators`, `LocalActivity`). Reaped/exited PIDs,
+     proven authoritative PID reuse, malformed records, and settled historical
+     terminal records release occupancy immediately so dead historical items never
+     wedge capacity.
    - When a leased mid-round supervisor is confirmed dead in **both** kernel lease
      inspection and matching dead `supervisor.json`, and its child `harness.json` is
      still live, live recovery reaps the orphaned harness process tree and waits for

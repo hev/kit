@@ -441,6 +441,9 @@ func orchestratorBusy(name string) error {
 			return fmt.Errorf("stop orchestrator before applying changes: %s names a process that may still be running; run hev orchestrate stop %s first", record, name)
 		}
 	}
+	if activeRecoveryLeaseOccupies(dir) {
+		return fmt.Errorf("stop orchestrator before applying changes: recovery.json names a leased supervisor process that may still be running; run hev orchestrate stop %s first", name)
+	}
 	return nil
 }
 
@@ -474,6 +477,9 @@ func LaunchOrchestrator(name string) error {
 		var p pidRecord
 		_ = readJSON(record, &p)
 		return fmt.Errorf("not starting a second supervisor: %s names process %d, which may still be running but cannot be queried from this session; run hev orchestrate stop %s, or delete %s if that process is not a hev supervisor", record, p.PID, name, record)
+	}
+	if activeRecoveryLeaseOccupies(dir) {
+		return fmt.Errorf("not starting a second supervisor: recovery.json names a leased supervisor process for %s that may still be running; run hev orchestrate stop %s first", name, name)
 	}
 	exe, e := os.Executable()
 	if e != nil {
