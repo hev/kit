@@ -94,9 +94,17 @@ func plan(home, root, pin string, c Config) (map[string]string, error) {
 			continue
 		}
 		if c.Role == "host" {
-			if _, e = os.Stat(filepath.Join(src, "boh", "SKILL.md")); e == nil {
-				src = filepath.Join(src, "boh")
-				from = filepath.Join(from, "boh")
+			// Select before filtering so an excluded worker variant never
+			// falls through to older instructions.
+			for _, variant := range []string{"worker", "boh"} {
+				if _, err := os.Stat(filepath.Join(src, variant, "SKILL.md")); os.IsNotExist(err) {
+					continue
+				} else if err != nil {
+					return nil, fmt.Errorf("could not inspect %s skill variant", variant)
+				}
+				src = filepath.Join(src, variant)
+				from = filepath.Join(from, variant)
+				break
 			}
 		}
 		m, e := metadata(filepath.Join(src, "SKILL.md"))

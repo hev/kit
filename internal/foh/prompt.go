@@ -29,7 +29,7 @@ first-class hev tools over shelling out to hev:
   with the user before sending. Once sent, this harness watches the run
   automatically and wakes you when it finishes.
 - hev_peers: see, read and message other live agents.
-- hev_steer: steer a BOH dispatch run or orchestrator (note, urgent, halt, redirect) with receipts.
+- hev_steer: steer a dispatch run or orchestrator (note, urgent, halt, redirect) with receipts.
 - hev_board: search, read and post shared findings.
 - hev_traces: search past sessions and usage stats.
 Use hev_board and hev_traces to retrieve shared workspace context when relevant.

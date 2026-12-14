@@ -21,6 +21,8 @@ func TestResolveRole(t *testing.T) {
 		{"o-train", "", "boh"},
 		{"o-train", "orchestrator", "boh"}, // hev's orchestrator launcher tag
 		{"shell", "boh", "boh"},
+		{"shell", "worker", "boh"},
+		{"shell", "coordinator", "foh"},
 		// foh: only the explicit tag.
 		{"foh-kit-5", "foh", "foh"},
 		{"d-run", "foh", "foh"},
@@ -46,7 +48,7 @@ func TestResolveRole(t *testing.T) {
 			t.Errorf("resolveRole(%q, %q) = %q, want %q", tt.session, tt.tag, got, tt.want)
 		}
 	}
-	for role, want := range map[string]bool{"foh": true, "local": true, "boh": true, "": true, "offline": false, "orchestrator": false, "BOH": false} {
+	for role, want := range map[string]bool{"coordinator": true, "worker": true, "foh": true, "local": true, "boh": true, "": true, "offline": false, "orchestrator": false, "BOH": false} {
 		if participates(role) != want {
 			t.Errorf("participates(%q) = %v", role, !want)
 		}
@@ -101,7 +103,7 @@ func TestUntaggedRoleConfig(t *testing.T) {
 	expect(str("local"), "local") // the environment overrides the file
 	expect(str(" offline "), "offline")
 	// Refused: anything else, including roles that untagged sessions can't take.
-	for _, bad := range []string{"boh", "foh", "Local", "", "s3cr3t"} {
+	for _, bad := range []string{"boh", "foh", "worker", "coordinator", "Local", "", "s3cr3t"} {
 		write("[peers]\nuntagged_role = \"" + bad + "\"\n")
 		refused(nil, `[peers] untagged_role must be "local" or "offline"`)
 		refused(str(bad), untaggedRoleEnv+` must be "local" or "offline"`)
@@ -110,4 +112,12 @@ func TestUntaggedRoleConfig(t *testing.T) {
 	refused(nil, "untagged_role must be a string")
 	write("[peers]\nuntagged_role = \"s3cr3t\n")
 	refused(nil, "invalid peers configuration at line 2")
+}
+
+func TestRemoteRoleLabelsPreserveSessionText(t *testing.T) {
+	input := "mini/foh-kit  (FOH)\n  “(BOH) work”  (BOH, inbox)\nmini/BOH  (WORKER)\n"
+	want := "mini/foh-kit  (COORDINATOR)\n  “(BOH) work”  (WORKER, inbox)\nmini/BOH  (WORKER)\n"
+	if got := remoteRoleLabels(input); got != want {
+		t.Fatalf("remote listing %q", got)
+	}
 }

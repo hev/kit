@@ -125,7 +125,7 @@ const (
 	maxResponseBytes      = 32 << 20
 )
 
-// Client is a streaming client for the FOH inference gateway.
+// Client is a streaming client for the hev kit inference gateway.
 type Client struct {
 	BaseURL string
 	APIKey  string
@@ -556,7 +556,7 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 		req.Model = DefaultModel
 	}
 	if !validGatewayModel(req.Model) {
-		return ChatResult{}, errors.New("unsupported FOH model")
+		return ChatResult{}, errors.New("unsupported hev kit model")
 	}
 	if err := validateEffort(req.ReasoningEffort); err != nil {
 		return ChatResult{}, err

@@ -42,13 +42,35 @@ type Row struct {
 
 var peerRoles = []string{"foh", "local", "boh", "offline"}
 
-// peerRole is how a row's role reads in listings. Rows carry a resolved role
+// WireRole keeps tmux tags and JSON readable by older peers. Preserve unknown
+// tags so they cannot acquire participation through a default.
+func WireRole(role string) string {
+	switch role {
+	case "coordinator":
+		return "foh"
+	case "worker":
+		return "boh"
+	}
+	return role
+}
+
+func roleLabel(role string) string {
+	switch role {
+	case "foh":
+		return "coordinator"
+	case "boh":
+		return "worker"
+	}
+	return role
+}
+
+// Rows carry a resolved role
 // (see resolveRole); an empty one is only seen in another host's old snapshot.
 func peerRole(role string) string {
 	if role == "" {
 		return "local"
 	}
-	return role
+	return WireRole(role)
 }
 
 func participates(role string) bool {
@@ -57,16 +79,17 @@ func participates(role string) bool {
 }
 
 // factorySession is a session hev runs for factory work: a dispatch run or an
-// orchestrator. Only these, managed runners and explicit tags are boh.
+// orchestrator. Only these, managed runners and explicit tags are workers.
 func factorySession(session string) bool {
 	return dispatchRun(session) != "" || strings.HasPrefix(session, "o-") && len(session) > 2
 }
 
 // resolveRole is a tmux session's role from its @peers-role tag. A known tag
-// wins; factory sessions are boh; anything else untagged takes the configured
+// wins; factory sessions are workers; anything else untagged takes the configured
 // untagged role (local unless [peers] untagged_role says offline). An unknown
 // tag never participates.
 func (p *P) resolveRole(session, tag string) string {
+	tag = WireRole(tag)
 	switch {
 	case contains(peerRoles, tag):
 		return tag

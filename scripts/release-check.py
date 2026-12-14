@@ -301,8 +301,8 @@ def preflight(version: str, args) -> Table:
     if args.draft:
         draft_check(t, version, head)
     t.add("manual", "browser validation pass (hev validate NAME, then hev dispatch show NAME)", "TODO",
-          "not automated; FOH runs it and records the verdict on the draft PR")
-    t.add("manual", "bundled skills reviewed for public content and shipped commands", "TODO", "FOH reads skills/*/SKILL.md diff since the last tag")
+          "not automated; the coordinator runs it and records the verdict on the draft PR")
+    t.add("manual", "bundled skills reviewed for public content and shipped commands", "TODO", "the coordinator reads skills/*/SKILL.md diff since the last tag")
     return t
 
 

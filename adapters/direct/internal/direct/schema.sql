@@ -77,7 +77,7 @@ BEGIN
    END IF;
   ELSE
    -- Execution publication is authorized by the immutable node/incarnation,
-   -- independently of the FOH lease. Never grant it an order mutation.
+   -- independently of the coordinator lease. Never grant it an order mutation.
    SELECT * INTO STRICT r FROM hev_03.runs WHERE id=p->>'run' AND order_id=o.id FOR UPDATE;
    IF r.node_id IS DISTINCT FROM p->>'node' OR r.incarnation IS DISTINCT FROM p->>'incarnation' THEN RAISE EXCEPTION 'execution identity mismatch'; END IF;
    IF p_action='start' THEN

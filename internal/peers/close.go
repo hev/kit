@@ -196,20 +196,20 @@ type closeDelivery struct {
 }
 
 func (e *Engine) closeHandoffs(ctx context.Context, targets []closeTarget, scope compat.Scope, result *CloseResult) {
-	foh := map[string]bool{}
+	coordinators := map[string]bool{}
 	for _, s := range targets {
-		if s.role == "foh" || s.role == "operator" {
-			foh[s.name] = true
+		if compat.WireRole(s.role) == "foh" || s.role == "operator" {
+			coordinators[s.name] = true
 		}
 	}
-	if len(foh) == 0 {
+	if len(coordinators) == 0 {
 		return
 	}
 	query, cancel := context.WithTimeout(ctx, closeTimeout)
-	panes, err := e.listPanes(query, false, foh)
+	panes, err := e.listPanes(query, false, coordinators)
 	cancel()
 	if err != nil {
-		result.Warnings = append(result.Warnings, "could not inspect FOH panes for handoff")
+		result.Warnings = append(result.Warnings, "could not inspect coordinator panes for handoff")
 		return
 	}
 	selected := map[string]Peer{}
@@ -317,7 +317,7 @@ func (e *Engine) closeHandoffs(ctx context.Context, targets []closeTarget, scope
 			note, err := e.closeNote(ctx, s, selected[s.name], cfg)
 			notes[d.target] = note
 			if err != nil {
-				result.Warnings = append(result.Warnings, fmt.Sprintf("%s: could not capture FOH pane for handoff", s.name))
+				result.Warnings = append(result.Warnings, fmt.Sprintf("%s: could not capture coordinator pane for handoff", s.name))
 			}
 		}
 	}
@@ -408,7 +408,7 @@ func (e *Engine) closeNote(ctx context.Context, s closeTarget, p Peer, cfg hevdn
 	query, cancel := context.WithTimeout(ctx, closeTimeout)
 	defer cancel()
 	screen, err := e.tmux(query, "capture-pane", "-p", "-S", "-40", "-t", p.Pane)
-	note := fmt.Sprintf("[owner-closed] FOH session %s/%s is closing. Hold replies in checkpoint.md for the next table.\n", e.Host, s.name)
+	note := fmt.Sprintf("[owner-closed] coordinator session %s/%s is closing. Hold replies in checkpoint.md for the next coordinator.\n", e.Host, s.name)
 	if id := e.closeTranscriptID(query, p); id != "" {
 		note += "Transcript session ID: " + id + "\n"
 	}

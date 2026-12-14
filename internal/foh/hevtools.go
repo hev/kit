@@ -140,7 +140,7 @@ var hevToolDefs = []struct {
 				return argv, order, err
 			}},
 		}},
-	{"hev_peers", "See and message live agent sessions: ls, read TARGET (last lines of its pane), send TARGET MESSAGE. Use the short session name (e.g. foh-kit-7) for local peers on this machine, and HOST/SESSION only for remote hosts.",
+	{"hev_peers", "See and message live agent sessions: ls, read TARGET (last lines of its pane), send TARGET MESSAGE. Use the short session name (e.g. kit-2) for local peers on this machine, and HOST/SESSION only for remote hosts.",
 		`{"type":"object","properties":{"action":{"type":"string","enum":["ls","read","send"]},"target":{"type":"string"},"message":{"type":"string"},"lines":{"type":"integer"}},"required":["action"]}`,
 		map[string]hevAction{
 			"ls": {func(hevArgs) ([]string, string, error) { return []string{"peers", "ls", "--json"}, "", nil }},
@@ -158,7 +158,7 @@ var hevToolDefs = []struct {
 				return []string{"peers", "send", a.Target, "-"}, a.Message, need("message", a.Message)
 			}},
 		}},
-	{"hev_steer", "Steer a BOH dispatch run or orchestrator (o-NAME): send TARGET MESSAGE with optional level (note, urgent, halt, redirect), or ls TARGET for receipts.",
+	{"hev_steer", "Steer a dispatch run or orchestrator (o-NAME): send TARGET MESSAGE with optional level (note, urgent, halt, redirect), or ls TARGET for receipts.",
 		`{"type":"object","properties":{"action":{"type":"string","enum":["send","ls"]},"target":{"type":"string"},"message":{"type":"string"},"level":{"type":"string","enum":["note","urgent","halt","redirect"]}},"required":["action"]}`,
 		map[string]hevAction{
 			"send": {func(a hevArgs) ([]string, string, error) {

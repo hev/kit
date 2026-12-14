@@ -891,7 +891,7 @@ func deferSourceRound(st *OrchestratorState, reason string) error {
 	return fmt.Errorf("%w: %s", ErrSourceDeferred, reason)
 }
 
-// withoutTerminalEnv drops the caller's tmux client identity. Back-of-house
+// withoutTerminalEnv drops the caller's tmux client identity. Headless
 // supervisors, orchestrators and workers run outside tmux (RFC 0020): a
 // worker that inherited TMUX would address the caller's tmux server, so its
 // own `tmux kill-server` could end someone else's sessions.

@@ -24,7 +24,7 @@ const (
 	sessionRecVersion = 1
 )
 
-// SessionsDir is the registered FOH trace root: HEV_FOH_SESSIONS_DIR or
+// SessionsDir is the registered hev kit trace root: HEV_FOH_SESSIONS_DIR or
 // ~/.hev/foh/sessions.
 func SessionsDir() string {
 	if d, ok := harness.Lookup(harness.FOH); ok && d.Trace != nil {
@@ -35,7 +35,7 @@ func SessionsDir() string {
 	return filepath.Join(homeDir(), ".hev", "foh", "sessions")
 }
 
-// Record is one JSONL line of a FOH session trace.
+// Record is one JSONL line of a hev kit session trace.
 type Record struct {
 	V               int        `json:"v"`
 	Time            time.Time  `json:"ts"`

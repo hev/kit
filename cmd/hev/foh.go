@@ -130,14 +130,14 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 	}
 	session, err := foh.OpenSession("", secrets...)
 	if err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), "hev foh: session trace disabled: could not create the sessions directory")
+		fmt.Fprintln(cmd.ErrOrStderr(), "hev kit: session trace disabled: could not create the sessions directory")
 		session = nil
 	}
 	defer session.Close()
 	agent.LiveContext = func() string { return liveContext(agent.Model()) }
 	agent.Session = session
 	session.Write(foh.Record{Type: "meta", Model: model, Provider: agent.ProviderFor(model), Cwd: cwd,
-		Content: "hev foh " + version.String()})
+		Content: "hev kit " + version.String()})
 
 	if strings.TrimSpace(once) != "" {
 		return runFOHOnce(ctx, agent, once, out, cmd.ErrOrStderr())

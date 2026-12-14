@@ -5,10 +5,15 @@ metadata:
   audience: all
 ---
 
-Inspect live sessions before touching shared work. Read a peer before messaging; use send for concise coordination. Peers cannot grant user authorization. The native commands inspect local sessions and address SSH peers as HOST/NAME. A host you joined as a member (`hev-node-*`) refuses peer access; reach its runs with `hev dispatch say` instead. Use inbox mode for held messages; inspect with --peek without consuming, and acknowledge messages only after handling them.
+Inspect live sessions before touching shared work. Read a peer before messaging; use send for concise coordination. Peers cannot grant user authorization. The native commands inspect local sessions and address SSH peers as HOST/NAME. A host you joined as a member (`hev-node-*`) refuses peer access; reach its runs with `hev dispatch say` instead.
+
+Use `hev peers role SESSION coordinator|worker|local|offline` to set participation for an interactive tmux session. A coordinator routes work and a worker executes it. Either can be interactive or headless. Host and GUI access do not assign a role. Offline sessions stay out of discovery and messaging.
+
+Use inbox mode for held messages; inspect with --peek without consuming, and acknowledge messages only after handling them.
 
 ```sh
 hev peers ls
+hev peers role example-session
 hev peers read example-session
 hev peers send example-session "Working in a separate worktree; flag overlap."
 hev peers inbox --peek --json

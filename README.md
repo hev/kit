@@ -159,6 +159,12 @@ semantic search on [hev layer](https://hevlayer.com).
   close sessions cleanly with `hev close` (enforcing workspace scope, protecting
   machinery sessions, and sending redacted handoff notices to orchestrators;
   [peers](https://hevkit.com/docs/peers)).
+  `hev peers role SESSION coordinator|worker|local|offline` sets participation.
+  Coordinators route work and workers execute it. Both roles can run interactively
+  or headlessly on any admitted host. Untagged interactive sessions default to
+  `local` unless configured `offline`, which excludes discovery and messaging.
+  For compatibility, JSON and tmux tags use `foh` for coordinator and `boh` for
+  worker. Both spellings remain valid inputs. `local` and `offline` are unchanged.
 - **Encrypted cluster & `hevd` transport:** Opt-in [encrypted SWIM membership](https://hevkit.com/docs/cluster)
   gossips host liveness, capacity, and subscription/quota usage across machines.
   Hosts with a `hevd` endpoint route `peers` and `dispatch` directly over `hevd`
@@ -177,7 +183,11 @@ semantic search on [hev layer](https://hevlayer.com).
   across Claude Code, Codex, Pi, and OpenCode; `hev skills sync` pulls team
   sources; `hev skills add` / `shelf` pins optional skill packs inactive until
   enabled per order ([skills shelf](https://hevkit.com/docs/skills-shelf)).
-- **Native harness (`hev kit`, alias `hev foh`):** Optional lean Go TUI with
+  For a skill with a root `SKILL.md`, the `host` skill profile prefers
+  `worker/SKILL.md`, then legacy `boh/SKILL.md`, then the root. The `sender`
+  profile uses the root. Keep the same skill name for both variants. Use
+  `work-routing` for a personal skill that selects execution hosts.
+- **Native harness (`hev kit`):** Optional lean Go TUI with
   composable prompts, first-class `hev` tools, inline terminal images
   (`/attach`, `hev imagine`), and `/escalate` ([hev kit](https://hevkit.com/docs/foh-harness)).
 - **Cron & app traces (`hev cron`, `hev collect`):** Scheduled agent loops and

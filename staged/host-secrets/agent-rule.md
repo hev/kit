@@ -3,7 +3,7 @@
 Proposed text only; nothing here is installed. The first block is for kit's
 bundled skills (the section every agent reads, for example in `hev-dispatch`'s
 worker guidance); the second replaces the reading instructions in the
-`onepassword` skill. FOH places both.
+`onepassword` skill. The coordinator places both.
 
 ## For the bundled skill
 

@@ -402,7 +402,7 @@ func TestTUITextOnlyAndGatewayStatus(t *testing.T) {
 	p := &scripted{replies: []ChatResult{{Content: "ack"}}}
 	m, _ := newTestTUI(t, p)
 	m.Update(key(tea.KeyCtrlM))
-	if cmd := submit(m, "/model openai/gpt"); cmd != nil || !strings.Contains(plain(m), "unsupported FOH model") || m.opts.Agent.Model() != DefaultModel {
+	if cmd := submit(m, "/model openai/gpt"); cmd != nil || !strings.Contains(plain(m), "unsupported hev kit model") || m.opts.Agent.Model() != DefaultModel {
 		t.Fatal("provider-qualified model changed the active alias")
 	}
 	typeText(m, "Describe ")
