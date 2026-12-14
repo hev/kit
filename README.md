@@ -190,7 +190,7 @@ Full documentation lives at [hevkit.com/docs](https://hevkit.com/docs). See
 
 ## Contributing
 
-Start with the [mission](MISSION.md). For changes to user-facing behavior,
+For changes to user-facing behavior,
 update the [public docs](https://hevkit.com/docs) in `hev/kit-cloud` under `site/`.
 
 ### Running tests on a shared host
