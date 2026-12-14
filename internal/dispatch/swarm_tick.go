@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,13 +91,6 @@ func (o localSwarmOps) Start(ctx context.Context, name, text string) error {
 		return e
 	}
 	h := o.host
-	var state SwarmState
-	if IsSwarm(o.identity) {
-		if err := readJSON(filepath.Join(OrchestratorDir(o.identity), "swarm.json"), &state); err != nil {
-			return err
-		}
-	}
-	ord.Tag = ResolveTag(ord, state.Tag, o.identity)
 	// The tick launches units on its own schedule, not in answer to an ask,
 	// so a unit is untraced and says why (as orchestrator source events do).
 	q := Request{Action: "start", Name: name, Order: text, Meta: Meta{Order: ord, Namespace: h.Namespace, HarnessWrapper: h.HarnessWrapper, ConfigPath: h.ConfigPath, Untraced: SwarmUntraced(o.identity)}, Cap: h.Cap, Workspace: h.Workspace}
@@ -600,6 +594,18 @@ func (t *swarmTick) start(u *SwarmUnit, fresh bool) error {
 		u.Gen = max(1, u.Gen)
 		u.Run = swarmRunName(t.st.Name, r, u.Unit, u.Gen)
 		order := swarmOrderText(t.spec, r, u.Unit, u.Gen, t.host, t.inputs(r))
+		// Persist the parent group with the exact order that a resend reuses.
+		tag := t.st.Tag
+		if tag == "" {
+			tag = derivedTag("owner", t.st.Name)
+		}
+		if err := dispatchtag.CheckTag(tag); err != nil {
+			return err
+		}
+		order, err := taggedOrder(order, tag)
+		if err != nil {
+			return err
+		}
 		if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 			return e
 		}

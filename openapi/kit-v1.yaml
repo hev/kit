@@ -2557,6 +2557,7 @@ components:
         preview: {type: string, minLength: 1}
         reply: {type: string, minLength: 1}
         issue: {type: string, minLength: 1}
+        tag: {type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$', description: 'Dispatch grouping label. Grants no permissions.'}
         class: {type: string, pattern: '^[a-z0-9][a-z0-9-]*$'}
         timeout: {type: integer, minimum: 1, maximum: 525600, default: 120, description: 'Minutes.'}
         every: {type: string, pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'}

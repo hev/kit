@@ -124,7 +124,7 @@ func controlQueued(q Request) (Response, bool, error) {
 		if err := checkRunWorkspace(q.WorkspaceName, e.Request.Meta); err != nil {
 			return Response{}, true, err
 		}
-		meta, _ := json.Marshal(e.Request.Meta)
+		meta, _ := json.Marshal(e.Request.Meta.Order)
 		r := Response{Tag: e.Request.Meta.Tag, Message: fmt.Sprintf("queued %s (position %d): waiting for a free host slot and earlier FIFO orders", q.Name, i+1), Files: map[string]string{"order.md": e.Request.Order, "meta.json": string(meta)}}
 		if q.Action == "stop" {
 			if q.MirrorSnapshot {

@@ -236,3 +236,36 @@ func TestDispatchTagLaunchAndShow(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchLegacyTargetWarnsWithoutChangingDefaultOrder(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("HEV_RUN", "")
+	t.Setenv("HEV_ORCHESTRATOR", "")
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	for name, body := range map[string]string{
+		"ssh": `#!/bin/sh
+cat > "$HOME/request"
+if grep -q 'tag: ' "$HOME/request"; then
+ echo '{"error":"unknown key: tag"}'
+else
+ echo '{"message":"started sample"}'
+fi
+`,
+		"cfg":      "[hosts.west]\nssh='west'\ntransport='ssh'\n",
+		"order.md": "---\nname: sample\nrepo: app\nhost: west\nissue: MAP-42\n---\n## Acceptance\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"--config", filepath.Join(dir, "cfg"), filepath.Join(dir, "order.md")}
+	out, warn, err := runCloseDispatch(t, args...)
+	if err != nil || !strings.Contains(out, "started sample") || strings.Contains(out, "Tag:") || !strings.Contains(warn, "did not confirm") {
+		t.Fatal(out, warn, err)
+	}
+	_, _, err = runCloseDispatch(t, append(args, "--tag", "explicit")...)
+	if err == nil || !strings.Contains(err.Error(), "does not support tag") {
+		t.Fatal(err)
+	}
+}

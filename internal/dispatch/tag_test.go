@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hev/kit/internal/dispatchtag"
 )
@@ -107,5 +108,49 @@ func TestTagSwarmKeepsParentOnReconcile(t *testing.T) {
 	_, st, err := loadSwarm("sw")
 	if err != nil || st.Tag != "map-42" {
 		t.Fatalf("swarm tag %q %v", st.Tag, err)
+	}
+	ops := newFakeSwarmOps()
+	tick(t, ops, time.Now().UTC())
+	if len(ops.orders) == 0 {
+		t.Fatal("no units started")
+	}
+	for _, text := range ops.orders {
+		o, err := Parse(text)
+		if err != nil || o.Tag != "map-42" {
+			t.Fatalf("unit tag %q %v", o.Tag, err)
+		}
+	}
+}
+
+func TestTagJoiningCoordinatorCannotRetagOrGrantScope(t *testing.T) {
+	orchHome(t)
+	var inv Response
+	for _, o := range []Order{
+		{Name: "sample", Host: "east", Repo: "app", Issue: "REL-42"},
+		{Name: "second", Host: "west", Repo: "app", Issue: "REL-42"},
+		{Name: "sample", Host: "west", Repo: "app", Issue: "OTHER-42"},
+	} {
+		o.Tag = ResolveTag(o, "", "")
+		inv.Rows = append(inv.Rows, Row{Meta: Meta{Order: o}})
+	}
+	check := func() {
+		t.Helper()
+		if inv.Rows[0].Tag != "rel-42" || inv.Rows[1].Tag != "rel-42" || inv.Rows[2].Tag != "other-42" {
+			t.Fatal("sibling grouping changed")
+		}
+	}
+	check()
+	spec := applyOrch(t)
+	if err := addOrchestratorRows(&inv); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if inv.Rows[0].Orchestrator != spec.Name || inv.Rows[1].Orchestrator != spec.Name || inv.Rows[2].Orchestrator != "" {
+		t.Fatal("unexpected coordinator scope")
+	}
+	unrelated := inv.Rows[2].Order
+	unrelated.Tag = "rel-42"
+	if spec.Includes(unrelated) {
+		t.Fatal("tag granted scope")
 	}
 }

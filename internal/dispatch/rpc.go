@@ -233,13 +233,12 @@ func RPC(ctx context.Context, h Host, q Request) (Response, error) {
 		if err != nil {
 			return Response{}, err
 		}
-		if o.Tag != q.Meta.Tag && ResolveTag(o, "", q.Orchestrator) != q.Meta.Tag {
+		if ResolveTag(o, "", q.Orchestrator) != q.Meta.Tag {
 			q.Order, err = taggedOrder(q.Order, q.Meta.Tag)
 			if err != nil {
 				return Response{}, err
 			}
-		}
-		if o.Tag == "" && ResolveTag(o, "", q.Orchestrator) == q.Meta.Tag {
+		} else if o.Tag == "" {
 			q.Meta.Tag = ""
 		}
 	}
@@ -348,6 +347,9 @@ func rpcTransport(ctx context.Context, h Host, q Request) (Response, error) {
 // target parses orders strictly, so it refuses the context: key before
 // admission rather than launching a worker without its context.
 func remoteError(r Response) error {
+	if r.Error == "unknown key: tag" {
+		return fmt.Errorf("target does not support tag overrides; upgrade hev on the target")
+	}
 	if r.Error == "unknown key: context" || r.Error == "unknown key: context_recipe" {
 		v := r.Version
 		if v == "" {
@@ -797,7 +799,10 @@ func Handle(q Request) (r Response, handleErr error) {
 		return routeRPC(ctx, *m.Forward, q)
 	}
 	if q.Action == "mirror-snapshot" {
-		r.MirroredOrder = readOrderMirror(q.Name, workspaceOfRun(q.WorkspaceName))
+		r.MirroredOrder, r.Tag = readOrderMirror(q.Name, workspaceOfRun(q.WorkspaceName))
+		if r.MirroredOrder == nil || !dispatchtag.ValidTag(r.Tag) {
+			r.Tag = ""
+		}
 		if r.MirroredOrder != nil && m.Name == q.Name && !m.Imported && m.Forward == nil && checkRunWorkspace(workspaceOfRun(q.WorkspaceName), m) == nil {
 			r.MirroredOrder.Updates = mirrorUpdates(Root(), m)
 		}
@@ -808,7 +813,7 @@ func Handle(q Request) (r Response, handleErr error) {
 		defer func() {
 			launched := (q.Action == "start" || q.Action == "rework") && m.Start.After(previousStart)
 			if r.MirroredOrder == nil && q.Action != "say" && (handleErr == nil || launched) {
-				r.MirroredOrder = readOrderMirror(q.Name, workspaceOfRun(name))
+				r.MirroredOrder, _ = readOrderMirror(q.Name, workspaceOfRun(name))
 			}
 		}()
 	}
