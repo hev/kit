@@ -705,7 +705,9 @@ func TestCapacityClassesBackoffBoundsDiedCoordinationAndSwarmDelegation(t *testi
 	// 3. Simulate a SECOND interruption 5 seconds later: must defer for 30s backoff!
 	now = now.Add(6 * time.Second)
 	setNow(now)
-	_ = WriteJSON(filepath.Join(targetDir, "result.json"), Result{Start: now.Add(-6 * time.Second), ExitCode: 1, Branch: "d/recover-gpu", SpanID: "second-span"})
+	var targetMetaAfter1 Meta
+	_ = readJSON(filepath.Join(targetDir, "meta.json"), &targetMetaAfter1)
+	_ = WriteJSON(filepath.Join(targetDir, "result.json"), Result{Start: now.Add(-6 * time.Second), ExitCode: 1, Branch: "d/recover-gpu", SpanID: targetMetaAfter1.SpanID})
 	rep, err = SweepRecovery(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -733,7 +735,9 @@ func TestCapacityClassesBackoffBoundsDiedCoordinationAndSwarmDelegation(t *testi
 	// and SweepDiedRuns now delivers the single died notice!
 	now = now.Add(10 * time.Second)
 	setNow(now)
-	_ = WriteJSON(filepath.Join(targetDir, "result.json"), Result{Start: now.Add(-10 * time.Second), ExitCode: 1, Branch: "d/recover-gpu", SpanID: "third-span"})
+	var targetMetaAfter2 Meta
+	_ = readJSON(filepath.Join(targetDir, "meta.json"), &targetMetaAfter2)
+	_ = WriteJSON(filepath.Join(targetDir, "result.json"), Result{Start: now.Add(-10 * time.Second), ExitCode: 1, Branch: "d/recover-gpu", SpanID: targetMetaAfter2.SpanID})
 	rep, err = SweepRecovery(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -2515,6 +2519,248 @@ func TestMalformedMissingLiveUnknownAndStaleAttemptEvidenceRefusedForWorkerAndOr
 	for _, rpath := range []string{filepath.Join(malRecWorker, "recovery.json"), filepath.Join(malRecOrch, "recovery.json")} {
 		if b, rerr := os.ReadFile(rpath); rerr != nil || string(b) != "{" {
 			t.Fatalf("malformed recovery.json %s was overwritten instead of failing closed: %q %v", rpath, string(b), rerr)
+		}
+	}
+}
+
+func TestWorkerResultAttemptBindingRejectsStaleTimestampsAndConflictingIdentityAcrossSweepsAndLaunchRecheck(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 24\n")
+	setBoot("boot-bind-1")
+
+	t2100 := time.Date(2026, 12, 13, 21, 0, 0, 0, time.UTC)
+	t2110 := time.Date(2026, 12, 13, 21, 10, 0, 0, time.UTC)
+	t2111 := time.Date(2026, 12, 13, 21, 11, 0, 0, time.UTC)
+	t2112 := time.Date(2026, 12, 13, 21, 12, 0, 0, time.UTC)
+	t2115 := time.Date(2026, 12, 13, 21, 15, 0, 0, time.UTC)
+	t2116 := time.Date(2026, 12, 13, 21, 16, 0, 0, time.UTC)
+	setNow(t2111)
+
+	makeBareWorker := func(name string, mStart time.Time, mSpan string, r Result) string {
+		dir := createInterruptedWorkerFixture(t, name, mStart, true)
+		_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+		_ = os.Remove(filepath.Join(dir, "recovery.json"))
+		var m Meta
+		if err := readJSON(filepath.Join(dir, "meta.json"), &m); err != nil {
+			t.Fatal(err)
+		}
+		m.Start = mStart
+		m.SpanID = mSpan
+		if err := WriteJSON(filepath.Join(dir, "meta.json"), m); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteJSON(filepath.Join(dir, "result.json"), r); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	// 1. Exact TestReviewAttemptBinding reproduction:
+	// No lease, no supervisor.json, terminated/interrupted result ended at 21:11,
+	// newer meta.json with different span started at 21:12.
+	staleBindingDir := makeBareWorker("bind-stale-span-and-time", t2112, "2222222222222222", Result{
+		Start:       t2110,
+		End:         t2111,
+		ExitCode:    143,
+		Interrupted: true,
+		Signal:      "terminated",
+		Branch:      "d/bind-stale-span-and-time",
+		TraceID:     "0123456789abcdef0123456789abcdef",
+		SpanID:      "1111111111111111",
+	})
+
+	// 2. Stale timestamp ONLY (untraced / empty span and same span, plus end-before-start).
+	staleTimeEmptySpanDir := makeBareWorker("bind-stale-time-emptyspan", t2112, "", Result{
+		Start:       t2110,
+		End:         t2111,
+		ExitCode:    143,
+		Interrupted: true,
+		Signal:      "terminated",
+		Branch:      "d/bind-stale-time-emptyspan",
+	})
+	staleTimeSameSpanDir := makeBareWorker("bind-stale-time-samespan", t2112, "2222222222222222", Result{
+		Start:       t2111,
+		End:         t2111.Add(30 * time.Second),
+		ExitCode:    143,
+		Interrupted: true,
+		Signal:      "terminated",
+		Branch:      "d/bind-stale-time-samespan",
+		SpanID:      "2222222222222222",
+	})
+	endBeforeStartDir := makeBareWorker("bind-end-before-start", t2112, "2222222222222222", Result{
+		Start:       t2112,
+		End:         t2111,
+		ExitCode:    143,
+		Interrupted: true,
+		Signal:      "terminated",
+		Branch:      "d/bind-end-before-start",
+		SpanID:      "2222222222222222",
+	})
+
+	// 3. Conflicting identity ONLY (timestamps >= m.Start, e.g. preserved m.Start after recovery or same-instant rework):
+	// conflicting nonempty SpanID, conflicting TraceID, conflicting Branch, and conflicting SpanID even with lease/dead supervisor.json.
+	conflictSpanDir := makeBareWorker("bind-conflict-span", t2112, "2222222222222222", Result{
+		Start:       t2112,
+		End:         t2115,
+		ExitCode:    143,
+		Interrupted: true,
+		Signal:      "terminated",
+		Branch:      "d/bind-conflict-span",
+		TraceID:     "0123456789abcdef0123456789abcdef",
+		SpanID:      "1111111111111111",
+	})
+	conflictTraceDir := makeBareWorker("bind-conflict-trace", t2112, "2222222222222222", Result{
+		Start:       t2112,
+		End:         t2115,
+		ExitCode:    143,
+		Interrupted: true,
+		Signal:      "terminated",
+		Branch:      "d/bind-conflict-trace",
+		TraceID:     "fedcba9876543210fedcba9876543210",
+		SpanID:      "2222222222222222",
+	})
+	conflictBranchDir := makeBareWorker("bind-conflict-branch", t2112, "2222222222222222", Result{
+		Start:       t2112,
+		End:         t2115,
+		ExitCode:    143,
+		Interrupted: true,
+		Signal:      "terminated",
+		Branch:      "d/other-worker",
+		TraceID:     "0123456789abcdef0123456789abcdef",
+		SpanID:      "2222222222222222",
+	})
+	conflictWithLeaseDir := createInterruptedWorkerFixture(t, "bind-conflict-with-lease", t2112, false)
+	_ = WriteJSON(filepath.Join(conflictWithLeaseDir, "result.json"), Result{
+		Start:       t2112,
+		End:         t2115,
+		ExitCode:    143,
+		Interrupted: true,
+		Signal:      "terminated",
+		Branch:      "d/bind-conflict-with-lease",
+		TraceID:     "0123456789abcdef0123456789abcdef",
+		SpanID:      "deadbeefdeadbeef",
+	})
+
+	// 4. Positive controls preserving legitimate current, post-recovery, pre-upgrade, and repeating worker semantics:
+	// (a) Matching current attempt (no lease or supervisor.json, r.Interrupted=true, matching span & timestamp).
+	_ = makeBareWorker("bind-valid-control", t2112, "3333333333333333", Result{
+		Start:       t2112.Add(2 * time.Second),
+		End:         t2115,
+		ExitCode:    143,
+		Interrupted: true,
+		Signal:      "terminated",
+		Branch:      "d/bind-valid-control",
+		TraceID:     "0123456789abcdef0123456789abcdef",
+		SpanID:      "3333333333333333",
+	})
+	// (b) Matching previously-recovered attempt where original m.Start (21:00) < r.Start (21:12) and nonempty spans match.
+	validRecoveredDir := makeBareWorker("bind-valid-recovered", t2100, "4444444444444444", Result{
+		Start:       t2112,
+		End:         t2115,
+		ExitCode:    143,
+		Interrupted: true,
+		Signal:      "terminated",
+		Branch:      "d/bind-valid-recovered",
+		TraceID:     "0123456789abcdef0123456789abcdef",
+		SpanID:      "4444444444444444",
+	})
+	var recMeta Meta
+	_ = readJSON(filepath.Join(validRecoveredDir, "meta.json"), &recMeta)
+	recMeta.Recovered = 1
+	_ = WriteJSON(filepath.Join(validRecoveredDir, "meta.json"), recMeta)
+
+	// (c) Matching repeating worker where m.Start is 21:00 and Round 2 result started at 21:12 with matching SpanID.
+	validRepeatDir := createInterruptedWorkerFixture(t, "bind-valid-repeat", t2100, false)
+	var repMeta Meta
+	_ = readJSON(filepath.Join(validRepeatDir, "meta.json"), &repMeta)
+	repMeta.Every = "30m"
+	repMeta.MaxLifetime = "2h"
+	repMeta.SpanID = "5555555555555555"
+	_ = WriteJSON(filepath.Join(validRepeatDir, "meta.json"), repMeta)
+	_ = WriteJSON(filepath.Join(validRepeatDir, "schedule.json"), Schedule{
+		Start:     t2100,
+		Completed: t2115,
+		Rounds:    2,
+		Last:      t2112,
+		Next:      t2112.Add(30 * time.Minute),
+	})
+	_ = WriteJSON(filepath.Join(validRepeatDir, "result.json"), Result{
+		Start:    t2112,
+		End:      t2115,
+		ExitCode: 0,
+		Branch:   "d/bind-valid-repeat",
+		TraceID:  repMeta.TraceID,
+		SpanID:   "5555555555555555",
+	})
+	recordRecoveryActive(validRepeatDir, "run", "bind-valid-repeat", t2100, "5555555555555555", "asleep", 2)
+	writeDeadSupervisorRecord(t, validRepeatDir, 712345)
+
+	// (d) Matching pre-upgrade worker with dead supervisor.json where r.SpanID is empty (pre-span result).
+	validPreSpanDir := createInterruptedWorkerFixture(t, "bind-valid-prespan", t2112, true)
+	_ = WriteJSON(filepath.Join(validPreSpanDir, "result.json"), Result{
+		Start:    t2112,
+		ExitCode: 1,
+		Branch:   "d/bind-valid-prespan",
+	})
+
+	// Simulate new boot at 21:16 UTC.
+	setBoot("boot-bind-2")
+	setNow(t2116)
+
+	var launched []string
+	runLauncher = func(d, name string) error {
+		launched = append(launched, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+
+	preview, err := PreviewRecovery(context.Background())
+	if err != nil || preview.Recovered != 4 {
+		t.Fatalf("dry-run expected 4 valid controls and 0 inconsistent launches, got err=%v preview=%+v", err, preview)
+	}
+
+	rep1, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLaunched := "bind-valid-control,bind-valid-prespan,bind-valid-recovered,bind-valid-repeat"
+	if rep1.Recovered != 4 || strings.Join(launched, ",") != wantLaunched {
+		t.Fatalf("sweep 1 expected ONLY %s to launch, got rep=%+v launched=%v", wantLaunched, rep1, launched)
+	}
+
+	// Verify repeated sweeps (sweep 2 and sweep 3) launch neither rejected items nor already-recovered controls.
+	for i := 1; i <= 2; i++ {
+		setNow(t2116.Add(time.Duration(i) * time.Minute))
+		repNext, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repNext.Recovered != 0 || len(launched) != 4 {
+			t.Fatalf("sweep %d duplicated or revived work: rep=%+v launched=%v", i+1, repNext, launched)
+		}
+	}
+
+	// Verify recoverWorkerLocked launch recheck ALSO rejects stale timestamps, conflicting identity,
+	// and missing positive evidence directly if state changes between sweep evaluation and launch.
+	policy, err := recoveryPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, negDir := range []string{
+		staleBindingDir,
+		staleTimeEmptySpanDir,
+		staleTimeSameSpanDir,
+		endBeforeStartDir,
+		conflictSpanDir,
+		conflictTraceDir,
+		conflictBranchDir,
+		conflictWithLeaseDir,
+	} {
+		if recoveryPending(negDir, Result{Start: t2110, End: t2111, Interrupted: true, SpanID: "1111111111111111"}) {
+			t.Fatalf("recoveryPending must return false for inconsistent result in %s", filepath.Base(negDir))
+		}
+		out, lerr := recoverWorkerLocked(filepath.Base(negDir), negDir, "manual-recheck-key", "boot-bind-2", false, policy, t2116)
+		if lerr != nil || out.skippedReason != "inconsistent result record" || len(launched) != 4 {
+			t.Fatalf("recoverWorkerLocked launch recheck must reject %s as inconsistent result record, got out=%+v err=%v launched=%v",
+				filepath.Base(negDir), out, lerr, launched)
 		}
 	}
 }

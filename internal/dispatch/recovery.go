@@ -690,8 +690,37 @@ func workerFinalAttemptSucceeded(r Result, hasResult bool) bool {
 	return false
 }
 
+// workerResultMatchesMeta verifies that an on-disk result.json belongs to the
+// current run metadata in meta.json (or a subsequent round of the same
+// repeating run), rejecting stale results from an earlier attempt or
+// conflicting attempt/trace/branch identity.
+func workerResultMatchesMeta(m Meta, r Result) bool {
+	if m.Start.IsZero() || r.Start.IsZero() {
+		return false
+	}
+	if r.Start.UTC().Before(m.Start.UTC()) {
+		return false
+	}
+	if !r.End.IsZero() && r.End.UTC().Before(r.Start.UTC()) {
+		return false
+	}
+	if m.SpanID != "" && r.SpanID != "" && m.SpanID != r.SpanID {
+		return false
+	}
+	if m.TraceID != "" && r.TraceID != "" && m.TraceID != r.TraceID {
+		return false
+	}
+	if m.Branch != "" && r.Branch != "" && m.Branch != r.Branch {
+		return false
+	}
+	return true
+}
+
 func activeLeaseMatchesWorker(dir string, lease *RecoveryLease, m Meta, r Result, hasResult bool) bool {
 	if !validRecoveryLeaseStruct(lease) || lease.AttemptStart.IsZero() || m.Start.IsZero() {
+		return false
+	}
+	if hasResult && !workerResultMatchesMeta(m, r) {
 		return false
 	}
 	if m.Start.UTC().After(lease.AttemptStart) {
@@ -701,8 +730,13 @@ func activeLeaseMatchesWorker(dir string, lease *RecoveryLease, m Meta, r Result
 		if r.Start.IsZero() || !lease.AttemptStart.Equal(r.Start.UTC()) {
 			return false
 		}
-		if lease.SpanID != "" && r.SpanID != "" && lease.SpanID != r.SpanID {
-			return false
+		if lease.SpanID != "" {
+			if m.SpanID != "" && lease.SpanID != m.SpanID {
+				return false
+			}
+			if r.SpanID != "" && lease.SpanID != r.SpanID {
+				return false
+			}
 		}
 		return true
 	}
@@ -722,15 +756,10 @@ func activeLeaseMatchesWorker(dir string, lease *RecoveryLease, m Meta, r Result
 		return false
 	}
 	if lease.SpanID != "" {
-		if hasResult && r.SpanID != "" && m.SpanID != "" {
-			if lease.SpanID != r.SpanID && lease.SpanID != m.SpanID {
-				return false
-			}
-		} else if hasResult && r.SpanID != "" {
-			if lease.SpanID != r.SpanID {
-				return false
-			}
-		} else if m.SpanID != "" && lease.SpanID != m.SpanID {
+		if m.SpanID != "" && lease.SpanID != m.SpanID {
+			return false
+		}
+		if hasResult && r.SpanID != "" && lease.SpanID != r.SpanID {
 			return false
 		}
 	}
@@ -739,6 +768,9 @@ func activeLeaseMatchesWorker(dir string, lease *RecoveryLease, m Meta, r Result
 
 func endedLeaseMatchesFinishedWorker(lease *RecoveryLease, m Meta, r Result, hasResult bool) bool {
 	if !validRecoveryLeaseStruct(lease) || lease.AttemptStart.IsZero() || m.Start.IsZero() {
+		return false
+	}
+	if hasResult && !workerResultMatchesMeta(m, r) {
 		return false
 	}
 	if workerFinalAttemptSucceeded(r, hasResult) {
@@ -755,11 +787,10 @@ func endedLeaseMatchesFinishedWorker(lease *RecoveryLease, m Meta, r Result, has
 		return false
 	}
 	if lease.SpanID != "" {
-		curSpan := r.SpanID
-		if curSpan == "" {
-			curSpan = m.SpanID
+		if m.SpanID != "" && lease.SpanID != m.SpanID {
+			return false
 		}
-		if curSpan != "" && lease.SpanID != curSpan {
+		if hasResult && r.SpanID != "" && lease.SpanID != r.SpanID {
 			return false
 		}
 	}
@@ -809,6 +840,9 @@ func validEnrolledLegacyShutdown(dir string, m Meta, r Result, activeLease *Reco
 	if activeLease == nil || !activeLease.EnrolledLegacy || !hasResult {
 		return false
 	}
+	if !workerResultMatchesMeta(m, r) {
+		return false
+	}
 	if workerFinalAttemptSucceeded(r, hasResult) {
 		return false
 	}
@@ -833,8 +867,13 @@ func validEnrolledLegacyShutdown(dir string, m Meta, r Result, activeLease *Reco
 	if !m.Start.IsZero() && m.Start.UTC().After(activeLease.AttemptStart) {
 		return false
 	}
-	if activeLease.SpanID != "" && r.SpanID != "" && activeLease.SpanID != r.SpanID {
-		return false
+	if activeLease.SpanID != "" {
+		if m.SpanID != "" && activeLease.SpanID != m.SpanID {
+			return false
+		}
+		if r.SpanID != "" && activeLease.SpanID != r.SpanID {
+			return false
+		}
 	}
 	if activeLease.AcceptedBootID == bootID {
 		return true
@@ -1361,6 +1400,9 @@ func recoveryBackoffDuration(attemptsSoFar int, base, maxDelay time.Duration) ti
 func recoveryPending(dir string, r Result) bool {
 	var m Meta
 	if readJSONObjectStrict(filepath.Join(dir, "meta.json"), &m) != nil || m.Imported || m.Forward != nil || m.Start.IsZero() {
+		return false
+	}
+	if !workerResultMatchesMeta(m, r) {
 		return false
 	}
 	if m.Every == "" && (workerFinalAttemptSucceeded(r, true) || r.Outcome == OutcomeDone || r.Outcome == OutcomeBlocked || r.Outcome == OutcomeNeedsDecision) {
@@ -2182,10 +2224,9 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 	if supState == processRecordLiveNow {
 		if !hasRec || rec.Active == nil {
 			var r Result
-			_ = readJSONObjectStrict(filepath.Join(dir, "result.json"), &r)
-			start := r.Start
-			if start.IsZero() {
-				start = m.Start
+			start := m.Start
+			if readJSONObjectStrict(filepath.Join(dir, "result.json"), &r) == nil && workerResultMatchesMeta(m, r) {
+				start = r.Start
 			}
 			sched := loadSchedule(dir)
 			phase := "running"
@@ -2292,6 +2333,18 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 			return item, nil
 		}
 		return markSkipped("explicit stop file present")
+	}
+
+	if hasResult {
+		if r.AdmissionFailed && r.Start.IsZero() {
+			return markSkipped("admission failed")
+		}
+		if r.Start.IsZero() {
+			return markSkipped("malformed result record")
+		}
+		if !workerResultMatchesMeta(m, r) {
+			return markSkipped("inconsistent result record")
+		}
 	}
 
 	if r.Closed() || r.SupersededBy != "" {
@@ -2796,7 +2849,7 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, legacyShutdo
 	}
 
 	var m Meta
-	if err := readJSONObjectStrict(filepath.Join(dir, "meta.json"), &m); err != nil || m.Start.IsZero() || strings.TrimSpace(m.Harness) == "" {
+	if err := readJSONObjectStrict(filepath.Join(dir, "meta.json"), &m); err != nil || m.Start.IsZero() || strings.TrimSpace(m.Harness) == "" || (m.Name != "" && m.Name != name) {
 		out.skippedReason = "unreadable run metadata"
 		return out, nil
 	}
@@ -2811,6 +2864,28 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, legacyShutdo
 		return out, nil
 	}
 	hasLatestRes := latestResErr == nil
+	if hasLatestRes {
+		if latestRes.AdmissionFailed && latestRes.Start.IsZero() {
+			out.skippedReason = "admission failed"
+			return out, nil
+		}
+		if latestRes.Start.IsZero() {
+			out.skippedReason = "malformed result record"
+			return out, nil
+		}
+		if !workerResultMatchesMeta(m, latestRes) {
+			out.skippedReason = "inconsistent result record"
+			return out, nil
+		}
+		if latestRes.LaunchUnconfirmed || strings.HasPrefix(latestRes.Error, "supervisor did not confirm launch") {
+			out.skippedReason = "launch unconfirmed"
+			return out, nil
+		}
+		if latestRes.AdmissionFailed {
+			out.skippedReason = "admission failed"
+			return out, nil
+		}
+	}
 	if latestRes.Closed() || latestRes.SupersededBy != "" {
 		out.skippedReason = "closed"
 		return out, nil
@@ -2823,7 +2898,7 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, legacyShutdo
 		out.skippedReason = "halted"
 		return out, nil
 	}
-	if m.Every == "" && (latestRes.Timeout || latestRes.NeedsReview || latestRes.Outcome != "" || workerFinalAttemptSucceeded(latestRes, hasLatestRes)) {
+	if m.Every == "" && (latestRes.Timeout || latestRes.NeedsReview || latestRes.Outcome != "" || workerFinalAttemptSucceeded(latestRes, hasLatestRes) || (m.Parent != "" && hasLatestRes && !latestRes.End.IsZero() && latestRes.Verdict != nil)) {
 		out.skippedReason = "run became terminal before recovery"
 		return out, nil
 	}
@@ -2985,6 +3060,95 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, legacyShutdo
 			out.attempt = latestRec.Attempts
 			return out, nil
 		}
+	}
+
+	var launchMeta Meta
+	if err := readJSONObjectStrict(filepath.Join(dir, "meta.json"), &launchMeta); err != nil ||
+		launchMeta.Start.IsZero() || strings.TrimSpace(launchMeta.Harness) == "" || (launchMeta.Name != "" && launchMeta.Name != name) {
+		out.skippedReason = "unreadable run metadata"
+		return out, nil
+	}
+	if !launchMeta.Start.UTC().Equal(m.Start.UTC()) || launchMeta.SpanID != m.SpanID {
+		out.skippedReason = "run state changed before launch"
+		return out, nil
+	}
+	if launchMeta.Compacted || !exists(filepath.Join(dir, "wt")) {
+		out.skippedReason = "worktree unavailable"
+		return out, nil
+	}
+	var launchRes Result
+	launchResErr := readJSONObjectStrict(filepath.Join(dir, "result.json"), &launchRes)
+	if launchResErr != nil && !os.IsNotExist(launchResErr) {
+		out.skippedReason = "malformed result record"
+		return out, nil
+	}
+	hasLaunchRes := launchResErr == nil
+	if hasLaunchRes {
+		if launchRes.AdmissionFailed && launchRes.Start.IsZero() {
+			out.skippedReason = "admission failed"
+			return out, nil
+		}
+		if launchRes.Start.IsZero() {
+			out.skippedReason = "malformed result record"
+			return out, nil
+		}
+		if !workerResultMatchesMeta(launchMeta, launchRes) {
+			out.skippedReason = "inconsistent result record"
+			return out, nil
+		}
+		if launchRes.LaunchUnconfirmed || strings.HasPrefix(launchRes.Error, "supervisor did not confirm launch") {
+			out.skippedReason = "launch unconfirmed"
+			return out, nil
+		}
+		if launchRes.AdmissionFailed {
+			out.skippedReason = "admission failed"
+			return out, nil
+		}
+		if launchRes.Closed() || launchRes.SupersededBy != "" {
+			out.skippedReason = "closed"
+			return out, nil
+		}
+		if launchRes.Signal == "interrupt" || (launchRes.Stopped && !legacyShutdown) {
+			out.skippedReason = "stopped"
+			return out, nil
+		}
+		if launchRes.Halted || launchRes.HaltEscalated || workerHalted(dir, launchRes.Start) {
+			out.skippedReason = "halted"
+			return out, nil
+		}
+		if launchMeta.Every == "" && (launchRes.Timeout || launchRes.NeedsReview || launchRes.Outcome != "" || workerFinalAttemptSucceeded(launchRes, true) || (launchMeta.Parent != "" && !launchRes.End.IsZero() && launchRes.Verdict != nil)) {
+			out.skippedReason = "run became terminal before launch"
+			return out, nil
+		}
+	}
+	if (latestRec.Active != nil && latestRec.Active.Signal == "interrupt") || (latestRec.LastEnded != nil && latestRec.LastEnded.Signal == "interrupt") {
+		out.skippedReason = "operator interrupt"
+		return out, nil
+	}
+	supState, _, _ := inspectProcessRecord(supPath)
+	var launchActive *RecoveryLease
+	if activeLeaseMatchesWorker(dir, latestRec.Active, launchMeta, launchRes, hasLaunchRes) {
+		launchActive = latestRec.Active
+	}
+	launchActiveInterrupted := launchActive != nil && launchActive.Interrupted && (launchActive.Signal == "" || isShutdownSignalName(launchActive.Signal))
+	launchCrossBootChild := validCrossBootChildSignal(latestRec.LastEnded, launchRes.End, bootID, now, endedLeaseMatchesFinishedWorker(latestRec.LastEnded, launchMeta, launchRes, hasLaunchRes))
+	launchLegacyShutdown := legacyShutdown && validEnrolledLegacyShutdown(dir, launchMeta, launchRes, launchActive, hasLaunchRes, bootID, now)
+	if hasLaunchRes && launchRes.Stopped && !launchLegacyShutdown {
+		out.skippedReason = "stopped"
+		return out, nil
+	}
+	if !hasLaunchRes && launchActive == nil && !launchCrossBootChild && supState != processRecordDead {
+		out.skippedReason = "uncertain admission without result record"
+		return out, nil
+	}
+	if launchMeta.Every == "" && hasLaunchRes && !launchRes.End.IsZero() && !launchRes.Interrupted && !launchLegacyShutdown && !launchActiveInterrupted && !launchCrossBootChild {
+		out.skippedReason = "historical failure"
+		return out, nil
+	}
+	launchPreUpgradeSup := supState == processRecordDead && (launchRes.Start.IsZero() || !launchRes.DiedNoticeStart.Equal(launchRes.Start)) && (!hasLatestRec || (latestRec.Status != "skipped" && latestRec.Status != "exhausted" && latestRec.Status != "delegated"))
+	if launchActive == nil && !(hasLaunchRes && launchRes.Interrupted) && !launchLegacyShutdown && !launchCrossBootChild && !launchPreUpgradeSup {
+		out.skippedReason = "no positive interruption evidence"
+		return out, nil
 	}
 
 	// Bind the interrupted attempt's result onto history.json before archiving
