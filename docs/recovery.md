@@ -34,18 +34,34 @@ positive interruption evidence:
      in `recovery.json`.
    - If the OS shutdown race delivers `SIGTERM` to a harness child milliseconds
      before the supervisor receives `SIGTERM`, the supervisor records
-     `last_ended.child_signaled = true` bound to the current kernel `boot_id`.
-     On the **same boot**, a signaled child exit is treated as an ordinary failure
-     and is never retried; across a **confirmed kernel reboot** (`boot_id` changed),
-     it counts as positive OS-shutdown interruption evidence and is recovered once.
-3. **Upgrade safety**:
+     `last_ended.child_signaled = true` with a timestamp bound to the current
+     kernel `boot_id`. On the **same boot**, a signaled child exit is treated as
+     an ordinary failure and is never retried; across a **confirmed kernel reboot**
+     (`boot_id` changed), it counts as positive OS-shutdown interruption evidence
+     **only** when the recorded timestamp falls within the conservative 10-minute
+     shutdown window (`sameBootShutdownWindow`), so older child signal failures
+     from earlier on a prior boot remain permanently terminal across later reboots.
+3. **Upgrade safety and enrolled legacy OS shutdowns**:
    - Live workers and orchestrators running when `hevd` upgrades are enrolled into
-     `recovery.json` on the first sweep without interrupting or duplicating them.
+     `recovery.json` on the first sweep (`enrolled_legacy = true`) without
+     interrupting or duplicating them.
+   - Pre-upgrade worker supervisors still running the older `run.go` binary set
+     `result.stopped = true` with an OS termination signal (`terminated`, `hangup`,
+     `interrupt`) when the host performs an orderly OS shutdown (`SIGTERM` without
+     `dir/stop`). When such a supervisor was positively enrolled while live on the
+     prior kernel `boot_id`, has no `dir/stop` or `halt`, matches the enrolled
+     attempt/span, and the prior boot did not continue sweeping past the 10-minute
+     shutdown window after `result.end`, recovery resumes it once across the
+     confirmed reboot. Ordinary stopped runs, non-enrolled stops, same-boot stops,
+     and ambiguous legacy stops without a recorded OS shutdown signal (such as an
+     asleep pre-upgrade repeater with empty `result.signal`) fail closed and are
+     never replayed.
    - Pre-upgrade active supervisors lost to hard power loss before enrollment are
-     recovered only when their uncleaned `supervisor.json` remains on disk and
-     the attempt was not already retired by `SweepDiedRuns`. Dormant `ready`
-     orchestrator specs and historical dead directories without `supervisor.json`
-     are never started.
+     recovered only when their uncleaned `supervisor.json` remains on disk, has
+     not already been settled (`skipped`, `exhausted`, or `delegated`), and the
+     attempt was not already retired by `SweepDiedRuns` — including when held
+     during a rollout hold and later released. Dormant `ready` orchestrator specs
+     and historical dead directories without `supervisor.json` are never started.
 4. **Process liveness, never `peers` presence**:
    - Liveness is determined strictly from kernel-verified process records
      (`processRecordLive` / `processRecordMayBeLive`). Absence from `hev peers`
@@ -75,7 +91,9 @@ positive interruption evidence:
     `runs_per_day` ledgers (`budget*.json`) are not re-charged. Every `recovery.json`
     read-modify-write and attempt transition is committed under the item directory
     lock before launching a replacement supervisor so durable `attempts` / backoff
-    bounds and active leases cannot race.
+    bounds and active leases cannot race. Failed launch attempts also consume a
+    durable recovery attempt and enforce exponential `next_attempt_at` backoff up
+    to `max_attempts`.
   - **Avoiding duplicate external actions**: Recovered workers (`meta.recovered > 0`)
     receive an explicit prompt notice to inspect `../status.md`, `../inbox.md`,
     `../report.md`, `git status/log`, and any open PR before pushing, opening a PR,
@@ -161,19 +179,29 @@ exhaustion.
 
 ## Safe Rollout and Activation
 
-1. **Upgrade with a temporary hold (optional canary)**:
-   - After deploying the new `hev` binary on a host (before or immediately after
-     restarting `hevd`), run `hev dispatch recover hold --for 1h --reason "rollout check"`
-     or preview first with `hev dispatch recover --dry-run`.
+1. **Place a pre-start hold (or disable in `dispatch.toml`) before starting `hevd`**:
+   - Because `hevd` runs a reconciliation sweep immediately on startup, a hold
+     issued after `hevd` starts can arrive after the startup sweep has already
+     acted.
+   - After deploying the new `hev` binary on a host and **before** starting or
+     restarting `hevd`, either place a temporary host hold with
+     `hev dispatch recover hold --for 1h --reason "rollout check"` (which enrolls
+     live supervisors and holds eligible interrupted work without launching
+     replacements or losing pre-upgrade `supervisor.json` eligibility) or set
+     `[recovery] enabled = false` in `~/.config/hev/dispatch.toml`.
 2. **Verify candidate set**:
    - Inspect `hev dispatch recover --dry-run`: active live runs/orchestrators
-     appear only as `enrolled` (or silent `active`), dormant/terminal items are
-     skipped, and only genuinely interrupted items appear as `would recover`.
+     appear only as `enrolled` (or silent `active`), dormant/terminal/historical
+     failure items are `skipped`, and only genuinely interrupted items appear as
+     `held` (while a host hold is active) or `recovered` (`would recover ...` when
+     unheld).
    - Disable any individual item you do not want resumed with
-     `hev dispatch recover disable NAME`.
+     `hev dispatch recover disable NAME` (or `o-NAME`).
 3. **Activate**:
-   - Release any hold with `hev dispatch recover release`. `hevd` will reconcile
-     on startup and every scan tick automatically.
+   - Release the pre-start hold with `hev dispatch recover release` (or set
+     `[recovery] enabled = true` in `dispatch.toml`). Held pre-upgrade and
+     enrolled candidates retain their positive interruption evidence and recover
+     once on the next sweep (`hev dispatch recover` or `hevd`'s periodic scan).
 
 ## Limitations
 

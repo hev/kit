@@ -872,11 +872,6 @@ func runOrchestratorCandidates(ctx context.Context, s OrchestratorSpec, round st
 			}
 		}
 		failure = d.Session(ctx, s, round, p)
-		if failure != nil && !exists(filepath.Join(dir, "stop")) {
-			if childSig, ok := childTerminatedByShutdownSignal(failure); ok {
-				markRecoveryChildSignaled(dir, "orch", s.Name, st.Start, "", childSig, "running", st.Rounds)
-			}
-		}
 		if failure == nil {
 			b, err := os.ReadFile(filepath.Join(round, "checkpoint.md"))
 			if err != nil || strings.TrimSpace(string(b)) == "" {
@@ -894,6 +889,11 @@ func runOrchestratorCandidates(ctx context.Context, s OrchestratorSpec, round st
 		}
 		if failure == nil {
 			return nil
+		}
+	}
+	if failure != nil && ctx.Err() == nil && !exists(filepath.Join(dir, "stop")) && !orchestratorHalted(dir, st.Start) {
+		if childSig, ok := childTerminatedByShutdownSignal(failure); ok {
+			markRecoveryChildSignaled(dir, "orch", s.Name, st.Start, "", childSig, "running", st.Rounds)
 		}
 	}
 	return failure

@@ -1116,12 +1116,12 @@ func TestRecoveryImmediateSupervisorLifecycleRacePreservesBoundsAndActiveLease(t
 		}
 		for _, d := range []string{wDir, oDir} {
 			rec, ok := LoadRecoveryRecord(d)
-			if !ok || rec.Attempts != 0 || rec.LastInterruptionKey != "" || rec.Status != "deferred" || rec.Active == nil {
-				t.Fatalf("failed launch did not roll back pre-committed attempt cleanly: %+v", rec)
+			if !ok || rec.Attempts != 1 || rec.LastInterruptionKey != "" || rec.Status != "deferred" || rec.Active == nil || rec.NextAttemptAt.IsZero() {
+				t.Fatalf("failed launch did not charge attempt and schedule backoff cleanly: %+v", rec)
 			}
 		}
 
-		// After backoff expires, working launchers recover cleanly as Attempt #1.
+		// After backoff expires, working launchers recover cleanly as Attempt #2.
 		now = now.Add(20 * time.Second)
 		setNow(now)
 		runLauncher = func(d, name string) error {
@@ -1157,8 +1157,8 @@ func TestRecoveryImmediateSupervisorLifecycleRacePreservesBoundsAndActiveLease(t
 		}
 		for _, d := range []string{wDir, oDir} {
 			rec, _ := LoadRecoveryRecord(d)
-			if rec.Attempts != 1 || rec.LastInterruptionKey == "" || rec.Active == nil || rec.Active.PID != os.Getpid() {
-				t.Fatalf("expected Attempts==1 and live Active lease after retry: %+v", rec)
+			if rec.Attempts != 2 || rec.LastInterruptionKey == "" || rec.Active == nil || rec.Active.PID != os.Getpid() {
+				t.Fatalf("expected Attempts==2 and live Active lease after retry: %+v", rec)
 			}
 		}
 
@@ -1183,7 +1183,7 @@ func TestRecoveryImmediateSupervisorLifecycleRacePreservesBoundsAndActiveLease(t
 		}
 		recordRecoveryActive(wDir, "run", "rollback-worker", start, "span-live", "running", 99)
 		finalRec, ok := LoadRecoveryRecord(wDir)
-		if !ok || !finalRec.Disabled || finalRec.Attempts != 1 || finalRec.Active == nil || finalRec.Active.Round != 99 {
+		if !ok || !finalRec.Disabled || finalRec.Attempts != 2 || finalRec.Active == nil || finalRec.Active.Round != 99 {
 			t.Fatalf("concurrent ControlItemRecovery and recordRecoveryActive clobbered fields: %+v", finalRec)
 		}
 	})
@@ -1352,5 +1352,431 @@ func TestRepeatingWorkerInterruptedAsleepAfterRoundTimeoutRecoversWithoutResetti
 	finalSched := loadSchedule(powerlossDir)
 	if finalSched.Reason != "max_lifetime" || !finalSched.End.Equal(t0.Add(2*time.Hour)) {
 		t.Fatalf("expected max_lifetime bound at original t0+2h (%v), got %+v", t0.Add(2*time.Hour), finalSched)
+	}
+}
+
+func TestRolloutHoldPreservesPreUpgradeEligibilityForWorkerAndOrchestrator(t *testing.T) {
+	setNow, _ := setupRecoveryEnv(t, "cap = 6\n")
+	start := time.Date(2026, 12, 13, 17, 0, 0, 0, time.UTC)
+	now := start.Add(5 * time.Minute)
+	setNow(now)
+
+	// Positive pre-upgrade candidates (no recovery.json yet, surviving uncleaned supervisor.json).
+	preWorkerDir := createInterruptedWorkerFixture(t, "hold-preupgrade-worker", start, true)
+	specText := strings.Replace(orchestratorExample, "name: release-train", "name: hold-preupgrade-orch", 1)
+	if _, err := ApplyOrchestrator(specText, false); err != nil {
+		t.Fatal(err)
+	}
+	preOrchDir := OrchestratorDir("hold-preupgrade-orch")
+	st, err := orchestratorState("hold-preupgrade-orch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Start = start
+	st.Rounds = 1
+	st.State = "running"
+	if err := WriteJSON(filepath.Join(preOrchDir, "state.json"), st); err != nil {
+		t.Fatal(err)
+	}
+	writeDeadSupervisorRecord(t, preOrchDir, 991101)
+
+	// Negative pre-upgrade items: corpse without supervisor.json, dormant ready orchestrator, and stopped worker.
+	corpseDir := createInterruptedWorkerFixture(t, "hold-corpse-no-sup", start, true)
+	_ = os.Remove(filepath.Join(corpseDir, "supervisor.json"))
+	stoppedDir := createInterruptedWorkerFixture(t, "hold-stopped-worker", start, true)
+	_ = os.WriteFile(filepath.Join(stoppedDir, "stop"), []byte("stop"), 0600)
+	dormantSpec := strings.Replace(orchestratorExample, "name: release-train", "name: hold-dormant-orch", 1)
+	if _, err := ApplyOrchestrator(dormantSpec, false); err != nil {
+		t.Fatal(err)
+	}
+
+	var workerLaunches, orchLaunches []string
+	runLauncher = func(d, name string) error {
+		workerLaunches = append(workerLaunches, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		orchLaunches = append(orchLaunches, name)
+		return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+	}
+
+	// Place pre-start rollout hold before first sweep.
+	if _, err := SetRecoveryHold(time.Hour, "rollout check", "adam"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sweepDiedRuns(context.Background(), start.Add(-time.Minute), func(context.Context, []string, Meta, Result) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sweeps while held persist recovery.json (status="held") without launching or losing eligibility.
+	for i := 0; i < 2; i++ {
+		repHeld, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repHeld.Recovered != 0 || repHeld.Deferred != 2 || len(workerLaunches) != 0 || len(orchLaunches) != 0 {
+			t.Fatalf("held sweep #%d unexpected: rep=%+v workers=%v orchs=%v", i+1, repHeld, workerLaunches, orchLaunches)
+		}
+	}
+	// SweepDiedRuns must hold off while pre-upgrade worker is held.
+	diedNotices := 0
+	if err := sweepDiedRuns(context.Background(), now, func(_ context.Context, _ []string, m Meta, _ Result) error {
+		if m.Name == "hold-preupgrade-worker" {
+			diedNotices++
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if diedNotices != 0 {
+		t.Fatalf("SweepDiedRuns fired while pre-upgrade worker was held: %d", diedNotices)
+	}
+
+	// Also exercise operator disable -> enable toggle on the pre-upgrade worker before release.
+	if _, err := ControlItemRecovery("hold-preupgrade-worker", true, false, "canary check"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ControlItemRecovery("hold-preupgrade-worker", false, false, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Release rollout hold: both pre-upgrade candidates MUST recover once, while negative items stay untouched.
+	if err := ReleaseRecoveryHold(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(10 * time.Second)
+	setNow(now)
+	repRel, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repRel.Recovered != 2 || strings.Join(workerLaunches, ",") != "hold-preupgrade-worker" || strings.Join(orchLaunches, ",") != "hold-preupgrade-orch" {
+		t.Fatalf("expected held pre-upgrade worker and orchestrator to recover on release: rep=%+v workers=%v orchs=%v", repRel, workerLaunches, orchLaunches)
+	}
+	// Repeated sweep does not duplicate either recovery.
+	repAfter, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repAfter.Recovered != 0 || len(workerLaunches) != 1 || len(orchLaunches) != 1 {
+		t.Fatalf("repeated sweep after hold release duplicated recovery: rep=%+v workers=%v orchs=%v", repAfter, workerLaunches, orchLaunches)
+	}
+	_ = preWorkerDir
+}
+
+func TestFailedLaunchHonorsBackoffDeadlineAndMaxAttemptsForWorkerAndOrchestrator(t *testing.T) {
+	cfg := "cap = 6\n[recovery]\nenabled = true\nmax_attempts = 2\nbackoff = \"15s\"\nmax_backoff = \"1m\"\n"
+	setNow, _ := setupRecoveryEnv(t, cfg)
+	start := time.Date(2026, 12, 13, 17, 0, 0, 0, time.UTC)
+	t0 := start.Add(5 * time.Minute)
+	setNow(t0)
+
+	// Cover both enrolled and pre-upgrade workers and orchestrators.
+	_ = createInterruptedWorkerFixture(t, "backoff-worker", start, false)
+	_ = createInterruptedWorkerFixture(t, "backoff-pre-worker", start, true)
+	_ = createInterruptedOrchestratorFixture(t, "backoff-orch", start, 64101)
+
+	workerCalls := map[string]int{}
+	orchCalls := map[string]int{}
+	runLauncher = func(_, name string) error {
+		workerCalls[name]++
+		return errors.New("launcher unavailable")
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		orchCalls[name]++
+		return errors.New("launcher unavailable")
+	}
+
+	// Sweep 1 at t=0s: attempt 1 fails for each item (1 call each).
+	rep1, err := SweepRecovery(context.Background())
+	if err == nil || rep1.Failed != 3 || rep1.Recovered != 0 {
+		t.Fatalf("t=0s expected 3 failed launches, got err=%v rep=%+v", err, rep1)
+	}
+	// Sweeps at t=1s, t=2s, and t=14s MUST honor NextAttemptAt (15s backoff): ZERO launcher calls!
+	for _, dt := range []time.Duration{1 * time.Second, 2 * time.Second, 14 * time.Second} {
+		setNow(t0.Add(dt))
+		repWait, werr := SweepRecovery(context.Background())
+		if werr != nil || repWait.Failed != 0 || repWait.Recovered != 0 || repWait.Deferred != 3 {
+			t.Fatalf("t=+%v expected 3 backoff deferrals and 0 launch calls, got err=%v rep=%+v workerCalls=%v orchCalls=%v",
+				dt, werr, repWait, workerCalls, orchCalls)
+		}
+	}
+	if workerCalls["backoff-worker"] != 1 || workerCalls["backoff-pre-worker"] != 1 || orchCalls["backoff-orch"] != 1 {
+		t.Fatalf("expected exactly 1 call per item inside 15s backoff window, got workers=%v orchs=%v", workerCalls, orchCalls)
+	}
+
+	// Sweep at t=15s: backoff deadline reached -> attempt 2 runs and fails (2nd call each, hitting max_attempts=2).
+	setNow(t0.Add(15 * time.Second))
+	rep2, err := SweepRecovery(context.Background())
+	if err == nil || rep2.Failed != 3 || rep2.Recovered != 0 {
+		t.Fatalf("t=15s expected 3 second-attempt failures, got err=%v rep=%+v", err, rep2)
+	}
+	if workerCalls["backoff-worker"] != 2 || workerCalls["backoff-pre-worker"] != 2 || orchCalls["backoff-orch"] != 2 {
+		t.Fatalf("expected 2 calls per item at t=15s, got workers=%v orchs=%v", workerCalls, orchCalls)
+	}
+
+	// Sweep at t=16s transitions all 3 items to exhausted (2/2) with ZERO additional launch calls.
+	setNow(t0.Add(16 * time.Second))
+	repEx, eerr := SweepRecovery(context.Background())
+	if eerr != nil || repEx.Exhausted != 3 || repEx.Failed != 0 || repEx.Recovered != 0 {
+		t.Fatalf("t=+16s expected 3 exhausted items and 0 launches, got err=%v rep=%+v workers=%v orchs=%v",
+			eerr, repEx, workerCalls, orchCalls)
+	}
+	// Further sweeps at t=60s preserve durable "exhausted" status in recovery.json and never launch again.
+	setNow(t0.Add(60 * time.Second))
+	repAfterEx, aerr := SweepRecovery(context.Background())
+	if aerr != nil || repAfterEx.Failed != 0 || repAfterEx.Recovered != 0 {
+		t.Fatalf("t=+60s expected 0 launches after exhaustion, got err=%v rep=%+v", aerr, repAfterEx)
+	}
+	for _, d := range []string{
+		filepath.Join(Root(), "backoff-worker"),
+		filepath.Join(Root(), "backoff-pre-worker"),
+		OrchestratorDir("backoff-orch"),
+	} {
+		rec, ok := LoadRecoveryRecord(d)
+		if !ok || rec.Status != "exhausted" || rec.Attempts != 2 {
+			t.Fatalf("expected durable exhausted status (2/2) in %s, got %+v", filepath.Base(d), rec)
+		}
+	}
+	if workerCalls["backoff-worker"] != 2 || workerCalls["backoff-pre-worker"] != 2 || orchCalls["backoff-orch"] != 2 {
+		t.Fatalf("max_attempts=2 exceeded: workers=%v orchs=%v", workerCalls, orchCalls)
+	}
+}
+
+func TestCrossBootHistoricalChildSignalOutsideShutdownWindowStaysTerminalForWorkerAndOrchestrator(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 8\n")
+	setBoot("boot-old-1")
+	tStart := time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC)
+	tStaleFail := tStart.Add(5 * time.Minute) // 40m before reboot at 15:45!
+
+	// 1. Stale worker child signal 40m before reboot with NO intervening sweep -> MUST NOT revive.
+	setNow(tStaleFail)
+	staleWorkerDir := createInterruptedWorkerFixture(t, "stale-child-worker", tStart, false)
+	_ = os.Remove(filepath.Join(staleWorkerDir, "supervisor.json"))
+	markRecoveryChildSignaled(staleWorkerDir, "run", "stale-child-worker", tStart, "1111111111111111", "terminated", "running", 0)
+	finishRecoveryActive(staleWorkerDir)
+	_ = WriteJSON(filepath.Join(staleWorkerDir, "result.json"), Result{
+		Start:    tStart,
+		End:      tStaleFail,
+		ExitCode: 143,
+		Branch:   "d/stale-child-worker",
+		SpanID:   "1111111111111111",
+	})
+
+	// 2. Stale once-orchestrator AND loop-orchestrator child signal 40m before reboot with NO intervening sweep -> MUST NOT revive.
+	onceSpec := strings.Replace(strings.Replace(orchestratorExample, "name: release-train", "name: stale-child-once-orch", 1), "mode: loop\nevery: 20m\n", "mode: once\n", 1)
+	if _, err := ApplyOrchestrator(onceSpec, false); err != nil {
+		t.Fatal(err)
+	}
+	staleOnceDir := OrchestratorDir("stale-child-once-orch")
+	onceSt, _ := orchestratorState("stale-child-once-orch")
+	onceSt.Start, onceSt.Rounds, onceSt.State, onceSt.Error = tStart, 1, "failed", "signal: terminated"
+	_ = WriteJSON(filepath.Join(staleOnceDir, "state.json"), onceSt)
+	recordRecoveryActive(staleOnceDir, "orch", "stale-child-once-orch", tStart, "", "running", 1)
+	markRecoveryChildSignaled(staleOnceDir, "orch", "stale-child-once-orch", tStart, "", "terminated", "running", 1)
+	finishRecoveryActive(staleOnceDir)
+
+	loopSpec := strings.Replace(orchestratorExample, "name: release-train", "name: stale-child-loop-orch", 1)
+	if _, err := ApplyOrchestrator(loopSpec, false); err != nil {
+		t.Fatal(err)
+	}
+	staleLoopDir := OrchestratorDir("stale-child-loop-orch")
+	loopSt, _ := orchestratorState("stale-child-loop-orch")
+	loopSt.Start, loopSt.Rounds, loopSt.State, loopSt.Error = tStart, 1, "failed", "signal: terminated"
+	_ = WriteJSON(filepath.Join(staleLoopDir, "state.json"), loopSt)
+	recordRecoveryActive(staleLoopDir, "orch", "stale-child-loop-orch", tStart, "", "running", 1)
+	markRecoveryChildSignaled(staleLoopDir, "orch", "stale-child-loop-orch", tStart, "", "terminated", "running", 1)
+	finishRecoveryActive(staleLoopDir)
+
+	// 3. Missing-timestamp child-signal record -> fails closed across reboot.
+	noTsWorkerDir := createInterruptedWorkerFixture(t, "nots-child-worker", tStart, false)
+	_ = os.Remove(filepath.Join(noTsWorkerDir, "supervisor.json"))
+	_ = WriteJSON(filepath.Join(noTsWorkerDir, "result.json"), Result{Start: tStart, End: tStaleFail, ExitCode: 143, Branch: "d/nots-child-worker"})
+	noTsRec := RecoveryRecord{
+		Version: 1,
+		Kind:    "run",
+		Name:    "nots-child-worker",
+		LastEnded: &RecoveryLease{
+			BootID:        "boot-old-1",
+			PID:           444,
+			ChildSignaled: true,
+			Signal:        "terminated",
+		},
+	}
+	if err := saveRecoveryRecord(noTsWorkerDir, &noTsRec); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Positive contrast: worker and once-orchestrator whose child was signaled 30s right before reboot -> recovers once!
+	tReboot := tStaleFail.Add(40 * time.Minute) // 15:45 (40m after stale failures)
+	tShutdownRace := tReboot.Add(-30 * time.Second)
+	setNow(tShutdownRace)
+
+	freshWorkerDir := createInterruptedWorkerFixture(t, "fresh-child-worker", tReboot.Add(-5*time.Minute), false)
+	_ = os.Remove(filepath.Join(freshWorkerDir, "supervisor.json"))
+	recordRecoveryActive(freshWorkerDir, "run", "fresh-child-worker", tReboot.Add(-5*time.Minute), "1111111111111111", "running", 0)
+	markRecoveryChildSignaled(freshWorkerDir, "run", "fresh-child-worker", tReboot.Add(-5*time.Minute), "1111111111111111", "terminated", "running", 0)
+	finishRecoveryActive(freshWorkerDir)
+	_ = WriteJSON(filepath.Join(freshWorkerDir, "result.json"), Result{
+		Start:    tReboot.Add(-5 * time.Minute),
+		End:      tShutdownRace,
+		ExitCode: 143,
+		Branch:   "d/fresh-child-worker",
+		SpanID:   "1111111111111111",
+	})
+
+	freshOnceSpec := strings.Replace(strings.Replace(orchestratorExample, "name: release-train", "name: fresh-child-once-orch", 1), "mode: loop\nevery: 20m\n", "mode: once\n", 1)
+	if _, err := ApplyOrchestrator(freshOnceSpec, false); err != nil {
+		t.Fatal(err)
+	}
+	freshOnceDir := OrchestratorDir("fresh-child-once-orch")
+	fSt, _ := orchestratorState("fresh-child-once-orch")
+	fSt.Start, fSt.Rounds, fSt.State, fSt.Error = tReboot.Add(-5*time.Minute), 1, "failed", "signal: terminated"
+	_ = WriteJSON(filepath.Join(freshOnceDir, "state.json"), fSt)
+	recordRecoveryActive(freshOnceDir, "orch", "fresh-child-once-orch", fSt.Start, "", "running", 1)
+	markRecoveryChildSignaled(freshOnceDir, "orch", "fresh-child-once-orch", fSt.Start, "", "terminated", "running", 1)
+	finishRecoveryActive(freshOnceDir)
+
+	// Unrelated reboot at tReboot (40m after stale failures, 30s after fresh shutdown race) with NO prior sweep!
+	setBoot("boot-new-2")
+	setNow(tReboot)
+
+	var launchedWorkers, launchedOrchs []string
+	runLauncher = func(d, name string) error {
+		launchedWorkers = append(launchedWorkers, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		launchedOrchs = append(launchedOrchs, name)
+		return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+	}
+
+	rep, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Recovered != 2 || strings.Join(launchedWorkers, ",") != "fresh-child-worker" || strings.Join(launchedOrchs, ",") != "fresh-child-once-orch" {
+		t.Fatalf("expected only fresh shutdown-window items to recover, got rep=%+v workers=%v orchs=%v", rep, launchedWorkers, launchedOrchs)
+	}
+}
+
+func TestEnrolledLegacySIGTERMWorkerRecoversAcrossRebootWithoutReplayingOrdinaryStops(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 10\n")
+	setBoot("boot-pre-move")
+	tStart := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
+	setNow(tStart.Add(5 * time.Minute))
+
+	enrollLiveLegacy := func(name string, timeoutMin int) string {
+		dir := createInterruptedWorkerFixture(t, name, tStart, true)
+		var m Meta
+		_ = readJSON(filepath.Join(dir, "meta.json"), &m)
+		m.Timeout = timeoutMin
+		_ = WriteJSON(filepath.Join(dir, "meta.json"), m)
+		if err := writeProcessRecord(filepath.Join(dir, "supervisor.json"), os.Getpid()); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	// Enroll live pre-upgrade workers on boot-pre-move.
+	moveWorkerDir := enrollLiveLegacy("legacy-move-worker", 240)
+	explicitStopDir := enrollLiveLegacy("legacy-explicit-stop", 240)
+	haltedDir := enrollLiveLegacy("legacy-halted-stop", 240)
+	emptySigDir := enrollLiveLegacy("legacy-empty-signal", 240)
+	killedSigDir := enrollLiveLegacy("legacy-killed-signal", 240)
+
+	repEnroll, err := SweepRecovery(context.Background())
+	if err != nil || repEnroll.Enrolled != 5 || repEnroll.Recovered != 0 {
+		t.Fatalf("expected 5 enrolled live legacy workers, got err=%v rep=%+v", err, repEnroll)
+	}
+
+	// Also add an un-enrolled historical stopped worker (no dir/stop, Stopped=true, Signal=terminated).
+	unenrolledDir := createInterruptedWorkerFixture(t, "legacy-unenrolled-stopped", tStart, true)
+	_ = os.Remove(filepath.Join(unenrolledDir, "supervisor.json"))
+
+	// Simulate OS shutdown on boot-pre-move: old run.go writes Stopped=true, Signal="terminated", removes supervisor.json,
+	// and does NOT call finishRecoveryActive.
+	tShutdown := tStart.Add(10 * time.Minute)
+	setNow(tShutdown)
+	simulateOldExit := func(dir, name, sig string) {
+		_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+		_ = WriteJSON(filepath.Join(dir, "result.json"), Result{
+			Start:    tStart,
+			End:      tShutdown,
+			ExitCode: 143,
+			Stopped:  true,
+			Signal:   sig,
+			Branch:   "d/" + name,
+			SpanID:   "1111111111111111",
+		})
+	}
+	simulateOldExit(moveWorkerDir, "legacy-move-worker", "terminated")
+	simulateOldExit(explicitStopDir, "legacy-explicit-stop", "terminated")
+	_ = os.WriteFile(filepath.Join(explicitStopDir, "stop"), nil, 0600)
+	simulateOldExit(haltedDir, "legacy-halted-stop", "terminated")
+	if _, err := steer.RunStore(Root(), "legacy-halted-stop").Enqueue("halt", "stop turn", "adam", steer.TurnBoundary, 0); err != nil {
+		t.Fatal(err)
+	}
+	simulateOldExit(emptySigDir, "legacy-empty-signal", "")
+	simulateOldExit(killedSigDir, "legacy-killed-signal", "killed")
+	simulateOldExit(unenrolledDir, "legacy-unenrolled-stopped", "terminated")
+
+	var launched []string
+	runLauncher = func(d, name string) error {
+		launched = append(launched, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+
+	// Same-boot sweep 2s after SIGTERM must NOT recover on the same boot, while preserving EnrolledLegacy within the shutdown window.
+	setNow(tShutdown.Add(2 * time.Second))
+	repSameBoot, err := SweepRecovery(context.Background())
+	if err != nil || repSameBoot.Recovered != 0 || len(launched) != 0 {
+		t.Fatalf("same-boot sweep must not recover stopped legacy worker: err=%v rep=%+v launched=%v", err, repSameBoot, launched)
+	}
+
+	// Host powers back on 90 minutes later after physical cluster move on a new kernel boot_id!
+	setBoot("boot-post-move")
+	setNow(tShutdown.Add(90 * time.Minute))
+	repMove, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repMove.Recovered != 1 || strings.Join(launched, ",") != "legacy-move-worker" {
+		t.Fatalf("expected ONLY legacy-move-worker to recover across confirmed move reboot, got rep=%+v launched=%v", repMove, launched)
+	}
+
+	// Verify same-boot non-shutdown survival (>10m on old boot) retires an enrolled legacy SIGTERM worker so a later reboot never replays it.
+	setBoot("boot-stay-up-1")
+	tStart2 := tShutdown.Add(2 * time.Hour)
+	setNow(tStart2)
+	staleLegacyDir := createInterruptedWorkerFixture(t, "legacy-killed-midboot", tStart2, true)
+	var m2 Meta
+	_ = readJSON(filepath.Join(staleLegacyDir, "meta.json"), &m2)
+	m2.Timeout = 240
+	_ = WriteJSON(filepath.Join(staleLegacyDir, "meta.json"), m2)
+	_ = writeProcessRecord(filepath.Join(staleLegacyDir, "supervisor.json"), os.Getpid())
+	if _, err := SweepRecovery(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(staleLegacyDir, "supervisor.json"))
+	_ = WriteJSON(filepath.Join(staleLegacyDir, "result.json"), Result{
+		Start:    tStart2,
+		End:      tStart2.Add(time.Minute),
+		ExitCode: 143,
+		Stopped:  true,
+		Signal:   "terminated",
+		Branch:   "d/legacy-killed-midboot",
+		SpanID:   "1111111111111111",
+	})
+	// Host keeps running and sweeping on boot-stay-up-1 for 25 minutes (>10m shutdown window), then reboots later.
+	setNow(tStart2.Add(25 * time.Minute))
+	if _, err := SweepRecovery(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	setBoot("boot-stay-up-2")
+	setNow(tStart2.Add(30 * time.Minute))
+	repLaterReboot, err := SweepRecovery(context.Background())
+	if err != nil || repLaterReboot.Recovered != 0 || len(launched) != 1 {
+		t.Fatalf("mid-boot legacy SIGTERM retired after 25m on same boot must not revive on later reboot: err=%v rep=%+v launched=%v", err, repLaterReboot, launched)
 	}
 }

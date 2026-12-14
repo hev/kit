@@ -103,6 +103,11 @@ func TestDispatchRecoverCLIOperatorControlsAndViews(t *testing.T) {
 	if out, err := runDispatchView(t, "recover", "enable", "o-cli-orch", "--reset"); err != nil || !strings.Contains(out, "attempt counter reset") {
 		t.Fatalf("recover enable --reset failed: %v\n%s", err, out)
 	}
+	// Pre-upgrade orchestrator retains surviving supervisor.json eligibility after hold + disable + release + enable.
+	afterHoldDryRun, err := runDispatchView(t, "recover", "--dry-run")
+	if err != nil || !strings.Contains(afterHoldDryRun, "o-cli-orch") || !strings.Contains(afterHoldDryRun, "would recover") {
+		t.Fatalf("expected o-cli-orch to remain eligible after hold release and enable, got err=%v:\n%s", err, afterHoldDryRun)
+	}
 
 	// Dispatch show --brief also prints Recovery: when recovery.json has notable state.
 	var runBrief bytes.Buffer

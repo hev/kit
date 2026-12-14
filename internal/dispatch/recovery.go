@@ -38,17 +38,18 @@ var (
 // RecoveryLease records the live or interrupted supervisor ownership of one
 // worker attempt or orchestrator supervisor generation.
 type RecoveryLease struct {
-	BootID        string    `json:"boot_id,omitempty"`
-	PID           int       `json:"pid,omitempty"`
-	Created       string    `json:"created,omitempty"`
-	AttemptStart  time.Time `json:"attempt_start,omitzero"`
-	SpanID        string    `json:"span_id,omitempty"`
-	Phase         string    `json:"phase,omitempty"`
-	Round         int       `json:"round,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at,omitzero"`
-	Interrupted   bool      `json:"interrupted,omitempty"`
-	ChildSignaled bool      `json:"child_signaled,omitempty"`
-	Signal        string    `json:"signal,omitempty"`
+	BootID         string    `json:"boot_id,omitempty"`
+	PID            int       `json:"pid,omitempty"`
+	Created        string    `json:"created,omitempty"`
+	AttemptStart   time.Time `json:"attempt_start,omitzero"`
+	SpanID         string    `json:"span_id,omitempty"`
+	Phase          string    `json:"phase,omitempty"`
+	Round          int       `json:"round,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at,omitzero"`
+	EnrolledLegacy bool      `json:"enrolled_legacy,omitempty"`
+	Interrupted    bool      `json:"interrupted,omitempty"`
+	ChildSignaled  bool      `json:"child_signaled,omitempty"`
+	Signal         string    `json:"signal,omitempty"`
 }
 
 // RecoveryEvent is one bounded audit entry in dir/recovery.json.
@@ -291,14 +292,15 @@ func enrollLiveSupervisorRecovery(dir, kind, name string, start time.Time, spanI
 			rec.FirstSeenAt = now
 		}
 		rec.Active = &RecoveryLease{
-			BootID:       hostBootID(),
-			PID:          pid,
-			Created:      created,
-			AttemptStart: start.UTC(),
-			SpanID:       spanID,
-			Phase:        phase,
-			Round:        round,
-			UpdatedAt:    now,
+			BootID:         hostBootID(),
+			PID:            pid,
+			Created:        created,
+			AttemptStart:   start.UTC(),
+			SpanID:         spanID,
+			Phase:          phase,
+			Round:          round,
+			UpdatedAt:      now,
+			EnrolledLegacy: true,
 		}
 		rec.LastEnded = nil
 		rec.PendingKey = ""
@@ -455,16 +457,92 @@ func markRecoveryChildSignaled(dir, kind, name string, start time.Time, spanID, 
 
 func clearRecoveryInterrupted(dir string) {
 	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
-		if !ok || rec.Active == nil || !rec.Active.Interrupted {
+		if !ok || rec.Active == nil || (!rec.Active.Interrupted && !rec.Active.ChildSignaled) {
 			return false
 		}
 		now := recoveryNow()
 		rec.Active.Interrupted = false
+		rec.Active.ChildSignaled = false
 		rec.Active.Signal = ""
 		rec.Active.UpdatedAt = now
 		rec.UpdatedAt = now
 		return true
 	})
+}
+
+func isLegacyShutdownSignal(sig string) bool {
+	switch sig {
+	case "terminated", "hangup", "interrupt", "windows-shutdown":
+		return true
+	default:
+		return false
+	}
+}
+
+// validCrossBootChildSignal accepts a child shutdown-signal exit across a
+// kernel boot boundary only when the failure timestamp is recorded and falls
+// within sameBootShutdownWindow of the post-reboot sweep. Stale child failures
+// from earlier on a prior boot stay permanently terminal across later reboots.
+func validCrossBootChildSignal(ended *RecoveryLease, resultEnd time.Time, bootID string, now time.Time) bool {
+	if ended == nil || !ended.ChildSignaled {
+		return false
+	}
+	if ended.BootID == "" || bootID == "" || ended.BootID == bootID {
+		return false
+	}
+	if ended.UpdatedAt.IsZero() {
+		return false
+	}
+	age := now.Sub(ended.UpdatedAt)
+	if age < 0 || age > sameBootShutdownWindow {
+		return false
+	}
+	if !resultEnd.IsZero() {
+		endAge := now.Sub(resultEnd)
+		if endAge < -time.Minute || endAge > sameBootShutdownWindow {
+			return false
+		}
+	}
+	return true
+}
+
+// validEnrolledLegacyShutdown recognizes a pre-upgrade worker supervisor that
+// was positively enrolled while live on the prior kernel boot and then wrote
+// Legacy run.go's SIGTERM result (Stopped=true, Signal=terminated) during OS
+// shutdown without an explicit dir/stop file or halt.
+func validEnrolledLegacyShutdown(dir string, r Result, rec RecoveryRecord, bootID string, now time.Time) bool {
+	if rec.Active == nil || !rec.Active.EnrolledLegacy {
+		return false
+	}
+	if rec.Active.BootID == "" || bootID == "" || rec.Active.BootID == bootID {
+		return false
+	}
+	if exists(filepath.Join(dir, "stop")) {
+		return false
+	}
+	if r.Closed() || r.SupersededBy != "" || r.Halted || r.HaltEscalated || workerHalted(dir, r.Start) {
+		return false
+	}
+	if !r.Stopped || !isLegacyShutdownSignal(r.Signal) || r.End.IsZero() || now.Before(r.End) {
+		return false
+	}
+	if rec.Active.AttemptStart.IsZero() || r.Start.IsZero() || !rec.Active.AttemptStart.Equal(r.Start) {
+		return false
+	}
+	if rec.Active.SpanID != "" && r.SpanID != "" && rec.Active.SpanID != r.SpanID {
+		return false
+	}
+	// If hevd continued sweeping on the prior boot beyond sameBootShutdownWindow
+	// after r.End, the legacy supervisor died on a running host rather than
+	// during OS shutdown; fail closed.
+	var lastRep RecoveryReport
+	if readJSON(recoveryStatusPath(), &lastRep) == nil &&
+		lastRep.BootID == rec.Active.BootID &&
+		!lastRep.SweptAt.IsZero() &&
+		lastRep.SweptAt.Sub(r.End) > sameBootShutdownWindow {
+		return false
+	}
+	return true
 }
 
 func finishRecoveryActive(dir string) {
@@ -608,26 +686,43 @@ func rollbackRecoveryAttemptOnLaunchFailure(dir, kind, name, interruptionKey, bo
 				cur.FirstSeenAt = now
 			}
 		}
-		cur.Attempts = snap.prev.Attempts
+		attempt := snap.attempt
+		if attempt <= snap.prev.Attempts {
+			attempt = snap.prev.Attempts + 1
+		}
+		cur.Attempts = attempt
 		cur.LastInterruptionKey = snap.prev.LastInterruptionKey
 		cur.LastRecoveredAt = snap.prev.LastRecoveredAt
 		cur.Events = append([]RecoveryEvent(nil), snap.prev.Events...)
 		if clearEvidence {
 			cur.Active = nil
 			cur.LastEnded = nil
+			cur.PendingKey = ""
+			cur.NextAttemptAt = time.Time{}
+			if !disabled {
+				cur.Status, cur.Reason = "failed", failReason
+			}
 		} else {
 			cur.Active = cloneRecoveryLease(snap.prev.Active)
 			cur.LastEnded = cloneRecoveryLease(snap.prev.LastEnded)
+			if cur.Attempts >= maxAttempts {
+				cur.PendingKey = ""
+				cur.NextAttemptAt = time.Time{}
+				if !disabled {
+					cur.Status, cur.Reason = "failed", failReason
+				}
+			} else {
+				delay := recoveryBackoffDuration(max(1, cur.Attempts), baseBackoff, maxBackoff)
+				cur.PendingKey = interruptionKey
+				cur.NextAttemptAt = now.Add(delay)
+				if !disabled {
+					cur.Status, cur.Reason = "deferred", failReason
+				}
+			}
 		}
 		cur.Disabled, cur.DisabledReason = disabled, disabledReason
-		delay := recoveryBackoffDuration(max(1, cur.Attempts+1), baseBackoff, maxBackoff)
-		cur.PendingKey = interruptionKey
-		cur.NextAttemptAt = now.Add(delay)
-		if !cur.Disabled {
-			cur.Status, cur.Reason = "deferred", failReason
-		}
 		cur.UpdatedAt = now
-		appendRecoveryEvent(cur, now, "failed", interruptionKey, cur.Attempts+1, bootID, failReason)
+		appendRecoveryEvent(cur, now, "failed", interruptionKey, cur.Attempts, bootID, failReason)
 		return true
 	})
 }
@@ -1258,13 +1353,15 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		item.Action, item.Reason = "skipped", scrubRecoveryReason(reason, dir)
 		if !dryRun && exists(recoveryRecordPath(dir)) {
 			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, ok bool) bool {
-				if !ok || supervisorLive(dir) {
+				if !ok || supervisorLive(dir) || cur.Status == "exhausted" {
 					return false
 				}
 				keepSameBootChildSignal := reason == "historical failure" &&
 					cur.LastEnded != nil && cur.LastEnded.ChildSignaled &&
 					cur.LastEnded.BootID == bootID &&
-					(cur.LastEnded.UpdatedAt.IsZero() || now.Sub(cur.LastEnded.UpdatedAt) <= sameBootShutdownWindow)
+					!cur.LastEnded.UpdatedAt.IsZero() &&
+					now.Sub(cur.LastEnded.UpdatedAt) >= 0 &&
+					now.Sub(cur.LastEnded.UpdatedAt) <= sameBootShutdownWindow
 				if cur.Active == nil && (cur.LastEnded == nil || keepSameBootChildSignal) && cur.Status != "deferred" && cur.Status != "held" {
 					return false
 				}
@@ -1324,15 +1421,16 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		return markSkipped("until deadline expired")
 	}
 
-	crossBootChildSignal := rec.LastEnded != nil && rec.LastEnded.ChildSignaled && rec.LastEnded.BootID != "" && bootID != "" && rec.LastEnded.BootID != bootID
+	crossBootChildSignal := validCrossBootChildSignal(rec.LastEnded, time.Time{}, bootID, now)
 	if !repeat && st.State == "failed" && !crossBootChildSignal && !(rec.Active != nil && rec.Active.Interrupted) {
 		return markSkipped("historical failure")
 	}
 
 	// Require positive evidence of a previously running supervisor: an active
-	// recovery lease, a cross-boot shutdown signal on a running round child, or
-	// an uncleaned pre-upgrade supervisor.json.
-	preUpgradeSupervisor := !hasRec && exists(supPath)
+	// recovery lease, a cross-boot shutdown signal on a running round child
+	// within the shutdown window, or an uncleaned supervisor.json that has not
+	// already been settled as skipped, exhausted, or delegated.
+	preUpgradeSupervisor := exists(supPath) && (!hasRec || (rec.Status != "skipped" && rec.Status != "exhausted" && rec.Status != "delegated"))
 	if rec.Active == nil && !crossBootChildSignal && !preUpgradeSupervisor {
 		return markSkipped("not previously running")
 	}
@@ -1402,11 +1500,11 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		return item, nil
 	}
 
-	// Enforce exponential backoff across repeated interruptions.
-	if rec.Attempts > 0 {
+	// Enforce exponential backoff across repeated interruptions and failed launches.
+	if rec.Attempts > 0 || !rec.NextAttemptAt.IsZero() {
 		nextAttempt := rec.NextAttemptAt
-		if rec.PendingKey != interruptionKey || nextAttempt.IsZero() {
-			delay := recoveryBackoffDuration(rec.Attempts, policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
+		if (rec.PendingKey != "" && rec.PendingKey != interruptionKey) || nextAttempt.IsZero() {
+			delay := recoveryBackoffDuration(max(1, rec.Attempts), policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
 			base := now
 			if !rec.LastRecoveredAt.IsZero() && rec.LastRecoveredAt.After(base) {
 				base = rec.LastRecoveredAt
@@ -1528,28 +1626,40 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		item.Action, item.Reason, item.Attempt = "exhausted", exReason, snap.attempt
 		return item, nil
 	}
+	statePath := filepath.Join(dir, "state.json")
+	prevStateBytes, prevStateErr := os.ReadFile(statePath)
+	wakePath := filepath.Join(dir, "wake")
+	hadWake := exists(wakePath)
 	prevSupBytes, prevSupErr := os.ReadFile(supPath)
 	_ = os.Remove(supPath)
+	mutatedState := false
 	if crossBootChildSignal && latestSt.State == "failed" {
 		latestSt.State = "running"
 		latestSt.Error = ""
 		if latestSt.ConsecutiveFailures > 0 {
 			latestSt.ConsecutiveFailures--
 		}
-		_ = WriteJSON(filepath.Join(dir, "state.json"), latestSt)
+		_ = WriteJSON(statePath, latestSt)
+		mutatedState = true
 	}
 	if wasMidRound {
-		_ = os.WriteFile(filepath.Join(dir, "wake"), []byte("recovery"), 0600)
+		_ = os.WriteFile(wakePath, []byte("recovery"), 0600)
 	}
 	unlock()
 
 	if err := recoveryOrchestratorLauncher(name); err != nil {
+		if mutatedState && prevStateErr == nil {
+			_ = os.WriteFile(statePath, prevStateBytes, 0600)
+		}
+		if wasMidRound && !hadWake {
+			_ = os.Remove(wakePath)
+		}
 		if prevSupErr == nil && !exists(supPath) {
 			_ = os.WriteFile(supPath, prevSupBytes, 0600)
 		}
 		failReason := scrubRecoveryReason("launch orchestrator: "+err.Error(), dir)
 		rollbackRecoveryAttemptOnLaunchFailure(dir, "orch", name, interruptionKey, bootID, failReason, maxAttempts, policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault(), now, snap, false)
-		item.Action, item.Reason, item.Attempt = "failed", failReason, snap.prev.Attempts+1
+		item.Action, item.Reason, item.Attempt = "failed", failReason, snap.attempt
 		return item, err
 	}
 
@@ -1640,21 +1750,36 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		return item, nil
 	}
 
+	var r Result
+	hasResult := readJSON(filepath.Join(dir, "result.json"), &r) == nil
+
 	markSkipped := func(reason string) (RecoveryItem, error) {
 		item.Action, item.Reason = "skipped", scrubRecoveryReason(reason, dir)
 		if !dryRun && exists(recoveryRecordPath(dir)) {
 			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, ok bool) bool {
-				if !ok || supervisorLive(dir) || processRecordMayBeLive(admPath) {
+				if !ok || supervisorLive(dir) || processRecordMayBeLive(admPath) || cur.Status == "exhausted" {
 					return false
 				}
 				keepSameBootChildSignal := reason == "historical failure" &&
 					cur.LastEnded != nil && cur.LastEnded.ChildSignaled &&
 					cur.LastEnded.BootID == bootID &&
-					(cur.LastEnded.UpdatedAt.IsZero() || now.Sub(cur.LastEnded.UpdatedAt) <= sameBootShutdownWindow)
-				if cur.Active == nil && (cur.LastEnded == nil || keepSameBootChildSignal) && cur.Status != "deferred" && cur.Status != "held" {
+					!cur.LastEnded.UpdatedAt.IsZero() &&
+					now.Sub(cur.LastEnded.UpdatedAt) >= 0 &&
+					now.Sub(cur.LastEnded.UpdatedAt) <= sameBootShutdownWindow
+				keepSameBootLegacyStop := reason == "stopped" &&
+					cur.Active != nil && cur.Active.EnrolledLegacy &&
+					cur.Active.BootID != "" && cur.Active.BootID == bootID &&
+					!exists(filepath.Join(dir, "stop")) &&
+					isLegacyShutdownSignal(r.Signal) &&
+					!r.End.IsZero() &&
+					now.Sub(r.End) >= 0 &&
+					now.Sub(r.End) <= sameBootShutdownWindow
+				if (cur.Active == nil || keepSameBootLegacyStop) && (cur.LastEnded == nil || keepSameBootChildSignal) && cur.Status != "deferred" && cur.Status != "held" {
 					return false
 				}
-				cur.Active = nil
+				if !keepSameBootLegacyStop {
+					cur.Active = nil
+				}
 				if !keepSameBootChildSignal {
 					cur.LastEnded = nil
 				}
@@ -1679,10 +1804,9 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		return markSkipped("explicit stop file present")
 	}
 
-	crossBootChildSignal := rec.LastEnded != nil && rec.LastEnded.ChildSignaled && rec.LastEnded.BootID != "" && bootID != "" && rec.LastEnded.BootID != bootID
+	crossBootChildSignal := validCrossBootChildSignal(rec.LastEnded, r.End, bootID, now)
+	legacyShutdown := validEnrolledLegacyShutdown(dir, r, rec, bootID, now)
 
-	var r Result
-	hasResult := readJSON(filepath.Join(dir, "result.json"), &r) == nil
 	if !hasResult {
 		if !m.Start.IsZero() && now.Sub(m.Start) < diedLaunchGrace && !(rec.Active != nil && rec.Active.Interrupted) && !crossBootChildSignal {
 			item.Action, item.Reason = "deferred", "within initial launch grace"
@@ -1696,7 +1820,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 	if r.Closed() || r.SupersededBy != "" {
 		return markSkipped("closed")
 	}
-	if r.Stopped {
+	if r.Stopped && !legacyShutdown {
 		return markSkipped("stopped")
 	}
 	if r.LaunchUnconfirmed || strings.HasPrefix(r.Error, "supervisor did not confirm launch") {
@@ -1732,7 +1856,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 
 	if m.Every != "" {
 		sched := loadSchedule(dir)
-		if !sched.End.IsZero() {
+		if !sched.End.IsZero() && !(legacyShutdown && sched.Reason == "stopped") {
 			reason := "repeat ended"
 			if sched.Reason != "" {
 				reason += ": " + sched.Reason
@@ -1758,7 +1882,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 			}
 		}
 	} else {
-		if hasResult && !r.End.IsZero() && !r.Interrupted && !(rec.Active != nil && rec.Active.Interrupted) && !crossBootChildSignal {
+		if hasResult && !r.End.IsZero() && !r.Interrupted && !legacyShutdown && !(rec.Active != nil && rec.Active.Interrupted) && !crossBootChildSignal {
 			if r.ExitCode == 0 {
 				return markSkipped("completed")
 			}
@@ -1768,7 +1892,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		if refStart.IsZero() {
 			refStart = m.Start
 		}
-		if !refStart.IsZero() && now.Sub(refStart) < diedLaunchGrace && !r.Interrupted && !(rec.Active != nil && rec.Active.Interrupted) && !crossBootChildSignal {
+		if !refStart.IsZero() && now.Sub(refStart) < diedLaunchGrace && !r.Interrupted && !legacyShutdown && !(rec.Active != nil && rec.Active.Interrupted) && !crossBootChildSignal {
 			item.Action, item.Reason = "deferred", "within launch grace"
 			return item, nil
 		}
@@ -1783,8 +1907,8 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 
 	// Require positive interruption evidence so historical pre-upgrade dead
 	// runs without an uncleaned supervisor record are never blanket-revived.
-	preUpgradeSupervisor := !hasRec && exists(supPath) && (r.Start.IsZero() || !r.DiedNoticeStart.Equal(r.Start))
-	if rec.Active == nil && !r.Interrupted && !crossBootChildSignal && !preUpgradeSupervisor {
+	preUpgradeSupervisor := exists(supPath) && (r.Start.IsZero() || !r.DiedNoticeStart.Equal(r.Start)) && (!hasRec || (rec.Status != "skipped" && rec.Status != "exhausted" && rec.Status != "delegated"))
+	if rec.Active == nil && !r.Interrupted && !legacyShutdown && !crossBootChildSignal && !preUpgradeSupervisor {
 		return markSkipped("no positive interruption evidence")
 	}
 
@@ -1874,17 +1998,17 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 				appendRecoveryEvent(cur, now, "exhausted", interruptionKey, cur.Attempts, bootID, reason)
 				return true
 			})
-			if r.Interrupted {
+			if r.Interrupted || legacyShutdown {
 				deliverExhaustedInterruptedNotice(ctx, dir, m, r)
 			}
 		}
 		return item, nil
 	}
 
-	if rec.Attempts > 0 {
+	if rec.Attempts > 0 || !rec.NextAttemptAt.IsZero() {
 		nextAttempt := rec.NextAttemptAt
-		if rec.PendingKey != interruptionKey || nextAttempt.IsZero() {
-			delay := recoveryBackoffDuration(rec.Attempts, policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
+		if (rec.PendingKey != "" && rec.PendingKey != interruptionKey) || nextAttempt.IsZero() {
+			delay := recoveryBackoffDuration(max(1, rec.Attempts), policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
 			base := now
 			if !rec.LastRecoveredAt.IsZero() && rec.LastRecoveredAt.After(base) {
 				base = rec.LastRecoveredAt
@@ -1946,7 +2070,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		return item, nil
 	}
 
-	outcome, err := recoverWorkerLocked(name, dir, interruptionKey, bootID, policy, now)
+	outcome, err := recoverWorkerLocked(name, dir, interruptionKey, bootID, legacyShutdown, policy, now)
 	if outcome.disabled {
 		item.Action, item.Reason = "disabled", outcome.disabledReason
 		if item.Reason == "" {
@@ -1995,14 +2119,22 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 				if cur.FirstSeenAt.IsZero() {
 					cur.FirstSeenAt = now
 				}
-				delay := recoveryBackoffDuration(max(1, cur.Attempts+1), policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
-				cur.PendingKey = interruptionKey
-				cur.NextAttemptAt = now.Add(delay)
-				if !cur.Disabled {
-					cur.Status, cur.Reason = "deferred", reason
+				cur.Attempts++
+				if cur.Attempts >= maxAttempts {
+					cur.PendingKey, cur.NextAttemptAt = "", time.Time{}
+					if !cur.Disabled {
+						cur.Status, cur.Reason = "failed", reason
+					}
+				} else {
+					delay := recoveryBackoffDuration(max(1, cur.Attempts), policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault())
+					cur.PendingKey = interruptionKey
+					cur.NextAttemptAt = now.Add(delay)
+					if !cur.Disabled {
+						cur.Status, cur.Reason = "deferred", reason
+					}
 				}
 				cur.UpdatedAt = now
-				appendRecoveryEvent(cur, now, "failed", interruptionKey, cur.Attempts+1, bootID, reason)
+				appendRecoveryEvent(cur, now, "failed", interruptionKey, cur.Attempts, bootID, reason)
 				return true
 			})
 		}
@@ -2096,7 +2228,7 @@ type workerRecoveryOutcome struct {
 // recoverWorkerLocked performs the atomic in-place relaunch of an interrupted
 // worker, preserving order.md, inbox.md, status.md, report.md, wt/, branch,
 // ownership, history.json, authority, and original timeout/lifetime budget.
-func recoverWorkerLocked(name, dir, interruptionKey, bootID string, policy Config, now time.Time) (out workerRecoveryOutcome, err error) {
+func recoverWorkerLocked(name, dir, interruptionKey, bootID string, legacyShutdown bool, policy Config, now time.Time) (out workerRecoveryOutcome, err error) {
 	unlock, err := lockRoot()
 	if err != nil {
 		return out, err
@@ -2140,7 +2272,7 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, policy Confi
 	}
 	if m.Every != "" {
 		sched := loadSchedule(dir)
-		if !sched.End.IsZero() {
+		if !sched.End.IsZero() && !(legacyShutdown && sched.Reason == "stopped") {
 			reason := "repeat ended"
 			if sched.Reason != "" {
 				reason += ": " + sched.Reason
@@ -2260,6 +2392,36 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, policy Confi
 
 	// Bind the interrupted attempt's result onto history.json before archiving
 	// result.json and log. Do NOT rename order.md, inbox.md, status.md, or report.md.
+	metaPath := filepath.Join(dir, "meta.json")
+	prevMetaBytes, prevMetaErr := os.ReadFile(metaPath)
+	historyPath := filepath.Join(dir, "history.json")
+	prevHistoryBytes, prevHistoryErr := os.ReadFile(historyPath)
+	schedPath := filepath.Join(dir, "schedule.json")
+	prevSchedBytes, prevSchedErr := os.ReadFile(schedPath)
+	type archivedFile struct {
+		orig string
+		dst  string
+	}
+	var archived []archivedFile
+	restoreWorkerFiles := func() {
+		for i := len(archived) - 1; i >= 0; i-- {
+			if exists(archived[i].dst) && !exists(archived[i].orig) {
+				_ = os.Rename(archived[i].dst, archived[i].orig)
+			}
+		}
+		if prevMetaErr == nil {
+			_ = os.WriteFile(metaPath, prevMetaBytes, 0600)
+		}
+		if prevHistoryErr == nil {
+			_ = os.WriteFile(historyPath, prevHistoryBytes, 0600)
+		} else if os.IsNotExist(prevHistoryErr) {
+			_ = os.Remove(historyPath)
+		}
+		if prevSchedErr == nil {
+			_ = os.WriteFile(schedPath, prevSchedBytes, 0600)
+		}
+	}
+
 	priorHistory := history(dir, m)
 	stamp := fmt.Sprint(now.UnixNano())
 	archiveNames := []string{"result.json"}
@@ -2269,25 +2431,28 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, policy Confi
 	for _, file := range archiveNames {
 		p := filepath.Join(dir, file)
 		if exists(p) {
-			if err := os.Rename(p, p+"."+stamp); err != nil {
+			dst := p + "." + stamp
+			if err := os.Rename(p, dst); err != nil {
+				restoreWorkerFiles()
 				return out, err
 			}
+			archived = append(archived, archivedFile{orig: p, dst: dst})
 		}
 	}
 	if m.Parent != "" {
 		_ = os.Remove(filepath.Join(dir, "verdict.json"))
 	}
-	prevSupBytes, prevSupErr := os.ReadFile(supPath)
-	_ = os.Remove(supPath)
 
 	m.Recovered++
 	beginAttempt(&m, "")
 	orderText, err := os.ReadFile(filepath.Join(dir, "order.md"))
 	if err != nil {
+		restoreWorkerFiles()
 		return out, err
 	}
 	contextErr := prepareContext(dir, &m, string(orderText))
-	if err := WriteJSON(filepath.Join(dir, "meta.json"), m); err != nil {
+	if err := WriteJSON(metaPath, m); err != nil {
+		restoreWorkerFiles()
 		return out, err
 	}
 	priorHistory.Attempts = append(priorHistory.Attempts, Attempt{
@@ -2295,7 +2460,8 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, policy Confi
 		Revision: len(priorHistory.Revisions),
 		Meta:     m,
 	})
-	if err := WriteJSON(filepath.Join(dir, "history.json"), priorHistory); err != nil {
+	if err := WriteJSON(historyPath, priorHistory); err != nil {
+		restoreWorkerFiles()
 		return out, err
 	}
 	if contextErr != nil {
@@ -2307,6 +2473,11 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, policy Confi
 	}
 
 	sched := loadSchedule(dir)
+	if m.Every != "" && legacyShutdown && !sched.End.IsZero() && sched.Reason == "stopped" {
+		sched.End = time.Time{}
+		sched.Reason = ""
+		_ = WriteJSON(schedPath, sched)
+	}
 	workerPhase := "running"
 	if m.Every != "" && !sched.Next.IsZero() && now.Before(sched.Next) {
 		workerPhase = "asleep"
@@ -2314,32 +2485,41 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, policy Confi
 	reason := "recovered in place preserving worktree, order, inbox, ownership, and remaining budget"
 	snap, commitErr := commitRecoveryAttemptBeforeLaunch(dir, "run", name, interruptionKey, bootID, workerPhase, m.SpanID, reason, m.Start.UTC(), sched.Rounds, maxAttempts, now)
 	if commitErr != nil {
+		restoreWorkerFiles()
 		return out, commitErr
 	}
 	if snap.disabled {
+		restoreWorkerFiles()
 		out.disabled = true
 		out.disabledReason = snap.disabledReason
 		return out, nil
 	}
 	if snap.alreadyRecovered {
+		restoreWorkerFiles()
 		out.skippedReason = "interruption already recovered"
 		return out, nil
 	}
 	if snap.exhausted {
+		restoreWorkerFiles()
 		out.exhausted = true
 		out.attempt = snap.attempt
 		return out, nil
 	}
 
+	prevSupBytes, prevSupErr := os.ReadFile(supPath)
+	_ = os.Remove(supPath)
 	if err := runLauncher(dir, name); err != nil {
 		unconfirmed := errors.Is(err, errLaunchUnconfirmed)
 		if unconfirmed {
 			recordUnconfirmed(dir, m, err)
-		} else if prevSupErr == nil && !exists(supPath) {
-			_ = os.WriteFile(supPath, prevSupBytes, 0600)
+		} else {
+			restoreWorkerFiles()
+			if prevSupErr == nil && !exists(supPath) {
+				_ = os.WriteFile(supPath, prevSupBytes, 0600)
+			}
 		}
 		out.failReason = scrubRecoveryReason("recover worker: "+err.Error(), dir)
-		out.attempt = snap.prev.Attempts + 1
+		out.attempt = snap.attempt
 		out.rolledBack = true
 		rollbackRecoveryAttemptOnLaunchFailure(dir, "run", name, interruptionKey, bootID, out.failReason, maxAttempts, policy.Recovery.BackoffOrDefault(), policy.Recovery.MaxBackoffOrDefault(), now, snap, unconfirmed)
 		return out, err
