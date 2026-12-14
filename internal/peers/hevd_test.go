@@ -77,6 +77,8 @@ func TestHEVDUnreachableNeverFallsBack(t *testing.T) {
 	}
 }
 func TestHEVDRealInboxAndRetry(t *testing.T) {
+	t.Setenv("HEV_RUN", "sample")
+	t.Setenv("HEV_DISPATCH_TAG", "map-42")
 	e, call := fixture(t)
 	srv := httptest.NewServer(e.Handler("secret"))
 	defer srv.Close()
@@ -87,6 +89,10 @@ func TestHEVDRealInboxAndRetry(t *testing.T) {
 		if err != nil || !strings.Contains(out.String(), "delivered to session inbox") {
 			t.Fatal(out.String(), err)
 		}
+	}
+	peek, e2 := call("", "inbox", "--peek", "--json")
+	if e2 != nil || !strings.Contains(peek, `"dispatch_tag":"map-42"`) {
+		t.Fatal(peek, e2)
 	}
 	s, err := call("", "inbox", "--count")
 	if err != nil || strings.TrimSpace(s) != "1" {

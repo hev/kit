@@ -1,5 +1,6 @@
 {
   "sessions": [
+    "dispatch_tag",
     "order",
     "trace_id",
     "session_id",
@@ -26,6 +27,7 @@
     "context_digest"
   ],
   "chunks": [
+    "dispatch_tag",
     "order",
     "session_id",
     "harness",

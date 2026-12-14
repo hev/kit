@@ -184,7 +184,14 @@ scripts; open a hit's context with hev traces show --json <session-id>.
 			}
 			queryOrder = names[0]
 		}
+		tag, err := dispatchTagFlag(cmd)
+		if err != nil {
+			return err
+		}
 		k := kitSignedIn()
+		if k != nil && tag != "" {
+			return fmt.Errorf("--tag is unavailable for signed-in Kit search")
+		}
 		if k != nil && queryOrder != "" && cmd.Flags().Changed("namespace") {
 			return fmt.Errorf("--namespace cannot be combined with --order when signed in to Kit")
 		}
@@ -203,6 +210,9 @@ scripts; open a hit's context with hev traces show --json <session-id>.
 		filter, err := queryFilter(time.Now())
 		if err != nil {
 			return err
+		}
+		if tag != "" {
+			filter = layer.And(filter, []any{"dispatch_tag", "Eq", tag})
 		}
 		cl, err := traces(queryNamespace)
 		if err != nil {
@@ -259,6 +269,11 @@ scripts; open a hit's context with hev traces show --json <session-id>.
 		}
 		if err != nil {
 			return err
+		}
+		for _, h := range hits {
+			if tag != "" && h.DispatchTag != tag {
+				return fmt.Errorf("trace archive did not honor --tag")
+			}
 		}
 		// The fused set can hold up to one top_k per leg; --top is the
 		// caller's budget.
@@ -598,6 +613,7 @@ func truncLeft(s string, max int) string {
 
 func init() {
 	queryCmd.Flags().StringArray("order", nil, "Only results for this exact dispatch order `name`")
+	queryCmd.Flags().StringArray("tag", nil, "Only chunks indexed with this dispatch tag")
 	queryCmd.Flags().StringVar(&queryContext, "context", "", "Only chunks from dispatch worker sessions given this context bundle digest")
 	queryCmd.Flags().StringVar(&queryNamespace, "namespace", "", "Layer namespace (default $HEVLAYER_NAMESPACE or hev-traces)")
 	queryCmd.Flags().IntVar(&queryTopK, "top", 8, "results to return")

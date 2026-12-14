@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"github.com/hev/kit/internal/dispatchtag"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -302,6 +303,9 @@ func summary(row dispatch.Row) map[string]any {
 		if field, ok := value[key]; ok {
 			out[key] = field
 		}
+	}
+	if dispatchtag.ValidTag(row.Tag) {
+		out["tag"] = row.Tag
 	}
 	switch row.Order.Harness {
 	case "codex", "claude":

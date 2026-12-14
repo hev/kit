@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"io"
 	"os"
 	"path/filepath"
@@ -235,7 +236,11 @@ func (e *Engine) chat(ctx context.Context, args []string, in io.Reader, out, err
 		if err := os.MkdirAll(filepath.Dir(history), 0700); err != nil {
 			return err
 		}
-		if err := e.store().Append(history, Message{"chat": id, "message": own.Address + ": " + body}); err != nil {
+		record := Message{"chat": id, "message": own.Address + ": " + body}
+		if tag := dispatchtag.WorkerTag(); tag != "" {
+			record["dispatch_tag"] = tag
+		}
+		if err := e.store().Append(history, record); err != nil {
 			return err
 		}
 		fanOut := hooks.WithoutPeerMessage(ctx)

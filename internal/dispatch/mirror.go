@@ -160,18 +160,20 @@ func queuedMirror(entry queueEntry, state string, update time.Time) *kitapi.Mirr
 	return mirrorOrder(entry.Request.Meta, result, state, mirrorOrderTitle(entry.Request.Order), update)
 }
 
-func readOrderMirror(name, selected string) *kitapi.MirroredOrder {
+// Keep the grouping label on the native response envelope. The hosted
+// mirror rejects unknown fields and must continue to receive its v1 body.
+func readOrderMirror(name, selected string) (*kitapi.MirroredOrder, string) {
 	dir := filepath.Join(Root(), name)
 	var m Meta
 	if readJSON(filepath.Join(dir, "meta.json"), &m) != nil {
 		var entry queueEntry
 		if readJSON(queuePath(name), &entry) == nil && checkRunWorkspace(selected, entry.Request.Meta) == nil {
-			return queuedMirror(entry, "queued", entry.Enqueued)
+			return queuedMirror(entry, "queued", entry.Enqueued), entry.Request.Meta.Tag
 		}
-		return nil
+		return nil, ""
 	}
 	if m.Forward != nil || checkRunWorkspace(selected, m) != nil {
-		return nil
+		return nil, ""
 	}
 	var result Result
 	_ = readJSON(filepath.Join(dir, "result.json"), &result)
@@ -213,7 +215,7 @@ func readOrderMirror(name, selected string) *kitapi.MirroredOrder {
 		result.End = time.Now().UTC()
 		stamp = result.End
 	}
-	return mirrorOrder(m, result, state, mirrorTitle(dir), stamp)
+	return mirrorOrder(m, result, state, mirrorTitle(dir), stamp), m.Tag
 }
 
 type mirrorWatch struct {

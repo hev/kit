@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"io"
 	"math"
 	"net/url"
@@ -195,6 +196,10 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	}
 	redactionValues = values
 	scoped := sandboxEnvironment(env)
+	if dispatchtag.ValidTag(m.Tag) {
+		scoped["HEV_DISPATCH_TAG"] = m.Tag
+		scoped["HEV_RUN"] = m.Name
+	}
 	kitConfig, kitKey, e := sandboxKitConfig(m.WorkspaceName)
 	if e != nil {
 		return e

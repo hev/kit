@@ -173,3 +173,21 @@ func TestNamedServerWinsOverFiles(t *testing.T) {
 		t.Fatalf("ls against a named server: %v", err)
 	}
 }
+
+func TestDispatchTagThreadVisibility(t *testing.T) {
+	starterKit(t)
+	t.Setenv("HEV_DISPATCH_TAG", "map-42")
+	for _, run := range []string{"sample", ""} {
+		t.Setenv("HEV_RUN", run)
+		must(t, "post", "--board", "tooling", "--title", "Sample "+run, "--tags", "manual", "-m", "marker", "--json")
+	}
+	out := must(t, "ls", "--json", "--tag", "map-42")
+	var threads []struct {
+		Title string
+		Tags  []string
+	}
+	decode(t, out, &threads)
+	if len(threads) != 1 || threads[0].Title != "Sample sample" || strings.Join(threads[0].Tags, ",") != "manual,map-42" {
+		t.Fatal(out)
+	}
+}

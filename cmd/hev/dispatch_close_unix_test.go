@@ -42,7 +42,7 @@ func endedRun(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	start := time.Now().UTC().Add(-time.Hour)
-	m := dispatch.Meta{Order: dispatch.Order{Name: name, Repo: "app", Host: "here"}, Branch: "d/" + name, Start: start, TraceID: oldTrace, SpanID: oldSpan}
+	m := dispatch.Meta{Order: dispatch.Order{Name: name, Repo: "app", Host: "here", Tag: "previous"}, Branch: "d/" + name, Start: start, TraceID: oldTrace, SpanID: oldSpan}
 	if err := dispatch.WriteJSON(filepath.Join(dir, "meta.json"), m); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestDispatchSupersedesClosesOldRunAndKeepsTrace(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	row := queuedRow(t, "new")
-	if row.TraceID != oldTrace || row.ParentSpanID == "" || len(row.Asks) != 1 || row.Asks[0].ParentSpanID != oldSpan {
+	if row.Tag != "previous" || row.TraceID != oldTrace || row.ParentSpanID == "" || len(row.Asks) != 1 || row.Asks[0].ParentSpanID != oldSpan {
 		t.Fatalf("new run did not continue the old trace: %+v", row.Meta)
 	}
 }
@@ -206,5 +206,66 @@ func TestDispatchCloseCommand(t *testing.T) {
 	}
 	if _, _, err = runCloseDispatch(t, "--config", cfg, "close", "elsewhere/old"); err == nil || !strings.Contains(err.Error(), "unknown host elsewhere") {
 		t.Fatalf("unknown host: %v", err)
+	}
+}
+
+func TestDispatchTagLaunchAndShow(t *testing.T) {
+	cfg := closeHost(t)
+	t.Setenv("HEV_RUN", "parent")
+	t.Setenv("HEV_DISPATCH_TAG", "inherited")
+	for _, tc := range []struct{ name, front, flag, want string }{
+		{"child", "", "", "inherited"}, {"second", "tag: order\n", "", "order"}, {"third", "tag: order\n", "flag", "flag"},
+	} {
+		path := filepath.Join(t.TempDir(), "order.md")
+		text := "---\nname: " + tc.name + "\nrepo: app\nhost: here\nissue: MAP-42\n" + tc.front + "---\n## Acceptance\n"
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"--config", cfg, path}
+		if tc.flag != "" {
+			args = append(args, "--tag", tc.flag)
+		}
+		out, stderr, err := runCloseDispatch(t, args...)
+		if err != nil || stderr != "" || !strings.Contains(out, "hev dispatch ls --tag "+tc.want+" --all") || queuedRow(t, tc.name).Tag != tc.want {
+			t.Fatalf("%s %s %v", out, stderr, err)
+		}
+		out, _, err = runCloseDispatch(t, "--config", cfg, "show", tc.name, "--json")
+		var shown dispatch.Response
+		if err != nil || json.Unmarshal([]byte(out), &shown) != nil || shown.Tag != tc.want {
+			t.Fatalf("show %s %v", out, err)
+		}
+	}
+}
+
+func TestDispatchLegacyTargetWarnsWithoutChangingDefaultOrder(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("HEV_RUN", "")
+	t.Setenv("HEV_ORCHESTRATOR", "")
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	for name, body := range map[string]string{
+		"ssh": `#!/bin/sh
+cat > "$HOME/request"
+if grep -q 'tag: ' "$HOME/request"; then
+ echo '{"error":"unknown key: tag"}'
+else
+ echo '{"message":"started sample"}'
+fi
+`,
+		"cfg":      "[hosts.west]\nssh='west'\ntransport='ssh'\n",
+		"order.md": "---\nname: sample\nrepo: app\nhost: west\nissue: MAP-42\n---\n## Acceptance\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"--config", filepath.Join(dir, "cfg"), filepath.Join(dir, "order.md")}
+	out, warn, err := runCloseDispatch(t, args...)
+	if err != nil || !strings.Contains(out, "started sample") || strings.Contains(out, "Tag:") || !strings.Contains(warn, "did not confirm") {
+		t.Fatal(out, warn, err)
+	}
+	_, _, err = runCloseDispatch(t, append(args, "--tag", "explicit")...)
+	if err == nil || !strings.Contains(err.Error(), "does not support tag") {
+		t.Fatal(err)
 	}
 }

@@ -352,6 +352,9 @@ func (s *remoteEvidence) Put(m evidence.Meta, items []evidence.ItemInput, claims
 }
 
 func (s *remoteEvidence) create(m evidence.Meta, items []evidence.ItemInput, claims []evidence.ClaimInput, state string) (*evidence.Package, error) {
+	if _, err := evidence.NormalizeTags(m.Tags); err != nil {
+		return nil, err
+	}
 	if len(items) > evidence.MaxItemsPerPackage || len(claims) > evidence.MaxClaimsPerPackage {
 		return nil, evidence.ErrTooLarge
 	}

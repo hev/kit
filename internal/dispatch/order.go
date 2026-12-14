@@ -4,6 +4,7 @@ package dispatch
 import (
 	"encoding/base64"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"github.com/hev/kit/internal/harness"
 	"github.com/hev/kit/internal/skillsources"
 	"github.com/hev/kit/internal/weave"
@@ -29,6 +30,7 @@ type Order struct {
 	Effort      string        `json:"effort,omitempty"` // low|medium|high|xhigh|max|persistent; empty is the harness default
 	Validation  string        `json:"validation"`
 	Reply       string        `json:"reply,omitempty"`
+	Tag         string        `json:"tag,omitempty"`
 	Issue       string        `json:"issue,omitempty"`
 	Class       string        `json:"class,omitempty"`
 	// Context names a context recipe: a JSON file in the order's repository,
@@ -141,7 +143,7 @@ func Parse(text string) (Order, error) {
 		}
 		v = strings.TrimSpace(v)
 		switch k {
-		case "name", "host", "repo", "base", "harness", "model", "effort", "validation", "reply", "issue", "linear", "timeout", "preview", "every", "until", "max_lifetime", "class", "context", "context_recipe", "trace", "supersedes", "skills", "fallbacks":
+		case "name", "host", "repo", "base", "harness", "model", "effort", "validation", "reply", "tag", "issue", "linear", "timeout", "preview", "every", "until", "max_lifetime", "class", "context", "context_recipe", "trace", "supersedes", "skills", "fallbacks":
 		default:
 			return o, fmt.Errorf("unknown key: %s", k)
 		}
@@ -252,6 +254,11 @@ func Parse(text string) (Order, error) {
 			o.Validation = v
 		case "reply":
 			o.Reply = v
+		case "tag":
+			if err := dispatchtag.CheckTag(v); err != nil {
+				return o, err
+			}
+			o.Tag = v
 		case "issue":
 			o.Issue = v
 		case "class":

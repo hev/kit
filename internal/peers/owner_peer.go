@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/hev/kit/internal/dispatchtag"
 	"io"
 	"net/http"
 	"os"
@@ -87,7 +88,14 @@ func serveOwnerPeer(w http.ResponseWriter, r *http.Request) {
 				args = []string{"_chatlog", q.History}
 			case q.History == "" && validPeerChat(q.Label, q.Delivery):
 				args = []string{"_chat"}
-				input, _ = json.Marshal(q.Delivery)
+				tag := r.Header.Get(dispatchtag.Header)
+				if !dispatchtag.ValidTag(tag) {
+					tag = ""
+				}
+				input, _ = json.Marshal(struct {
+					*hevdnet.PeerChatDelivery
+					Tag string `json:"dispatch_tag,omitempty"`
+				}{q.Delivery, tag})
 			}
 		}
 	}

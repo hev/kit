@@ -910,7 +910,8 @@ func withoutTerminalEnv(env []string) []string {
 func orchestratorEnvironment(name string) []string {
 	env := []string{}
 	for _, v := range withoutTerminalEnv(os.Environ()) {
-		if !strings.HasPrefix(v, "HEV_ORCHESTRATOR=") {
+		k, _, _ := strings.Cut(v, "=")
+		if !strings.EqualFold(k, "HEV_ORCHESTRATOR") && !strings.EqualFold(k, "HEV_DISPATCH_TAG") && !strings.EqualFold(k, "HEV_RUN") {
 			env = append(env, v)
 		}
 	}

@@ -272,8 +272,8 @@ func dispatchRPCEnv(env []string) []string {
 	out := env[:0:0]
 	for _, v := range env {
 		k, _, _ := strings.Cut(v, "=")
-		switch k {
-		case "HEV_ORCHESTRATOR", "TMUX", "TMUX_PANE", "PEERS_FROM", "SSH_ORIGINAL_COMMAND", "HEV_REQUESTED_BY":
+		switch strings.ToUpper(k) {
+		case "HEV_DISPATCH_TAG", "HEV_RUN", "HEV_ORCHESTRATOR", "TMUX", "TMUX_PANE", "PEERS_FROM", "SSH_ORIGINAL_COMMAND", "HEV_REQUESTED_BY":
 			continue
 		}
 		out = append(out, v)

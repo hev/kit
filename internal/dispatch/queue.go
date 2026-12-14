@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -82,6 +83,7 @@ func enqueue(q Request) (Response, error) {
 	if q.APILocalOnly && o.Host == "" {
 		o.Host = q.Meta.Host
 	}
+	o.Tag = ResolveTag(o, q.Meta.Tag, q.Orchestrator)
 	q.Meta.Order = o
 	q.Meta.Swarm = swarmIdentity(q.Orchestrator)
 	entries, err := queueEntries()
@@ -103,7 +105,7 @@ func enqueue(q Request) (Response, error) {
 	if err := WriteJSON(queuePath(q.Name), queueEntry{Request: q, Enqueued: q.Meta.Start}); err != nil {
 		return Response{}, err
 	}
-	return Response{Message: fmt.Sprintf("queued %s (position %d)", q.Name, len(entries)+1)}, nil
+	return Response{Tag: o.Tag, Message: fmt.Sprintf("queued %s (position %d)", q.Name, len(entries)+1)}, nil
 }
 func controlQueued(q Request) (Response, bool, error) {
 	unlock, err := lockRoot()
@@ -122,7 +124,8 @@ func controlQueued(q Request) (Response, bool, error) {
 		if err := checkRunWorkspace(q.WorkspaceName, e.Request.Meta); err != nil {
 			return Response{}, true, err
 		}
-		r := Response{Message: fmt.Sprintf("queued %s (position %d): waiting for a free host slot and earlier FIFO orders", q.Name, i+1), Files: map[string]string{"order.md": e.Request.Order}}
+		meta, _ := json.Marshal(e.Request.Meta.Order)
+		r := Response{Tag: e.Request.Meta.Tag, Message: fmt.Sprintf("queued %s (position %d): waiting for a free host slot and earlier FIFO orders", q.Name, i+1), Files: map[string]string{"order.md": e.Request.Order, "meta.json": string(meta)}}
 		if q.Action == "stop" {
 			if q.MirrorSnapshot {
 				r.MirroredOrder = queuedMirror(e, "halted", time.Now().UTC())

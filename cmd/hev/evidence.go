@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"io"
 	"os"
 	"path/filepath"
@@ -110,7 +111,7 @@ func (f *evidenceMetaFlags) meta() evidence.Meta {
 		host = hostlabel.Self(os.Hostname)
 	}
 	return evidence.Meta{Title: f.title, Summary: f.summary, Source: f.source, Order: f.order, Session: f.session, Gate: f.gate,
-		Repo: f.repo, Branch: f.branch, Commit: f.commit, Host: host, Author: f.author, Role: f.role, Tags: f.tags}
+		Repo: f.repo, Branch: f.branch, Commit: f.commit, Host: host, Author: f.author, Role: f.role, Tags: dispatchtag.WithWorkerTag(f.tags)}
 }
 
 type evidenceItemFlags struct {

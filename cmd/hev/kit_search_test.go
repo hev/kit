@@ -102,7 +102,7 @@ func TestKitSearchOrder(t *testing.T) {
 
 // Invalid or incompatible scopes must fail before any request.
 func TestKitSearchRejectsScopes(t *testing.T) {
-	for _, flag := range []string{"--order=", "--order= ", "--order=/private/path", "--order=o-reserved", "--plan=x", "--context=x", "--workdir=/private/path", "--host=x", "--regex", "--namespace=other", "--since=/private/path", "--since=", "--harness=", "--order=second"} {
+	for _, flag := range []string{"--order=", "--order= ", "--order=/private/path", "--order=o-reserved", "--tag=map-42", "--tag=", "--tag=/private/path", "--plan=x", "--context=x", "--workdir=/private/path", "--host=x", "--regex", "--namespace=other", "--since=/private/path", "--since=", "--harness=", "--order=second"} {
 		t.Run(flag, func(t *testing.T) {
 			args := []string{"needle", "--order=build-1"}
 			if strings.HasPrefix(flag, "--order=") && flag != "--order=second" {

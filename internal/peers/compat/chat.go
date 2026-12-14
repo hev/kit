@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"os"
 	"path/filepath"
 	"sort"
@@ -153,7 +154,7 @@ func memberOf(t *Obj, addr string) *Obj {
 }
 
 // deliverChat delivers to members on this machine; returns [address, outcome] pairs.
-func (p *P) deliverChat(t *Obj, origin, desc, message string, names []string, rows []*Row) [][]string {
+func (p *P) deliverChat(t *Obj, origin, desc, message, tag string, names []string, rows []*Row) [][]string {
 	t = p.saveThread(t)
 	header := p.chatHeader(t, origin, desc, "")
 	title := t.Get("title")
@@ -161,6 +162,9 @@ func (p *P) deliverChat(t *Obj, origin, desc, message string, names []string, ro
 		title = ""
 	}
 	extra := NewObj("thread", t.Get("id"), "title", title, "from_desc", desc)
+	if dispatchtag.ValidTag(tag) {
+		extra.Set("dispatch_tag", tag)
+	}
 	out := [][]string{}
 	for _, n := range names {
 		address := p.qualify(n)
@@ -220,7 +224,7 @@ func (p *P) fanOut(t *Obj, origin, desc, message string, only []string) [][]stri
 	for _, host := range hosts {
 		names := byHost[host]
 		if host == p.selfLabel() {
-			results = append(results, p.deliverChat(t, origin, desc, message, names, rows)...)
+			results = append(results, p.deliverChat(t, origin, desc, message, dispatchtag.WorkerTag(), names, rows)...)
 			continue
 		}
 		ep, via, err := p.ownerEndpoint(host, "chat")
@@ -243,6 +247,9 @@ func (p *P) fanOut(t *Obj, origin, desc, message string, only []string) [][]stri
 					r.code, r.stderr = 1, err.Error()
 				}
 			default:
+				if tag := dispatchtag.WorkerTag(); tag != "" {
+					payload.Set("dispatch_tag", tag)
+				}
 				r = p.remote(host, []string{"_chat"}, Dumps(payload), empty())
 			}
 			if (via || err != nil) && r.code != 0 {
@@ -279,6 +286,9 @@ func (p *P) fanOut(t *Obj, origin, desc, message string, only []string) [][]stri
 				record := NewObj("id", uuidHex()[:12], "ts", now(), "to_host", host, "to", n, "recipient_incarnation", inc,
 					"inbox_only", Truthy(sp.Get("inbox")), "from_host", p.selfLabel(), "from", origin, "from_desc", desc,
 					"from_agent", "", "from_cwd", "", "message", message, "thread", t)
+				if tag := dispatchtag.WorkerTag(); tag != "" {
+					record.Set("dispatch_tag", tag)
+				}
 				if _, err := p.queueRelay(record); err != nil {
 					results = append(results, []string{host + "/" + n, "not queued: " + err.Error()})
 					continue
@@ -731,8 +741,12 @@ func (p *P) postChat(t *Obj, origin, desc, message string, only []string) [][]st
 	if !t.Has("title") {
 		title = ""
 	}
-	appendLine(p.sentLog, NewObj("ts", now(), "host", p.selfLabel(), "from", origin, "to", "#"+t.Str("id"),
-		"message", message, "thread", t.Get("id"), "title", title))
+	record := NewObj("ts", now(), "host", p.selfLabel(), "from", origin, "to", "#"+t.Str("id"),
+		"message", message, "thread", t.Get("id"), "title", title)
+	if tag := dispatchtag.WorkerTag(); tag != "" {
+		record.Set("dispatch_tag", tag)
+	}
+	appendLine(p.sentLog, record)
 	results := p.fanOut(t, origin, desc, message, only)
 	if p.observe != nil {
 		w, _ := p.whoami(p.panes(false))
@@ -799,7 +813,7 @@ func (p *P) cmdChatRecv([]string) {
 	for _, n := range payload.List("to") {
 		names = append(names, pyStr(n))
 	}
-	out := p.deliverChat(payload.Obj("thread"), pyStr(payload.Get("from")), pyStr(payload.Get("desc")), pyStr(payload.Get("message")), names, p.panes(false))
+	out := p.deliverChat(payload.Obj("thread"), pyStr(payload.Get("from")), pyStr(payload.Get("desc")), pyStr(payload.Get("message")), payload.Str("dispatch_tag"), names, p.panes(false))
 	fmt.Fprintln(p.out, Dumps(out))
 }
 

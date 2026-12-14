@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/hev/kit/internal/attention"
+	"github.com/hev/kit/internal/dispatchtag"
 	"github.com/hev/kit/internal/hostlabel"
 	"github.com/hev/kit/internal/reviewnotes"
 	"github.com/hev/kit/internal/sandbox"
@@ -127,6 +128,7 @@ type Row struct {
 	Attention string `json:"attention,omitempty"`
 }
 type Response struct {
+	Tag              string                `json:"tag,omitempty"`
 	Sandboxes        *sandbox.Inventory    `json:"sandbox_inventory,omitempty"`
 	SandboxesRunning int                   `json:"sandboxes_running"`
 	SandboxSummary   []sandbox.Active      `json:"sandboxes"`
@@ -221,6 +223,25 @@ func RPC(ctx context.Context, h Host, q Request) (Response, error) {
 	}
 
 	requestOrchestratorIdentity(&q)
+	// Leave default starts wire-compatible. Targets derive the same tag
+	// from the order and owner. Only overrides need a new frontmatter key.
+	if q.Action == "start" && q.Meta.Tag != "" {
+		if err := dispatchtag.CheckTag(q.Meta.Tag); err != nil {
+			return Response{}, err
+		}
+		o, err := Parse(q.Order)
+		if err != nil {
+			return Response{}, err
+		}
+		if ResolveTag(o, "", q.Orchestrator) != q.Meta.Tag {
+			q.Order, err = taggedOrder(q.Order, q.Meta.Tag)
+			if err != nil {
+				return Response{}, err
+			}
+		} else if o.Tag == "" {
+			q.Meta.Tag = ""
+		}
+	}
 	if q.Orchestrator != "" && !q.AdmissionOnly && !workerInternal(q) {
 		// Pin a live say to inbox-only delivery so a liveness race cannot turn
 		// a non-launching message into unreserved rework on the target.
@@ -326,6 +347,9 @@ func rpcTransport(ctx context.Context, h Host, q Request) (Response, error) {
 // target parses orders strictly, so it refuses the context: key before
 // admission rather than launching a worker without its context.
 func remoteError(r Response) error {
+	if r.Error == "unknown key: tag" {
+		return fmt.Errorf("target does not support tag overrides; upgrade hev on the target")
+	}
 	if r.Error == "unknown key: context" || r.Error == "unknown key: context_recipe" {
 		v := r.Version
 		if v == "" {
@@ -775,7 +799,10 @@ func Handle(q Request) (r Response, handleErr error) {
 		return routeRPC(ctx, *m.Forward, q)
 	}
 	if q.Action == "mirror-snapshot" {
-		r.MirroredOrder = readOrderMirror(q.Name, workspaceOfRun(q.WorkspaceName))
+		r.MirroredOrder, r.Tag = readOrderMirror(q.Name, workspaceOfRun(q.WorkspaceName))
+		if r.MirroredOrder == nil || !dispatchtag.ValidTag(r.Tag) {
+			r.Tag = ""
+		}
 		if r.MirroredOrder != nil && m.Name == q.Name && !m.Imported && m.Forward == nil && checkRunWorkspace(workspaceOfRun(q.WorkspaceName), m) == nil {
 			r.MirroredOrder.Updates = mirrorUpdates(Root(), m)
 		}
@@ -786,7 +813,7 @@ func Handle(q Request) (r Response, handleErr error) {
 		defer func() {
 			launched := (q.Action == "start" || q.Action == "rework") && m.Start.After(previousStart)
 			if r.MirroredOrder == nil && q.Action != "say" && (handleErr == nil || launched) {
-				r.MirroredOrder = readOrderMirror(q.Name, workspaceOfRun(name))
+				r.MirroredOrder, _ = readOrderMirror(q.Name, workspaceOfRun(name))
 			}
 		}()
 	}
@@ -1056,6 +1083,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if m.Parent == "" {
 				m.Order = o
 			}
+			m.Tag = ResolveTag(o, m.Tag, q.Orchestrator)
 			// Never a sender-supplied value: only a swarm's identity sets it.
 			m.Swarm = swarmIdentity(q.Orchestrator)
 			// Occupancy reads the class from metadata, never the sender's copy.
@@ -1317,6 +1345,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			return r, e
 		}
+		r.Tag = m.Tag
 		r.Message = launchConfirmation(q.Name, m)
 		if m.Sandbox {
 			receipt, err := awaitSandboxReceipt(dir)
@@ -1367,6 +1396,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 		}
 	case "show":
+		r.Tag = m.Tag
 		h := history(dir, m)
 		r.History = &h
 		r.Active = live[q.Name]

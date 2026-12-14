@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"os"
 	"path/filepath"
 	"slices"
@@ -593,6 +594,18 @@ func (t *swarmTick) start(u *SwarmUnit, fresh bool) error {
 		u.Gen = max(1, u.Gen)
 		u.Run = swarmRunName(t.st.Name, r, u.Unit, u.Gen)
 		order := swarmOrderText(t.spec, r, u.Unit, u.Gen, t.host, t.inputs(r))
+		// Persist the parent group with the exact order that a resend reuses.
+		tag := t.st.Tag
+		if tag == "" {
+			tag = derivedTag("owner", t.st.Name)
+		}
+		if err := dispatchtag.CheckTag(tag); err != nil {
+			return err
+		}
+		order, err := taggedOrder(order, tag)
+		if err != nil {
+			return err
+		}
 		if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 			return e
 		}

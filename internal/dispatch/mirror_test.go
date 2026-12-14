@@ -66,7 +66,7 @@ func TestOrderMirrorMetadataOnWire(t *testing.T) {
 	}
 	text := "Choose SQLite " + strings.Join(sentinels, " ")
 	start := time.Now().UTC().Truncate(time.Millisecond)
-	m := Meta{Order: Order{Name: "mirror-test", Host: "oven", Repo: "hev/kit", Base: "v0.7", Harness: "codex"},
+	m := Meta{Order: Order{Name: "mirror-test", Tag: "map-42", Host: "oven", Repo: "hev/kit", Base: "v0.7", Harness: "codex"},
 		Branch: "d/mirror-test", Start: start, TraceID: "0123456789abcdef0123456789abcdef"}
 	result := Result{End: start.Add(time.Second), Question: text, Error: text, PR: "https://github.com/hev/kit/pull/123"}
 	initial := mirrorOrder(m, Result{}, "running", text, start)
@@ -80,6 +80,9 @@ func TestOrderMirrorMetadataOnWire(t *testing.T) {
 			t.Error("mirror method, path or bearer mismatch")
 		}
 		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), `"tag"`) {
+			t.Error("strict hosted mirror cannot accept tag")
+		}
 		for _, secret := range sentinels {
 			if strings.Contains(string(raw), strings.Trim(secret, "< >")) || strings.Contains(string(raw), "operator") {
 				t.Error("secret or host path in mirror body")

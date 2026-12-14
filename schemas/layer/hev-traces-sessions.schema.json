@@ -191,6 +191,10 @@
     "filterable": true,
     "type": "string"
   },
+  "dispatch_tag": {
+    "type": "string",
+    "filterable": true
+  },
   "order": {
     "type": "string",
     "filterable": true

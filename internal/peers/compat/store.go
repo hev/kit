@@ -356,7 +356,7 @@ func (p *P) hold(session, header, message, sender string, extra *Obj) (*Obj, err
 	}
 	for _, old := range inboxRows(path) {
 		if Equal(old.Get("id"), key) {
-			for _, k := range []string{"recipient_incarnation", "from", "from_agent", "from_cwd", "message", "thread", "order", "run"} {
+			for _, k := range []string{"recipient_incarnation", "from", "from_agent", "from_cwd", "message", "thread", "order", "run", "dispatch_tag"} {
 				if !Equal(old.Get(k), record.Get(k)) {
 					return nil, refuse("message ID reused with different content or recipient")
 				}

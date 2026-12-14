@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"io"
 	"log/slog"
 	"net"
@@ -95,6 +96,7 @@ func (e *Engine) Handler(token string) http.Handler {
 		local := *e
 		local.inboxOnly = true
 		local.remote = true
+		local.remoteTag = r.Header.Get(dispatchtag.Header)
 		var status DeliveryStatus
 		local.deliveryStatus = &status
 		args := []string{"send", q.Target, "-", "--from", q.From}
@@ -268,7 +270,7 @@ func (t HEVDTransport) Execute(ctx context.Context, host string, args []string, 
 	// One attempt: a configured endpoint that is down, slow or ambiguous is an
 	// error, never a reason to deliver again over SSH.
 	var d delivery
-	if err := hevdnet.PostJSON(ctx, client, host, ep, "/v1/peers/enqueue", q, &d, maxWire); err != nil {
+	if err := hevdnet.PostJSONWith(ctx, client, host, ep, "/v1/peers/enqueue", dispatchtag.Headers(dispatchtag.WorkerTag()), q, &d, maxWire); err != nil {
 		var he *hevdnet.Error
 		if errors.As(err, &he) && he.Unreachable {
 			return fmt.Errorf("%w; message not delivered", err)

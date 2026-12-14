@@ -151,7 +151,7 @@ func (e *Engine) hold(session, identity string, m Message, verify ...func() erro
 	}
 	for _, old := range ms {
 		if old["id"] == m["id"] {
-			for _, k := range []string{"recipient_incarnation", "from", "from_agent", "from_cwd", "message", "thread", "order", "run"} {
+			for _, k := range []string{"recipient_incarnation", "from", "from_agent", "from_cwd", "message", "thread", "order", "run", "dispatch_tag"} {
 				if !reflect.DeepEqual(old[k], m[k]) {
 					return nil, fmt.Errorf("message ID reused with different content or recipient")
 				}

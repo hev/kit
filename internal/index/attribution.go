@@ -5,7 +5,7 @@ import (
 	"github.com/hev/kit/internal/trace"
 )
 
-type attribution struct{ sender, order, issue, instance, plan, rfc, pr string }
+type attribution struct{ sender, order, tag, issue, instance, plan, rfc, pr string }
 
 // sessionContext joins a worker session row to the context bundle its
 // dispatch attempt was given. It reads per session, since attempts share one
@@ -28,6 +28,7 @@ func unitAttribution(hook func(trace.Turn) (string, string, string, string, stri
 		a, ok := paths[t.Workdir]
 		if !ok {
 			a.order, a.issue = dispatch.Attribution(t.Workdir)
+			a.tag = dispatch.TagAttribution(t.Workdir)
 			a.sender = dispatch.SenderAttribution(t.Workdir)
 			paths[t.Workdir] = a
 		}

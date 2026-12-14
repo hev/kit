@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"github.com/hev/kit/internal/harness"
 	"github.com/hev/kit/internal/hostlabel"
 	"github.com/hev/kit/internal/layerenv"
@@ -566,7 +567,10 @@ func superviseRound(name string) (superviseErr error) {
 // supervisor's own, the target's resolved launch variables, the requester,
 // and this attempt's trace context in place of any inherited one.
 func workerEnvironment(m Meta, base, launch []string) []string {
-	env := withoutPluginOnlyEnv(append(withoutTraceEnv(withoutTerminalEnv(base)), launch...))
+	env := withoutPluginOnlyEnv(withoutTraceEnv(append(withoutTerminalEnv(base), launch...)))
+	if dispatchtag.ValidTag(m.Tag) {
+		env = append(env, "HEV_DISPATCH_TAG="+m.Tag)
+	}
 	env = append(env, "HEV_REQUESTED_BY="+requester(m))
 	return append(env, traceEnvironment(m)...)
 }
