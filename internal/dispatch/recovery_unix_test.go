@@ -741,3 +741,382 @@ exit 0
 		t.Fatalf("fallback runs replayed after reboot: err=%v rep=%+v launches=%v", err, rep, launches)
 	}
 }
+
+func TestSubprocessMultiMoveRepeatingWorkerAndOrchestratorLifecycleExhaustionAndOperatorReset(t *testing.T) {
+	// Keep default bounds (max_attempts = 3, backoff = 30s); do NOT raise cap!
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 8\n\n[recovery]\nenabled = true\nmax_attempts = 3\nbackoff = \"30s\"\nmax_backoff = \"10m\"\n")
+	bin := t.TempDir()
+	t.Setenv("HEV_PEERS_STATE", t.TempDir())
+
+	codexScript := `#!/bin/sh
+trap 'exit 143' TERM HUP INT
+if [ -f packet.json ]; then
+  echo $$ > ../orch-child.pid
+  touch ../harness.live
+  while [ -f ../hold.round ]; do
+    sleep 0.03
+  done
+  count=0
+  if [ -f ../../orch.execs ]; then
+    count=$(cat ../../orch.execs)
+  fi
+  count=$((count + 1))
+  echo "$count" > ../../orch.execs
+  printf 'Goal: orch-exec-%s\n' "$count" > checkpoint.md
+  if [ -f ../allow.goal ]; then
+    printf '{"met":true}\n' > goal-met.json
+  fi
+  rm -f ../harness.live
+  exit 0
+fi
+
+echo $$ > ../current.pid
+touch ../harness.live
+while [ -f ../hold.round ]; do
+  sleep 0.03
+done
+printf 'worker-round\n' >> move-progress.txt
+if [ -f ../allow.until ]; then
+  printf '{"met":true,"reason":"all 4 moves verified"}\n' > ../until-met.json
+fi
+rm -f ../harness.live
+exit 0
+`
+	installFakeCodexAndGH(t, bin, codexScript)
+
+	baseNow := time.Now().UTC()
+	origStart := baseNow.Add(-2 * time.Minute).Truncate(time.Second)
+	setNow(baseNow)
+	setBoot("boot-real-0")
+
+	// 1. Real repeating worker with uncommitted worktree file and 4h max_lifetime.
+	repDir := createInterruptedWorkerFixture(t, "real-move-repeater", origStart, true)
+	_ = os.Remove(filepath.Join(repDir, "supervisor.json"))
+	_ = os.Remove(filepath.Join(repDir, "result.json"))
+	var repMeta Meta
+	if err := readJSON(filepath.Join(repDir, "meta.json"), &repMeta); err != nil {
+		t.Fatal(err)
+	}
+	repMeta.Every = "30m"
+	repMeta.MaxLifetime = "4h"
+	repMeta.Until = "all 4 moves verified"
+	repMeta.LaunchEnv = []string{"PATH", "HOME", "HEV_DISPATCH_CONFIG", "HEV_PEERS_STATE"}
+	repMeta.LaunchResolved = true
+	if err := WriteJSON(filepath.Join(repDir, "meta.json"), repMeta); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repDir, "wt", "move-progress.txt"), []byte("init\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Real detached loop orchestrator with 20m cadence and max_lifetime from orchestratorExample.
+	orchSpec := strings.Replace(
+		strings.Replace(orchestratorExample, "name: release-train", "name: real-move-orch", 1),
+		"harness: claude", "harness: codex\nmodel: gpt-5.4", 1,
+	)
+	if _, err := ApplyOrchestrator(orchSpec, false); err != nil {
+		t.Fatal(err)
+	}
+	orchDir := OrchestratorDir("real-move-orch")
+	_ = os.MkdirAll(filepath.Join(orchDir, "rounds"), 0700)
+
+	// 3. Explicit stopped worker control (must NEVER launch across any move or after enable --reset).
+	stopDir := createInterruptedWorkerFixture(t, "real-stopped-worker", origStart, true)
+	_ = os.Remove(filepath.Join(stopDir, "supervisor.json"))
+	_ = os.Remove(filepath.Join(stopDir, "result.json"))
+	var stopMeta Meta
+	_ = readJSON(filepath.Join(stopDir, "meta.json"), &stopMeta)
+	stopMeta.LaunchEnv = []string{"PATH", "HOME", "HEV_DISPATCH_CONFIG", "HEV_PEERS_STATE"}
+	stopMeta.LaunchResolved = true
+	_ = WriteJSON(filepath.Join(stopDir, "meta.json"), stopMeta)
+	_ = os.WriteFile(filepath.Join(stopDir, "hold.round"), []byte("1"), 0600)
+	stopCmd := startTestSupervisorProcess(t, "worker", "real-stopped-worker", stopDir, "boot-real-0")
+	waitForCondition(t, "stopped worker live before stop", func() bool {
+		return exists(filepath.Join(stopDir, "harness.live")) && processRecordLive(filepath.Join(stopDir, "harness.json"))
+	})
+	if _, err := Handle(Request{Action: "stop", Name: "real-stopped-worker"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = stopCmd.Wait()
+
+	var currentWorkerCmd, currentOrchCmd *exec.Cmd
+	var workerLaunches, orchLaunches int
+	var unexpectedLaunches []string
+	runLauncher = func(d, name string) error {
+		if name != "real-move-repeater" {
+			unexpectedLaunches = append(unexpectedLaunches, name)
+		} else {
+			workerLaunches++
+		}
+		_ = os.Remove(filepath.Join(d, "hold.round"))
+		currentWorkerCmd = startTestSupervisorProcess(t, "worker", name, d, hostBootID())
+		return nil
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		if name != "real-move-orch" {
+			unexpectedLaunches = append(unexpectedLaunches, "o-"+name)
+		} else {
+			orchLaunches++
+		}
+		d := OrchestratorDir(name)
+		_ = os.Remove(filepath.Join(d, "rounds", "hold.round"))
+		currentOrchCmd = startTestSupervisorProcess(t, "orch", name, d, hostBootID())
+		return nil
+	}
+
+	// Start initial supervisors on boot-real-0; wait for both to complete Round 1 and sleep.
+	currentWorkerCmd = startTestSupervisorProcess(t, "worker", "real-move-repeater", repDir, "boot-real-0")
+	currentOrchCmd = startTestSupervisorProcess(t, "orch", "real-move-orch", orchDir, "boot-real-0")
+
+	waitForCondition(t, "boot-0 repeater round 1 asleep", func() bool {
+		rec, ok := LoadRecoveryRecord(repDir)
+		sched := loadSchedule(repDir)
+		return ok && rec.Active != nil && rec.Active.Phase == "asleep" && sched.Rounds == 1
+	})
+	waitForCondition(t, "boot-0 orchestrator round 1 waiting", func() bool {
+		rec, ok := LoadRecoveryRecord(orchDir)
+		st, err := orchestratorState("real-move-orch")
+		return err == nil && ok && rec.Active != nil && rec.Active.Phase == "waiting" && st.Rounds == 1 && st.State == "waiting"
+	})
+	origOrchStart := func() time.Time {
+		st, _ := orchestratorState("real-move-orch")
+		return st.Start
+	}()
+
+	// === MOVE 1 (boot-real-1): Hard power loss (SIGKILL) while both are asleep ===
+	if err := syscall.Kill(currentWorkerCmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = currentWorkerCmd.Wait()
+	if err := syscall.Kill(currentOrchCmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = currentOrchCmd.Wait()
+
+	setBoot("boot-real-1")
+	setNow(baseNow.Add(10 * time.Minute))
+	rep1, err := SweepRecovery(context.Background())
+	if err != nil || rep1.Recovered != 2 || workerLaunches != 1 || orchLaunches != 1 || len(unexpectedLaunches) != 0 {
+		t.Fatalf("move 1 expected 2 recoveries, got err=%v rep=%+v w=%d o=%d unexp=%v",
+			err, rep1, workerLaunches, orchLaunches, unexpectedLaunches)
+	}
+	waitForCondition(t, "move 1 supervisors back asleep", func() bool {
+		wRec, wok := LoadRecoveryRecord(repDir)
+		oRec, ook := LoadRecoveryRecord(orchDir)
+		return wok && wRec.Active != nil && wRec.Active.BootID == "boot-real-1" && wRec.Active.Phase == "asleep" &&
+			ook && oRec.Active != nil && oRec.Active.BootID == "boot-real-1" && oRec.Active.Phase == "waiting"
+	})
+	// Extra sweep on boot-real-1 while live must launch 0 duplicates.
+	setNow(baseNow.Add(11 * time.Minute))
+	if extra1, err := SweepRecovery(context.Background()); err != nil || extra1.Recovered != 0 || workerLaunches != 1 || orchLaunches != 1 {
+		t.Fatalf("move 1 extra sweep duplicated live supervisors: err=%v rep=%+v", err, extra1)
+	}
+
+	// === MOVE 2 (boot-real-2): Advance both into active Round 2 and interrupt MID-ROUND ===
+	_ = os.WriteFile(filepath.Join(repDir, "hold.round"), []byte("1"), 0600)
+	_ = os.WriteFile(filepath.Join(orchDir, "rounds", "hold.round"), []byte("1"), 0600)
+
+	// Trigger Round 2 on repeater by setting Every=50ms briefly; restore Every=30m once Round 2 harness is live.
+	var curM Meta
+	_ = readJSON(filepath.Join(repDir, "meta.json"), &curM)
+	curM.Every = "50ms"
+	_ = WriteJSON(filepath.Join(repDir, "meta.json"), curM)
+
+	// Write unconsumed inbox.md note so idle="skip" runs Round 2 AND proves unconsumed inbox.md survives mid-round Move 2!
+	_ = os.WriteFile(filepath.Join(orchDir, "inbox.md"), []byte("Move 2 active round check\n"), 0600)
+	if err := OrchestratorControl("real-move-orch", "wake", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForCondition(t, "repeater mid-round 2 harness live", func() bool {
+		return exists(filepath.Join(repDir, "harness.live")) && processRecordLive(filepath.Join(repDir, "harness.json"))
+	})
+	_ = readJSON(filepath.Join(repDir, "meta.json"), &curM)
+	curM.Every = "30m"
+	_ = WriteJSON(filepath.Join(repDir, "meta.json"), curM)
+
+	waitForCondition(t, "orchestrator mid-round 2 harness live", func() bool {
+		st, err := orchestratorState("real-move-orch")
+		return err == nil && st.State == "running" && exists(filepath.Join(orchDir, "rounds", "harness.live")) && processRecordLive(filepath.Join(orchDir, "harness.json"))
+	})
+
+	// Capture orphaned worker harness PID, SIGKILL worker supervisor (leaving orphan alive!), and SIGTERM orchestrator supervisor.
+	rawOrphanPID, err := os.ReadFile(filepath.Join(repDir, "current.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanPID, _ := strconv.Atoi(strings.TrimSpace(string(rawOrphanPID)))
+	t.Cleanup(func() { _ = syscall.Kill(-orphanPID, syscall.SIGKILL) })
+
+	if err := syscall.Kill(currentWorkerCmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = currentWorkerCmd.Wait()
+	if !processRecordLive(filepath.Join(repDir, "harness.json")) {
+		t.Fatal("expected worker harness to remain orphaned and live after supervisor SIGKILL on move 2")
+	}
+
+	if err := currentOrchCmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = currentOrchCmd.Wait()
+
+	setBoot("boot-real-2")
+	setNow(baseNow.Add(25 * time.Minute))
+	rep2, err := SweepRecovery(context.Background())
+	if err != nil || rep2.Recovered != 2 || workerLaunches != 2 || orchLaunches != 2 {
+		t.Fatalf("move 2 expected 2 mid-round recoveries, got err=%v rep=%+v w=%d o=%d",
+			err, rep2, workerLaunches, orchLaunches)
+	}
+
+	// Wait for both recovered supervisors to finish their resumed round and return to sleep.
+	waitForCondition(t, "move 2 repeater resumed round complete and asleep", func() bool {
+		wRec, ok := LoadRecoveryRecord(repDir)
+		sched := loadSchedule(repDir)
+		return ok && wRec.Active != nil && wRec.Active.BootID == "boot-real-2" && wRec.Active.Phase == "asleep" && sched.Rounds >= 2
+	})
+	waitForCondition(t, "move 2 orchestrator resumed round complete and waiting", func() bool {
+		oRec, ok := LoadRecoveryRecord(orchDir)
+		st, err := orchestratorState("real-move-orch")
+		return err == nil && ok && oRec.Active != nil && oRec.Active.BootID == "boot-real-2" && oRec.Active.Phase == "waiting" && st.Rounds >= 3
+	})
+	// Extra sweep on boot-real-2 while live launches 0.
+	setNow(baseNow.Add(26 * time.Minute))
+	if extra2, err := SweepRecovery(context.Background()); err != nil || extra2.Recovered != 0 || workerLaunches != 2 || orchLaunches != 2 {
+		t.Fatalf("move 2 extra sweep duplicated live supervisors: err=%v rep=%+v", err, extra2)
+	}
+
+	// === MOVE 3 (boot-real-3): Orderly OS shutdown (SIGTERM without stop file) while asleep ===
+	if err := currentWorkerCmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = currentWorkerCmd.Wait()
+	if err := currentOrchCmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = currentOrchCmd.Wait()
+
+	setBoot("boot-real-3")
+	setNow(baseNow.Add(40 * time.Minute))
+	rep3, err := SweepRecovery(context.Background())
+	if err != nil || rep3.Recovered != 2 || workerLaunches != 3 || orchLaunches != 3 {
+		t.Fatalf("move 3 expected 2 recoveries (attempt 3/3), got err=%v rep=%+v w=%d o=%d",
+			err, rep3, workerLaunches, orchLaunches)
+	}
+	waitForCondition(t, "move 3 supervisors enrolled live on boot-real-3", func() bool {
+		wRec, wok := LoadRecoveryRecord(repDir)
+		oRec, ook := LoadRecoveryRecord(orchDir)
+		return wok && wRec.Active != nil && wRec.Active.BootID == "boot-real-3" && wRec.Attempts == 3 &&
+			ook && oRec.Active != nil && oRec.Active.BootID == "boot-real-3" && oRec.Attempts == 3
+	})
+	setNow(baseNow.Add(41 * time.Minute))
+	if extra3, err := SweepRecovery(context.Background()); err != nil || extra3.Recovered != 0 || workerLaunches != 3 || orchLaunches != 3 {
+		t.Fatalf("move 3 extra sweep duplicated live supervisors: err=%v rep=%+v", err, extra3)
+	}
+
+	// === MOVE 4 (boot-real-4): 4th interruption hits max_attempts=3 -> exhausted -> operator enable --reset ===
+	if err := syscall.Kill(currentWorkerCmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = currentWorkerCmd.Wait()
+	if err := syscall.Kill(currentOrchCmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = currentOrchCmd.Wait()
+
+	// Also add an exhausted worker whose attempt metadata is replaced after exhaustion (must be refused even after --reset).
+	replacedDir := createInterruptedWorkerFixture(t, "real-replaced-worker", origStart, false)
+	_, _ = updateRecoveryRecord(replacedDir, func(rec *RecoveryRecord, _ bool) bool {
+		rec.Attempts, rec.Status = 3, "exhausted"
+		rec.Bound = &RecoveryEvidence{
+			Source: "active", InterruptionKey: "real-replaced-key", MetaStart: origStart, AttemptStart: origStart,
+			SpanID: "1111111111111111", SupervisorPresent: true, SupervisorPID: 424240, SupervisorCreated: "dead-boot-token",
+		}
+		return true
+	})
+	var repNegM Meta
+	_ = readJSON(filepath.Join(replacedDir, "meta.json"), &repNegM)
+	repNegM.Start = baseNow.Add(50 * time.Minute)
+	repNegM.SpanID = "deadbeefcafef00d"
+	_ = WriteJSON(filepath.Join(replacedDir, "meta.json"), repNegM)
+
+	setBoot("boot-real-4")
+	setNow(baseNow.Add(55 * time.Minute))
+
+	// Sweep 1 on boot-real-4 exhausts both real items at 3/3 with 0 launches and preserves bound evidence.
+	rep4Ex, err := SweepRecovery(context.Background())
+	if err != nil || rep4Ex.Recovered != 0 || rep4Ex.Exhausted != 2 || workerLaunches != 3 || orchLaunches != 3 {
+		t.Fatalf("move 4 sweep 1 expected 2 exhausted and 0 launches, got err=%v rep=%+v", err, rep4Ex)
+	}
+	// Sweep 2 while exhausted preserves bound evidence and launches 0.
+	setNow(baseNow.Add(56 * time.Minute))
+	rep4Ex2, err := SweepRecovery(context.Background())
+	if err != nil || rep4Ex2.Recovered != 0 || rep4Ex2.Exhausted != 0 || workerLaunches != 3 || orchLaunches != 3 {
+		t.Fatalf("move 4 sweep 2 while exhausted unexpected report: err=%v rep=%+v", err, rep4Ex2)
+	}
+	for _, d := range []string{repDir, orchDir} {
+		rec, ok := LoadRecoveryRecord(d)
+		if !ok || rec.Status != "exhausted" || rec.Attempts != 3 || rec.Active == nil || rec.Bound == nil {
+			t.Fatalf("exhausted item %s did not preserve active+bound evidence across sweeps: ok=%v rec=%+v",
+				filepath.Base(d), ok, rec)
+		}
+	}
+
+	// Operator runs explicit reset (`hev dispatch recover enable <name> --reset`) on genuine AND terminal/replaced controls.
+	for _, target := range []string{"real-move-repeater", "o-real-move-orch", "real-stopped-worker", "real-replaced-worker"} {
+		if _, err := ControlItemRecovery(target, false, true, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Allow both genuine items to run a final round after Move 4 recovery and complete cleanly via until/goal-met!
+	_ = os.WriteFile(filepath.Join(repDir, "allow.until"), []byte("1"), 0600)
+	_ = readJSON(filepath.Join(repDir, "meta.json"), &curM)
+	curM.Every = "50ms"
+	_ = WriteJSON(filepath.Join(repDir, "meta.json"), curM)
+	_ = os.WriteFile(filepath.Join(orchDir, "rounds", "allow.goal"), []byte("1"), 0600)
+	_ = os.WriteFile(filepath.Join(orchDir, "inbox.md"), []byte("Move 4 final completion check\n"), 0600)
+	_ = os.WriteFile(filepath.Join(orchDir, "wake"), []byte("final"), 0600)
+
+	setNow(baseNow.Add(58 * time.Minute))
+	rep4Resume, err := SweepRecovery(context.Background())
+	if err != nil || rep4Resume.Recovered != 2 || workerLaunches != 4 || orchLaunches != 4 || len(unexpectedLaunches) != 0 {
+		t.Fatalf("move 4 post-reset sweep expected ONLY repeater & orch (4th launch each), got err=%v rep=%+v w=%d o=%d unexp=%v",
+			err, rep4Resume, workerLaunches, orchLaunches, unexpectedLaunches)
+	}
+
+	// Wait for both real subprocesses to execute their final round and finish cleanly!
+	waitForCondition(t, "repeater finished cleanly via until-met", func() bool {
+		sched := loadSchedule(repDir)
+		return !supervisorLive(repDir) && sched.Reason == "until" && !sched.End.IsZero()
+	})
+	waitForCondition(t, "orchestrator finished cleanly via goal-met", func() bool {
+		st, err := orchestratorState("real-move-orch")
+		return err == nil && !supervisorLive(orchDir) && st.State == "complete"
+	})
+
+	// Verify preserved identity, original Start/max_lifetime, and accumulated uncommitted progress across all 4 moves!
+	var finalMeta Meta
+	_ = readJSON(filepath.Join(repDir, "meta.json"), &finalMeta)
+	finalSched := loadSchedule(repDir)
+	if !finalMeta.Start.Equal(origStart) || !finalSched.Start.Equal(origStart) || finalMeta.MaxLifetime != "4h" || finalSched.Rounds < 3 {
+		t.Fatalf("repeater Start/MaxLifetime/Rounds not preserved across 4 moves: meta=%+v sched=%+v", finalMeta, finalSched)
+	}
+	progBytes, err := os.ReadFile(filepath.Join(repDir, "wt", "move-progress.txt"))
+	if err != nil || !strings.HasPrefix(string(progBytes), "init\nworker-round\n") || strings.Count(string(progBytes), "worker-round\n") < 3 {
+		t.Fatalf("repeater uncommitted worktree progress not preserved across 4 moves: err=%v content=%q", err, string(progBytes))
+	}
+	finalSt, _ := orchestratorState("real-move-orch")
+	if !finalSt.Start.Equal(origOrchStart) || finalSt.Rounds < 3 {
+		t.Fatalf("orchestrator Start/Rounds not preserved across 4 moves: %+v (want Start=%v)", finalSt, origOrchStart)
+	}
+
+	// Even after another reboot (boot-real-5) and operator enable --reset on completed items -> ZERO launches!
+	setBoot("boot-real-5")
+	setNow(baseNow.Add(70 * time.Minute))
+	_, _ = ControlItemRecovery("real-move-repeater", false, true, "")
+	_, _ = ControlItemRecovery("o-real-move-orch", false, true, "")
+	if rep5, err := SweepRecovery(context.Background()); err != nil || rep5.Recovered != 0 || workerLaunches != 4 || orchLaunches != 4 {
+		t.Fatalf("completed work revived on boot-real-5 after reset: err=%v rep=%+v", err, rep5)
+	}
+}

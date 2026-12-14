@@ -68,18 +68,30 @@ positive interruption evidence:
      signal (such as an asleep pre-upgrade repeater with empty `result.signal`)
      fail closed and are never replayed.
    - Pre-upgrade active supervisors lost to hard power loss before enrollment are
-     recovered only when their uncleaned `supervisor.json` parses as a structurally
-     valid process record (`pid > 0` with a non-empty kernel start token) that is
-     confirmed dead, `recovery.json` has never recorded a post-upgrade active/ended
-     lease, completed recovery, or settled disposition (accepting only absent
-     `recovery.json` or pre-upgrade `held`, `deferred`, or `enabled` rollout state),
-     and the attempt was not already retired by `SweepDiedRuns` — including when
-     held during a rollout hold and later released. A dead `supervisor.json` left
-     behind from an earlier attempt never bypasses a rejected lease or authorizes a
-     newer uncertain admission. Malformed or truncated `supervisor.json` /
-     `harness.json` / `admission.json` / `recovery.json` / `result.json` /
-     `state.json` files, stale leases from an older attempt or round, dormant
-     `ready` orchestrator specs, and historical dead directories without a valid
+     recovered only on first observation (`recovery.json` absent) when their
+     uncleaned `supervisor.json` parses as a structurally valid process record
+     (`pid > 0` with a non-empty kernel start token) that is confirmed dead,
+     `supervisor-exit.json` has not retired the supervisor, non-Climb
+     orchestrators have actually entered an active or sleeping round (`state != "ready"`),
+     workers carry consistent single-attempt or current `result.json` provenance
+     (multi-attempt/reworked workers lacking a current `result.json` or lease fail
+     closed), and `SweepDiedRuns` has not retired the attempt.
+   - **Invariant evidence binding (`recovery.json` `bound`)**: Before any durable
+     deferral — host-wide `held`, per-item `disabled`, `[recovery] enabled = false`
+     in `dispatch.toml`, capacity/class/orchestrator-concurrency/checkout/update-switch
+     deferral, orphan-reap wait, failed-launch backoff, or `exhausted` — recovery
+     persists the exact observed attempt, generation (`attempt_start`, `round_start`),
+     `span_id`, `round`, and dead `supervisor.json` `(pid, created)` tuple into
+     `recovery.json` (`bound`). Subsequent sweeps, multiple reboots, operator
+     `enable` / `enable --reset`, and pre-launch rechecks validate that the current
+     metadata, `history.json`, archived `result.json.<stamp>`, and `supervisor.json`
+     still match the bound interruption evidence. Newer/replaced attempts, round or
+     span changes, or changes to `supervisor.json` alone never combine with an older
+     dead PID to launch an uncertain replacement. Malformed or truncated
+     `supervisor.json` / `harness.json` / `admission.json` / `recovery.json` /
+     `result.json` / `result.json.<stamp>` / `history.json` / `state.json` files,
+     stale leases from an older attempt or round, dormant/re-applied `ready`
+     orchestrator specs, and historical dead directories without a valid
      `supervisor.json` fail closed and are never started.
 4. **Process liveness, never `peers` presence**:
    - Liveness is determined strictly from kernel-verified process records
@@ -192,8 +204,39 @@ hev dispatch recover release [--host HOST]
 # Disable or re-enable automatic recovery for one worker or orchestrator
 hev dispatch recover disable my-run --reason "investigating crash" [--host HOST]
 hev dispatch recover disable o-follow-pr42 [--host HOST]
+hev dispatch recover enable my-run [--host HOST]
+
+# Reset accumulated automatic recovery attempts (proactively while live before a
+# planned host move, or post-exhaustion after hitting max_attempts)
 hev dispatch recover enable my-run --reset [--host HOST]
+hev dispatch recover enable o-follow-pr42 --reset [--host HOST]
 ```
+
+### Multi-Move Durability, Exhaustion, and Explicit Reset (`--reset`)
+
+- Across sequential host power losses or moves, each confirmed interruption
+  consumes one automatic recovery attempt up to `max_attempts` (default `3`),
+  preserving run/orchestrator identity, worktree (`wt/`), checkpoints, schedule,
+  and original `max_lifetime` / `timeout` bounds with zero duplicate launches on
+  repeated sweeps. Exponential backoff after a prior recovery is anchored to
+  `last_recovered_at` (or failed-launch `next_attempt_at`), so rapid crash-loops
+  back off while distinct host moves spaced past the backoff window recover
+  immediately on `hevd` startup.
+- When an interrupted worker or orchestrator reaches `attempts >= max_attempts`,
+  it transitions to `status = "exhausted"` while **preserving** its bound
+  interruption evidence (`active`, `last_ended`, and `bound`) across subsequent
+  sweeps without launching.
+- Operators can explicitly reset the automatic attempt counter with
+  `hev dispatch recover enable NAME --reset` (or `o-NAME --reset`):
+  - **Proactively while live** (for example, before a 4th planned physical host
+    move): resets `attempts` to `0` while keeping the live supervisor's `active`
+    lease intact.
+  - **Post-exhaustion while interrupted**: resets `attempts` to `0` while keeping
+    `last_interruption_key` and validated current interruption evidence so the
+    next reconciliation sweep (`hev dispatch recover` or `hevd`'s periodic scan)
+    recovers genuine current unfinished work once, while still refusing terminal
+    items (`stop`, closed, completed, expired, halted, paused) or items whose
+    attempt, round, span, or `supervisor.json` changed after the bound interruption.
 
 Recovery summaries also appear automatically in `hev dispatch ls`,
 `hev dispatch show [--brief]`, `hev orchestrate show [--brief]`, and `hev s`

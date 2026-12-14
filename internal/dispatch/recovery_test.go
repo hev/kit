@@ -471,7 +471,7 @@ func TestOrchestratorAndFollowRecoveryMidRoundVsAsleepAndNegativeStates(t *testi
 	writeDeadSupervisorRecord(t, midDir, 51001)
 	_ = saveRecoveryRecord(midDir, &RecoveryRecord{
 		Kind: "orch", Name: "loop-mid", FirstSeenAt: start,
-		Active: &RecoveryLease{BootID: hostBootID(), PID: 51001, Created: "dead", AttemptStart: start, Phase: "running", Round: 2},
+		Active: &RecoveryLease{BootID: hostBootID(), PID: 51001, Created: "dead-boot-token", AttemptStart: start, Phase: "running", Round: 2},
 	})
 
 	// 2. Loop orchestrator interrupted ASLEEP -> must recover WITHOUT wake, preserving st.Next.
@@ -491,7 +491,7 @@ func TestOrchestratorAndFollowRecoveryMidRoundVsAsleepAndNegativeStates(t *testi
 	writeDeadSupervisorRecord(t, sleepDir, 51002)
 	_ = saveRecoveryRecord(sleepDir, &RecoveryRecord{
 		Kind: "orch", Name: "loop-asleep", FirstSeenAt: start,
-		Active: &RecoveryLease{BootID: hostBootID(), PID: 51002, Created: "dead", AttemptStart: start, Phase: "waiting", Round: 1},
+		Active: &RecoveryLease{BootID: hostBootID(), PID: 51002, Created: "dead-boot-token", AttemptStart: start, Phase: "waiting", Round: 1},
 	})
 
 	// 3. Follow-through orchestrator (follow-*) with legacy order.md repeat cadence & durable checkpoint.
@@ -511,7 +511,7 @@ func TestOrchestratorAndFollowRecoveryMidRoundVsAsleepAndNegativeStates(t *testi
 	writeDeadSupervisorRecord(t, followDir, 51003)
 	_ = saveRecoveryRecord(followDir, &RecoveryRecord{
 		Kind: "orch", Name: "follow-pr42", FirstSeenAt: start,
-		Active: &RecoveryLease{BootID: hostBootID(), PID: 51003, Created: "dead", AttemptStart: start, Phase: "running", Round: 3},
+		Active: &RecoveryLease{BootID: hostBootID(), PID: 51003, Created: "dead-boot-token", AttemptStart: start, Phase: "running", Round: 3},
 	})
 
 	// 4. Negative orchestrators: dormant ready (never started), stopped, paused, handed-off, complete, expired, scope-only, once-failed.
@@ -2692,8 +2692,8 @@ func TestWorkerResultAttemptBindingRejectsStaleTimestampsAndConflictingIdentityA
 		TraceID:  repMeta.TraceID,
 		SpanID:   "5555555555555555",
 	})
-	recordRecoveryActive(validRepeatDir, "run", "bind-valid-repeat", t2100, "5555555555555555", "asleep", 2)
 	writeDeadSupervisorRecord(t, validRepeatDir, 712345)
+	recordRecoveryActive(validRepeatDir, "run", "bind-valid-repeat", t2100, "5555555555555555", "asleep", 2)
 
 	// (d) Matching pre-upgrade worker with dead supervisor.json where r.SpanID is empty (pre-span result).
 	validPreSpanDir := createInterruptedWorkerFixture(t, "bind-valid-prespan", t2112, true)
@@ -3301,6 +3301,923 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 				t.Fatalf("post-release sweep %d duplicated or revived work: rep=%+v workers=%v orchs=%v",
 					i, repAfter, workerLaunches, orchLaunches)
 			}
+		}
+	})
+}
+
+func TestHeldAndDeferredEvidenceBindingRejectsReplacementsAcrossAllTransitions(t *testing.T) {
+	writeDeadSupWithToken := func(t *testing.T, dir string, pid int, token string) {
+		t.Helper()
+		raw := `{"pid":` + itoaTest(pid) + `,"created":"` + token + `"}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "supervisor.json"), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	makePreUpgradeWorker := func(t *testing.T, name string, start time.Time, pid int) string {
+		t.Helper()
+		dir := createInterruptedWorkerFixture(t, name, start, true)
+		_ = os.Remove(filepath.Join(dir, "result.json"))
+		writeDeadSupervisorRecord(t, dir, pid)
+		return dir
+	}
+
+	makeLeasedWorker := func(t *testing.T, name string, start time.Time, pid int, repeater bool) string {
+		t.Helper()
+		dir := createInterruptedWorkerFixture(t, name, start, false)
+		writeDeadSupervisorRecord(t, dir, pid)
+		var m Meta
+		_ = readJSON(filepath.Join(dir, "meta.json"), &m)
+		round := 0
+		phase := "running"
+		if repeater {
+			m.Every = "30m"
+			m.MaxLifetime = "6h"
+			_ = WriteJSON(filepath.Join(dir, "meta.json"), m)
+			round = 2
+			phase = "asleep"
+			_ = WriteJSON(filepath.Join(dir, "schedule.json"), Schedule{
+				Start:     start,
+				Completed: start.Add(2 * time.Minute),
+				Rounds:    2,
+				Last:      start.Add(time.Minute),
+				Next:      start.Add(31 * time.Minute),
+			})
+		}
+		_ = saveRecoveryRecord(dir, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: name, Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: hostBootID(), PID: pid, Created: "dead-boot-token",
+				AttemptStart: start, SpanID: m.SpanID, Phase: phase, Round: round, UpdatedAt: start,
+			},
+		})
+		return dir
+	}
+
+	makeOrchestrator := func(t *testing.T, name string, start time.Time, rounds int, pid int, preUpgrade bool) string {
+		t.Helper()
+		specText := strings.Replace(orchestratorExample, "name: release-train", "name: "+name, 1)
+		if _, err := ApplyOrchestrator(specText, false); err != nil {
+			t.Fatal(err)
+		}
+		dir := OrchestratorDir(name)
+		st, err := orchestratorState(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Start = start
+		st.Rounds = rounds
+		st.State = "running"
+		st.Next = start.Add(20 * time.Minute)
+		if err := WriteJSON(filepath.Join(dir, "state.json"), st); err != nil {
+			t.Fatal(err)
+		}
+		writeDeadSupervisorRecord(t, dir, pid)
+		if !preUpgrade {
+			_ = saveRecoveryRecord(dir, &RecoveryRecord{
+				Version: 1, Kind: "orch", Name: name, Status: "active", FirstSeenAt: start,
+				Active: &RecoveryLease{
+					BootID: hostBootID(), PID: pid, Created: "dead-boot-token",
+					AttemptStart: start, Phase: "running", Round: rounds, UpdatedAt: start,
+				},
+			})
+		}
+		return dir
+	}
+
+	t.Run("held_attempt_and_supervisor_replacements_reproducing_TestReviewHeldAttemptReplacement", func(t *testing.T) {
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 32\n")
+		setBoot("boot-rev8-hold-1")
+		t0 := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+		tLater := t0.Add(4 * time.Minute)
+		setNow(t0)
+
+		// Positive controls (must recover once on release, 0 on subsequent sweeps).
+		_ = makePreUpgradeWorker(t, "hold-ctrl-pre-w", t0, 91001)
+		_ = makeLeasedWorker(t, "hold-ctrl-lease-w", t0, 91002, true)
+		_ = makeOrchestrator(t, "hold-ctrl-pre-o", t0, 1, 91003, true)
+		_ = makeOrchestrator(t, "hold-ctrl-lease-o", t0, 2, 91004, false)
+
+		// Exact TestReviewHeldAttemptReplacement pre-upgrade pair (start/span changed while supervisor.json unchanged).
+		repPreW := makePreUpgradeWorker(t, "hold-rep-pre-w-startspan", t0, 91011)
+		repPreO := makeOrchestrator(t, "hold-rep-pre-o-start", t0, 1, 91012, true)
+
+		// Additional held replacement variants (span-only, round-only, and supervisor.json-alone changes) for both types.
+		repSpanW := makePreUpgradeWorker(t, "hold-rep-pre-w-span", t0, 91013)
+		repRoundW := makeLeasedWorker(t, "hold-rep-lease-w-round", t0, 91014, true)
+		repSupPIDW := makePreUpgradeWorker(t, "hold-rep-pre-w-suppid", t0, 91015)
+		repSupTokW := makeLeasedWorker(t, "hold-rep-lease-w-suptok", t0, 91016, false)
+		repSupGoneW := makePreUpgradeWorker(t, "hold-rep-pre-w-supgone", t0, 91017)
+
+		repRoundO := makeOrchestrator(t, "hold-rep-pre-o-round", t0, 1, 91018, true)
+		repSupPIDO := makeOrchestrator(t, "hold-rep-pre-o-suppid", t0, 1, 91019, true)
+		repSupTokO := makeOrchestrator(t, "hold-rep-lease-o-suptok", t0, 2, 91020, false)
+		repSupGoneO := makeOrchestrator(t, "hold-rep-pre-o-supgone", t0, 1, 91021, true)
+
+		// Simulated new boot + active host hold.
+		setBoot("boot-rev8-hold-2")
+		setNow(t0.Add(2 * time.Minute))
+		if _, err := SetRecoveryHold(time.Hour, "rollout hold check", "adam"); err != nil {
+			t.Fatal(err)
+		}
+
+		var workerLaunches, orchLaunches []string
+		runLauncher = func(d, name string) error {
+			workerLaunches = append(workerLaunches, name)
+			return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			orchLaunches = append(orchLaunches, name)
+			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+		}
+
+		// Sweep 1 holds all 15 candidates and binds original evidence in recovery.json.
+		repHeld, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repHeld.Recovered != 0 || repHeld.Deferred != 15 || len(workerLaunches) != 0 || len(orchLaunches) != 0 {
+			t.Fatalf("held sweep expected 15 held items and 0 launches, got rep=%+v", repHeld)
+		}
+		for _, dir := range []string{repPreW, repPreO, repSupPIDW, repSupPIDO} {
+			rec, ok := LoadRecoveryRecord(dir)
+			if !ok || rec.Bound == nil || rec.Bound.SupervisorPID <= 0 {
+				t.Fatalf("held item %s missing bound evidence after held sweep: ok=%v rec=%+v", filepath.Base(dir), ok, rec)
+			}
+		}
+
+		// Mutate the 11 replacement items during the hold while keeping the 4 controls untouched.
+		var m Meta
+		_ = readJSON(filepath.Join(repPreW, "meta.json"), &m)
+		m.Start = tLater
+		m.SpanID = "aaaa2222bbbb3333"
+		_ = WriteJSON(filepath.Join(repPreW, "meta.json"), m)
+
+		_ = readJSON(filepath.Join(repSpanW, "meta.json"), &m)
+		m.SpanID = "cccc4444dddd5555"
+		_ = WriteJSON(filepath.Join(repSpanW, "meta.json"), m)
+
+		var sched Schedule
+		_ = readJSON(filepath.Join(repRoundW, "schedule.json"), &sched)
+		sched.Rounds = 3
+		_ = WriteJSON(filepath.Join(repRoundW, "schedule.json"), sched)
+
+		writeDeadSupervisorRecord(t, repSupPIDW, 99881)
+		writeDeadSupWithToken(t, repSupTokW, 91016, "different-kernel-start-token")
+		_ = os.Remove(filepath.Join(repSupGoneW, "supervisor.json"))
+
+		st, _ := orchestratorState("hold-rep-pre-o-start")
+		st.Start = tLater
+		_ = WriteJSON(filepath.Join(repPreO, "state.json"), st)
+
+		stRound, _ := orchestratorState("hold-rep-pre-o-round")
+		stRound.Rounds = 2
+		_ = WriteJSON(filepath.Join(repRoundO, "state.json"), stRound)
+
+		writeDeadSupervisorRecord(t, repSupPIDO, 99882)
+		writeDeadSupWithToken(t, repSupTokO, 91020, "different-kernel-start-token")
+		_ = os.Remove(filepath.Join(repSupGoneO, "supervisor.json"))
+
+		// Release hold -> ONLY the 4 unchanged controls may launch!
+		if err := ReleaseRecoveryHold(); err != nil {
+			t.Fatal(err)
+		}
+		setNow(tLater.Add(time.Minute))
+		repRel, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantW := "hold-ctrl-lease-w,hold-ctrl-pre-w"
+		wantO := "hold-ctrl-lease-o,hold-ctrl-pre-o"
+		if repRel.Recovered != 4 ||
+			strings.Join(workerLaunches, ",") != wantW ||
+			strings.Join(orchLaunches, ",") != wantO {
+			t.Fatalf("release sweep launched replaced items! want workers=%s orchs=%s, got rep=%+v workers=%v orchs=%v",
+				wantW, wantO, repRel, workerLaunches, orchLaunches)
+		}
+
+		// Repeat sweeps on same boot, across another new boot, and after manual enable --reset on replaced items -> 0 launches!
+		for _, target := range []string{
+			"hold-rep-pre-w-startspan", "hold-rep-pre-w-suppid", "hold-rep-lease-w-suptok",
+			"o-hold-rep-pre-o-start", "o-hold-rep-pre-o-suppid", "o-hold-rep-lease-o-suptok",
+		} {
+			if _, err := ControlItemRecovery(target, false, true, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, boot := range []string{"boot-rev8-hold-2", "boot-rev8-hold-3"} {
+			setBoot(boot)
+			setNow(tLater.Add(time.Duration(5+i*5) * time.Minute))
+			repNext, err := SweepRecovery(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if repNext.Recovered != 0 || len(workerLaunches) != 2 || len(orchLaunches) != 2 {
+				t.Fatalf("post-release sweep %d (boot %s) launched replaced or duplicate items: rep=%+v workers=%v orchs=%v",
+					i+1, boot, repNext, workerLaunches, orchLaunches)
+			}
+		}
+	})
+
+	t.Run("disabled_policy_per_item_capacity_failed_launch_and_launch_recheck_replacements", func(t *testing.T) {
+		// Start with [recovery] enabled = false in dispatch.toml to verify policy-disabled binding first.
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 32\n\n[recovery]\nenabled = false\nmax_attempts = 3\nbackoff = \"30s\"\n")
+		cfgPath := os.Getenv("HEV_DISPATCH_CONFIG")
+		setBoot("boot-rev8-def-1")
+		t0 := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+		setNow(t0)
+
+		polCtrlW := makePreUpgradeWorker(t, "pol-ctrl-w", t0, 92001)
+		polRepStartW := makePreUpgradeWorker(t, "pol-rep-start-w", t0, 92002)
+		polRepSupW := makePreUpgradeWorker(t, "pol-rep-sup-w", t0, 92003)
+
+		polCtrlO := makeOrchestrator(t, "pol-ctrl-o", t0, 1, 92004, true)
+		polRepStartO := makeOrchestrator(t, "pol-rep-start-o", t0, 1, 92005, true)
+		polRepSupO := makeOrchestrator(t, "pol-rep-sup-o", t0, 1, 92006, true)
+
+		var workerLaunches, orchLaunches []string
+		failNames := map[string]bool{}
+		raceMutateOnLaunch := map[string]func(dir string){}
+		runLauncher = func(d, name string) error {
+			if failNames[name] {
+				return errors.New("simulated worker launch failure")
+			}
+			workerLaunches = append(workerLaunches, name)
+			return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			if failNames[name] {
+				return errors.New("simulated orchestrator launch failure")
+			}
+			orchLaunches = append(orchLaunches, name)
+			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+		}
+		_ = polCtrlW
+		_ = polCtrlO
+
+		// 1. Policy-disabled sweep binds all 6 items without launching.
+		setBoot("boot-rev8-def-2")
+		setNow(t0.Add(time.Minute))
+		repPol, err := SweepRecovery(context.Background())
+		if err != nil || repPol.Recovered != 0 || len(workerLaunches) != 0 || len(orchLaunches) != 0 {
+			t.Fatalf("policy-disabled sweep should not launch: err=%v rep=%+v", err, repPol)
+		}
+		// Mutate 2 workers and 2 orchestrators while policy-disabled.
+		var m Meta
+		_ = readJSON(filepath.Join(polRepStartW, "meta.json"), &m)
+		m.Start = t0.Add(2 * time.Minute)
+		_ = WriteJSON(filepath.Join(polRepStartW, "meta.json"), m)
+		writeDeadSupervisorRecord(t, polRepSupW, 92999)
+
+		st, _ := orchestratorState("pol-rep-start-o")
+		st.Start = t0.Add(2 * time.Minute)
+		_ = WriteJSON(filepath.Join(polRepStartO, "state.json"), st)
+		writeDeadSupervisorRecord(t, polRepSupO, 92998)
+
+		// Enable policy in dispatch.toml (cap = 1 temporarily to test cap deferral next, or cap = 32 now).
+		if err := os.WriteFile(cfgPath, []byte("cap = 32\n\n[recovery]\nenabled = true\nmax_attempts = 3\nbackoff = \"30s\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		setNow(t0.Add(3 * time.Minute))
+		repPolOn, err := SweepRecovery(context.Background())
+		if err != nil || repPolOn.Recovered != 2 ||
+			strings.Join(workerLaunches, ",") != "pol-ctrl-w" ||
+			strings.Join(orchLaunches, ",") != "pol-ctrl-o" {
+			t.Fatalf("policy re-enable expected ONLY pol-ctrl-w and pol-ctrl-o, got err=%v rep=%+v w=%v o=%v",
+				err, repPolOn, workerLaunches, orchLaunches)
+		}
+
+		// 2. Per-item disable BEFORE sweep -> mutate -> enable (and enable --reset).
+		workerLaunches, orchLaunches = nil, nil
+		t1 := t0.Add(10 * time.Minute)
+		setNow(t1)
+		_ = makePreUpgradeWorker(t, "itemdis-ctrl-w", t1, 93001)
+		disRepW := makePreUpgradeWorker(t, "itemdis-rep-w", t1, 93002)
+		disSupW := makePreUpgradeWorker(t, "itemdis-sup-w", t1, 93003)
+		_ = makeOrchestrator(t, "itemdis-ctrl-o", t1, 1, 93004, true)
+		disRepO := makeOrchestrator(t, "itemdis-rep-o", t1, 1, 93005, true)
+		disSupO := makeOrchestrator(t, "itemdis-sup-o", t1, 1, 93006, true)
+
+		for _, item := range []string{
+			"itemdis-ctrl-w", "itemdis-rep-w", "itemdis-sup-w",
+			"o-itemdis-ctrl-o", "o-itemdis-rep-o", "o-itemdis-sup-o",
+		} {
+			if _, err := ControlItemRecovery(item, true, false, "operator review"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Sweep while per-item disabled -> 0 launches.
+		if repDis, err := SweepRecovery(context.Background()); err != nil || repDis.Recovered != 0 {
+			t.Fatalf("per-item disabled sweep launched work: err=%v rep=%+v", err, repDis)
+		}
+		// Mutate while disabled.
+		_ = readJSON(filepath.Join(disRepW, "meta.json"), &m)
+		m.SpanID = "9999eeee8888dddd"
+		_ = WriteJSON(filepath.Join(disRepW, "meta.json"), m)
+		writeDeadSupWithToken(t, disSupW, 93003, "tampered-sup-token")
+
+		stDis, _ := orchestratorState("itemdis-rep-o")
+		stDis.Rounds = 4
+		_ = WriteJSON(filepath.Join(disRepO, "state.json"), stDis)
+		writeDeadSupWithToken(t, disSupO, 93006, "tampered-sup-token")
+
+		for _, item := range []string{
+			"itemdis-ctrl-w", "itemdis-rep-w", "itemdis-sup-w",
+			"o-itemdis-ctrl-o", "o-itemdis-rep-o", "o-itemdis-sup-o",
+		} {
+			if _, err := ControlItemRecovery(item, false, true, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setNow(t1.Add(time.Minute))
+		repEn, err := SweepRecovery(context.Background())
+		if err != nil || repEn.Recovered != 2 ||
+			strings.Join(workerLaunches, ",") != "itemdis-ctrl-w" ||
+			strings.Join(orchLaunches, ",") != "itemdis-ctrl-o" {
+			t.Fatalf("per-item enable expected ONLY itemdis-ctrl-w and itemdis-ctrl-o, got err=%v rep=%+v w=%v o=%v",
+				err, repEn, workerLaunches, orchLaunches)
+		}
+
+		// 3. Capacity deferral (cap = 3, already 3 live workers running from earlier substeps!) -> bind -> mutate -> raise cap.
+		workerLaunches, orchLaunches = nil, nil
+		t2 := t0.Add(20 * time.Minute)
+		setNow(t2)
+		if err := os.WriteFile(cfgPath, []byte("cap = 1\n\n[recovery]\nenabled = true\nmax_attempts = 3\nbackoff = \"30s\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_ = makePreUpgradeWorker(t, "cap-ctrl-w", t2, 94001)
+		capRepStartW := makePreUpgradeWorker(t, "cap-rep-start-w", t2, 94002)
+		capRepSupW := makePreUpgradeWorker(t, "cap-rep-sup-w", t2, 94003)
+
+		// Because pol-ctrl-w and itemdis-ctrl-w are live (os.Getpid()), cap=1 defers all 3 new worker candidates and binds them!
+		repCap, err := SweepRecovery(context.Background())
+		if err != nil || repCap.Recovered != 0 || repCap.Deferred < 3 {
+			t.Fatalf("cap-deferred sweep expected 0 launches and >=3 deferrals, got err=%v rep=%+v", err, repCap)
+		}
+		_ = readJSON(filepath.Join(capRepStartW, "meta.json"), &m)
+		m.Start = t2.Add(time.Minute)
+		_ = WriteJSON(filepath.Join(capRepStartW, "meta.json"), m)
+		writeDeadSupervisorRecord(t, capRepSupW, 94999)
+
+		if err := os.WriteFile(cfgPath, []byte("cap = 32\n\n[recovery]\nenabled = true\nmax_attempts = 3\nbackoff = \"30s\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		setNow(t2.Add(2 * time.Minute))
+		repCapFree, err := SweepRecovery(context.Background())
+		if err != nil || repCapFree.Recovered != 1 || strings.Join(workerLaunches, ",") != "cap-ctrl-w" {
+			t.Fatalf("cap release expected ONLY cap-ctrl-w, got err=%v rep=%+v w=%v", err, repCapFree, workerLaunches)
+		}
+
+		// 4. Failed launch + backoff deferral across same-boot rescan and new boot -> mutate -> backoff expires.
+		workerLaunches, orchLaunches = nil, nil
+		t3 := t0.Add(30 * time.Minute)
+		setNow(t3)
+		_ = makePreUpgradeWorker(t, "fl-ctrl-w", t3, 95001)
+		flRepStartW := makePreUpgradeWorker(t, "fl-rep-start-w", t3, 95002)
+		flRepSupW := makePreUpgradeWorker(t, "fl-rep-sup-w", t3, 95003)
+		_ = makeOrchestrator(t, "fl-ctrl-o", t3, 1, 95004, true)
+		flRepRoundO := makeOrchestrator(t, "fl-rep-round-o", t3, 1, 95005, true)
+		flRepSupO := makeOrchestrator(t, "fl-rep-sup-o", t3, 1, 95006, true)
+
+		for _, fn := range []string{"fl-ctrl-w", "fl-rep-start-w", "fl-rep-sup-w", "fl-ctrl-o", "fl-rep-round-o", "fl-rep-sup-o"} {
+			failNames[fn] = true
+		}
+		repFail, err := SweepRecovery(context.Background())
+		if err == nil || repFail.Recovered != 0 || repFail.Failed != 6 {
+			t.Fatalf("failed-launch sweep expected launch error, 6 failures and 0 recoveries, got err=%v rep=%+v", err, repFail)
+		}
+		failNames = map[string]bool{}
+
+		// Same-boot rescan 10s later (inside 30s backoff) must launch 0.
+		setNow(t3.Add(10 * time.Second))
+		if repBackoff, err := SweepRecovery(context.Background()); err != nil || repBackoff.Recovered != 0 {
+			t.Fatalf("rescan inside backoff window launched work: err=%v rep=%+v", err, repBackoff)
+		}
+
+		// Mutate 2 workers and 2 orchestrators during backoff, then reboot past backoff!
+		_ = readJSON(filepath.Join(flRepStartW, "meta.json"), &m)
+		m.Start = t3.Add(15 * time.Second)
+		_ = WriteJSON(filepath.Join(flRepStartW, "meta.json"), m)
+		writeDeadSupervisorRecord(t, flRepSupW, 95999)
+
+		stFl, _ := orchestratorState("fl-rep-round-o")
+		stFl.Rounds = 3
+		_ = WriteJSON(filepath.Join(flRepRoundO, "state.json"), stFl)
+		writeDeadSupervisorRecord(t, flRepSupO, 95998)
+
+		setBoot("boot-rev8-def-3")
+		setNow(t3.Add(45 * time.Second))
+		repRetry, err := SweepRecovery(context.Background())
+		if err != nil || repRetry.Recovered != 2 ||
+			strings.Join(workerLaunches, ",") != "fl-ctrl-w" ||
+			strings.Join(orchLaunches, ",") != "fl-ctrl-o" {
+			t.Fatalf("post-backoff sweep expected ONLY fl-ctrl-w and fl-ctrl-o, got err=%v rep=%+v w=%v o=%v",
+				err, repRetry, workerLaunches, orchLaunches)
+		}
+
+		// 5. Direct pre-launch recheck race: recoverWorkerWithBoundLocked rejects metadata or supervisor mutation occurring before lockRoot launch!
+		workerLaunches = nil
+		t4 := t0.Add(40 * time.Minute)
+		setNow(t4)
+		raceWDir := makePreUpgradeWorker(t, "race-recheck-w", t4, 96001)
+		raceBound := &RecoveryEvidence{
+			Source:            "pre_upgrade_supervisor",
+			InterruptionKey:   "pre-upgrade-race",
+			MetaStart:         t4,
+			AttemptStart:      t4,
+			SpanID:            "1111111111111111",
+			SupervisorPresent: true,
+			SupervisorPID:     96001,
+			SupervisorCreated: "dead-boot-token",
+		}
+		// Mutate supervisor.json alone right before recoverWorkerWithBoundLocked acquires locks.
+		writeDeadSupervisorRecord(t, raceWDir, 96999)
+		_ = raceMutateOnLaunch
+		policyCfg, _ := Load(cfgPath)
+		out, lerr := recoverWorkerWithBoundLocked("race-recheck-w", raceWDir, "pre-upgrade-race", raceBound, "boot-rev8-def-3", false, policyCfg, t4)
+		if lerr != nil || out.attempt > 0 || out.skippedReason == "" || len(workerLaunches) != 0 {
+			t.Fatalf("recoverWorkerWithBoundLocked must reject supervisor mutation at launch recheck: out=%+v err=%v launches=%v",
+				out, lerr, workerLaunches)
+		}
+	})
+
+	t.Run("first_observation_legacy_attribution_and_corrupt_or_conflicting_history_refused", func(t *testing.T) {
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 32\n")
+		setBoot("boot-rev8-attr-1")
+		t0 := time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)
+		setNow(t0)
+
+		// Positive controls: single-attempt pre-upgrade worker and active pre-upgrade orchestrator.
+		_ = makePreUpgradeWorker(t, "attr-pos-w", t0, 97001)
+		_ = makeOrchestrator(t, "attr-pos-o", t0, 1, 97002, true)
+
+		// Negative 1: Re-applied/dormant non-Climb orchestrator in state="ready" with leftover dead supervisor.json and no recovery.json.
+		readyOSpec := strings.Replace(orchestratorExample, "name: release-train", "name: attr-neg-ready-o", 1)
+		if _, err := ApplyOrchestrator(readyOSpec, false); err != nil {
+			t.Fatal(err)
+		}
+		writeDeadSupervisorRecord(t, OrchestratorDir("attr-neg-ready-o"), 97010)
+
+		// Negative 2: Multi-attempt reworked worker (m.Lineage < m.Start, no result.json, no recovery.json) + leftover dead supervisor.json.
+		reworkWDir := makePreUpgradeWorker(t, "attr-neg-reworked-w", t0, 97011)
+		var m Meta
+		_ = readJSON(filepath.Join(reworkWDir, "meta.json"), &m)
+		m.Lineage = t0.Add(-30 * time.Minute).UTC().Format(time.RFC3339Nano)
+		_ = WriteJSON(filepath.Join(reworkWDir, "meta.json"), m)
+
+		// Negative 3: Multi-attempt worker with 2 history.json entries, no result.json, no recovery.json + dead supervisor.json.
+		histMultiWDir := makePreUpgradeWorker(t, "attr-neg-multi-hist-w", t0, 97012)
+		var mHist Meta
+		_ = readJSON(filepath.Join(histMultiWDir, "meta.json"), &mHist)
+		mPrev := mHist
+		mPrev.Start = t0.Add(-20 * time.Minute)
+		mPrev.SpanID = "0000111122223333"
+		_ = WriteJSON(filepath.Join(histMultiWDir, "history.json"), History{
+			Attempts: []Attempt{
+				{Number: 1, Revision: 1, Meta: mPrev},
+				{Number: 2, Revision: 1, Meta: mHist},
+			},
+		})
+
+		// Negative 4: Worker with archived result.json.<stamp>, no current result.json, no recovery.json + dead supervisor.json.
+		archWDir := makePreUpgradeWorker(t, "attr-neg-archived-res-w", t0, 97013)
+		_ = WriteJSON(filepath.Join(archWDir, "result.json.20261214T020000Z"), Result{
+			Start: t0.Add(-time.Hour), End: t0.Add(-50 * time.Minute), ExitCode: 1,
+		})
+
+		// Negative 5: Corrupt recovery.json (ControlItemRecovery must also return error and NOT overwrite corrupt recovery.json!).
+		corruptRecWDir := makePreUpgradeWorker(t, "attr-neg-corrupt-rec-w", t0, 97014)
+		if err := os.WriteFile(filepath.Join(corruptRecWDir, "recovery.json"), []byte("{corrupt-json"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ControlItemRecovery("attr-neg-corrupt-rec-w", false, true, ""); err == nil {
+			t.Fatal("ControlItemRecovery must fail closed on corrupt recovery.json instead of overwriting it")
+		}
+
+		// Negative 6: Corrupt history.json and corrupt archived result.json.<stamp> even WITH a matching lease!
+		corruptHistWDir := makeLeasedWorker(t, "attr-neg-corrupt-hist-w", t0, 97015, false)
+		_ = os.WriteFile(filepath.Join(corruptHistWDir, "history.json"), []byte("[broken"), 0600)
+
+		corruptArchWDir := makeLeasedWorker(t, "attr-neg-corrupt-arch-w", t0, 97016, false)
+		_ = os.WriteFile(filepath.Join(corruptArchWDir, "result.json.bad"), []byte("{broken"), 0600)
+
+		// Negative 7: supervisor-exit.json present alongside dead supervisor.json on pre-upgrade worker & orchestrator.
+		exitedWDir := makePreUpgradeWorker(t, "attr-neg-sup-exited-w", t0, 97017)
+		_ = os.WriteFile(filepath.Join(exitedWDir, supervisorExitFile), []byte(`{"code":0}`), 0600)
+		exitedODir := makeOrchestrator(t, "attr-neg-sup-exited-o", t0, 1, 97018, true)
+		_ = os.WriteFile(filepath.Join(exitedODir, supervisorExitFile), []byte(`{"code":0}`), 0600)
+
+		setBoot("boot-rev8-attr-2")
+		setNow(t0.Add(2 * time.Minute))
+
+		var workerLaunches, orchLaunches []string
+		runLauncher = func(d, name string) error {
+			workerLaunches = append(workerLaunches, name)
+			return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			orchLaunches = append(orchLaunches, name)
+			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+		}
+
+		rep, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Recovered != 2 ||
+			strings.Join(workerLaunches, ",") != "attr-pos-w" ||
+			strings.Join(orchLaunches, ",") != "attr-pos-o" {
+			t.Fatalf("expected ONLY attr-pos-w and attr-pos-o, got rep=%+v w=%v o=%v", rep, workerLaunches, orchLaunches)
+		}
+	})
+}
+
+func TestMultiMoveDurabilityExhaustionPreservesBoundEvidenceAndOperatorReset(t *testing.T) {
+	t.Run("four_sequential_moves_exhaustion_preserves_evidence_and_post_exhaustion_reset", func(t *testing.T) {
+		// Keep default bounds: max_attempts = 3, backoff = 30s! Do NOT raise cap.
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 16\n\n[recovery]\nenabled = true\nmax_attempts = 3\nbackoff = \"30s\"\nmax_backoff = \"10m\"\n")
+		t0 := time.Date(2026, 12, 14, 4, 0, 0, 0, time.UTC)
+		setBoot("boot-move-0")
+		setNow(t0)
+
+		// 1. Create the SAME one-shot worker and SAME sleeping/running orchestrator that will endure 4 physical moves.
+		wDir := createInterruptedWorkerFixture(t, "move-seq-worker", t0, false)
+		var origMeta Meta
+		if err := readJSON(filepath.Join(wDir, "meta.json"), &origMeta); err != nil {
+			t.Fatal(err)
+		}
+		origMeta.Timeout = 240 // 4h original timeout budget
+		if err := WriteJSON(filepath.Join(wDir, "meta.json"), origMeta); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wDir, "inbox.md"), []byte("Keep uncommitted work safe across moves.\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wDir, "wt", "progress.txt"), []byte("boot-0\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Start live on boot-move-0.
+		if err := writeProcessRecord(filepath.Join(wDir, "supervisor.json"), os.Getpid()); err != nil {
+			t.Fatal(err)
+		}
+		recordRecoveryActive(wDir, "run", "move-seq-worker", origMeta.Start, origMeta.SpanID, "running", 0)
+
+		oSpec := strings.Replace(orchestratorExample, "name: release-train", "name: move-seq-orch", 1)
+		if _, err := ApplyOrchestrator(oSpec, false); err != nil {
+			t.Fatal(err)
+		}
+		oDir := OrchestratorDir("move-seq-orch")
+		origSt, _ := orchestratorState("move-seq-orch")
+		origSt.Start = t0
+		origSt.Rounds = 1
+		origSt.State = "waiting"
+		origSt.Next = t0.Add(25 * time.Minute)
+		if err := WriteJSON(filepath.Join(oDir, "state.json"), origSt); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(oDir, "checkpoint.md"), []byte("Goal: boot-0\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeProcessRecord(filepath.Join(oDir, "supervisor.json"), os.Getpid()); err != nil {
+			t.Fatal(err)
+		}
+		recordRecoveryActive(oDir, "orch", "move-seq-orch", origSt.Start, "", "waiting", origSt.Rounds)
+
+		var workerLaunches, orchLaunches int
+		runLauncher = func(d, name string) error {
+			if name == "move-seq-worker" {
+				workerLaunches++
+			}
+			if err := writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid()); err != nil {
+				return err
+			}
+			var cm Meta
+			_ = readJSON(filepath.Join(d, "meta.json"), &cm)
+			// Simulate the newly launched supervisor writing result.json and enrolling its live lease on this boot.
+			_ = WriteJSON(filepath.Join(d, "result.json"), Result{
+				Start: cm.Start, ExitCode: 1, Branch: cm.Branch, TraceID: cm.TraceID, SpanID: cm.SpanID,
+			})
+			recordRecoveryActive(d, "run", name, cm.Start, cm.SpanID, "running", 0)
+			return nil
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			if name == "move-seq-orch" {
+				orchLaunches++
+			}
+			d := OrchestratorDir(name)
+			if err := writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid()); err != nil {
+				return err
+			}
+			cst, _ := orchestratorState(name)
+			recordRecoveryActive(d, "orch", name, cst.Start, "", cst.State, cst.Rounds)
+			return nil
+		}
+
+		// Execute Moves 1, 2, and 3 (each 15 minutes apart on a new kernel boot ID).
+		for move := 1; move <= 3; move++ {
+			nowMove := t0.Add(time.Duration(move*15) * time.Minute)
+			deadPID := 61000 + move*10
+			// Power loss kills both live supervisors before shutdown cleanup.
+			writeDeadSupervisorRecord(t, wDir, deadPID)
+			// Re-sync lease PID/token as if deadPID had been the live PID on the outgoing boot before power cut.
+			_, _ = updateRecoveryRecord(wDir, func(rec *RecoveryRecord, _ bool) bool {
+				if rec.Active != nil {
+					rec.Active.PID = deadPID
+					rec.Active.Created = "dead-boot-token"
+				}
+				return true
+			})
+			writeDeadSupervisorRecord(t, oDir, deadPID+1)
+			_, _ = updateRecoveryRecord(oDir, func(rec *RecoveryRecord, _ bool) bool {
+				if rec.Active != nil {
+					rec.Active.PID = deadPID + 1
+					rec.Active.Created = "dead-boot-token"
+				}
+				return true
+			})
+
+			setBoot("boot-move-" + itoaTest(move))
+			setNow(nowMove)
+
+			// Startup sweep on new boot MUST recover immediately (no false 30s deferral!) and launch each exactly once.
+			rep, err := SweepRecovery(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Recovered != 2 || workerLaunches != move || orchLaunches != move {
+				t.Fatalf("move %d expected immediate recovery (w=%d o=%d), got rep=%+v w=%d o=%d",
+					move, move, move, rep, workerLaunches, orchLaunches)
+			}
+
+			// Extra sweeps on the same boot while live launch ZERO duplicates.
+			for extra := 1; extra <= 2; extra++ {
+				setNow(nowMove.Add(time.Duration(extra) * time.Minute))
+				repExtra, err := SweepRecovery(context.Background())
+				if err != nil || repExtra.Recovered != 0 || workerLaunches != move || orchLaunches != move {
+					t.Fatalf("move %d extra sweep %d duplicated launch: err=%v rep=%+v w=%d o=%d",
+						move, extra, err, repExtra, workerLaunches, orchLaunches)
+				}
+			}
+
+			// Simulate uncommitted worker progress and advancing orchestrator checkpoint/round on this boot.
+			prevProg, _ := os.ReadFile(filepath.Join(wDir, "wt", "progress.txt"))
+			_ = os.WriteFile(filepath.Join(wDir, "wt", "progress.txt"), append(prevProg, []byte("boot-"+itoaTest(move)+"\n")...), 0600)
+
+			cst, _ := orchestratorState("move-seq-orch")
+			cst.Rounds = 1 + move
+			cst.State = "waiting"
+			cst.Next = nowMove.Add(20 * time.Minute)
+			_ = WriteJSON(filepath.Join(oDir, "state.json"), cst)
+			_ = os.WriteFile(filepath.Join(oDir, "checkpoint.md"), []byte("Goal: boot-"+itoaTest(move)+"\n"), 0600)
+			recordRecoveryActive(oDir, "orch", "move-seq-orch", cst.Start, "", "waiting", cst.Rounds)
+
+			// Verify original Start budgets were NEVER reset!
+			var cm Meta
+			_ = readJSON(filepath.Join(wDir, "meta.json"), &cm)
+			if !cm.Start.Equal(origMeta.Start) || cm.Timeout != 240 || cm.Recovered != move {
+				t.Fatalf("move %d corrupted worker Start/Timeout/Recovered: %+v", move, cm)
+			}
+			if !cst.Start.Equal(origSt.Start) {
+				t.Fatalf("move %d reset orchestrator Start: got %v want %v", move, cst.Start, origSt.Start)
+			}
+		}
+
+		// Move 4 (4th distinct boot interruption): hits max_attempts = 3 -> MUST mark exhausted AND preserve bound evidence!
+		nowMove4 := t0.Add(60 * time.Minute)
+		writeDeadSupervisorRecord(t, wDir, 61040)
+		_, _ = updateRecoveryRecord(wDir, func(rec *RecoveryRecord, _ bool) bool {
+			rec.Active.PID, rec.Active.Created = 61040, "dead-boot-token"
+			return true
+		})
+		writeDeadSupervisorRecord(t, oDir, 61041)
+		_, _ = updateRecoveryRecord(oDir, func(rec *RecoveryRecord, _ bool) bool {
+			rec.Active.PID, rec.Active.Created = 61041, "dead-boot-token"
+			return true
+		})
+
+		setBoot("boot-move-4")
+		setNow(nowMove4)
+		repEx1, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repEx1.Recovered != 0 || repEx1.Exhausted != 2 || workerLaunches != 3 || orchLaunches != 3 {
+			t.Fatalf("move 4 sweep 1 expected 2 exhausted and 0 launches, got rep=%+v w=%d o=%d", repEx1, workerLaunches, orchLaunches)
+		}
+
+		// Repeated sweeps while exhausted (and across another boot boot-move-4b) MUST keep Status="exhausted",
+		// launch 0, not re-emit Exhausted transitions, AND preserve Active + Bound evidence!
+		for i, b := range []string{"boot-move-4", "boot-move-4b"} {
+			setBoot(b)
+			setNow(nowMove4.Add(time.Duration(i+1) * time.Minute))
+			repExNext, err := SweepRecovery(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if repExNext.Recovered != 0 || repExNext.Exhausted != 0 || workerLaunches != 3 || orchLaunches != 3 {
+				t.Fatalf("exhausted repeat sweep %d unexpected report: %+v", i+1, repExNext)
+			}
+			for _, dir := range []string{wDir, oDir} {
+				rec, ok := LoadRecoveryRecord(dir)
+				if !ok || rec.Status != "exhausted" || rec.Attempts != 3 || rec.Active == nil || rec.Bound == nil {
+					t.Fatalf("exhausted repeat sweep %d lost bound/active evidence for %s: ok=%v rec=%+v",
+						i+1, filepath.Base(dir), ok, rec)
+				}
+			}
+		}
+
+		// Add negative exhausted items (stopped, completed, expired, and replaced metadata/supervisor)
+		// to prove enable --reset ONLY allows genuine current unfinished work!
+		negStopW := createInterruptedWorkerFixture(t, "move-neg-stop-w", nowMove4, false)
+		_ = os.WriteFile(filepath.Join(negStopW, "stop"), []byte("stop"), 0600)
+		_, _ = updateRecoveryRecord(negStopW, func(rec *RecoveryRecord, _ bool) bool {
+			rec.Attempts, rec.Status = 3, "exhausted"
+			return true
+		})
+
+		negDoneW := createInterruptedWorkerFixture(t, "move-neg-done-w", nowMove4, false)
+		_ = os.WriteFile(filepath.Join(negDoneW, "status.md"), []byte("All finished.\ndone\n"), 0600)
+		_, _ = updateRecoveryRecord(negDoneW, func(rec *RecoveryRecord, _ bool) bool {
+			rec.Attempts, rec.Status = 3, "exhausted"
+			return true
+		})
+
+		negReplacedW := createInterruptedWorkerFixture(t, "move-neg-replaced-w", nowMove4, false)
+		_, _ = updateRecoveryRecord(negReplacedW, func(rec *RecoveryRecord, _ bool) bool {
+			rec.Attempts, rec.Status = 3, "exhausted"
+			rec.Bound = &RecoveryEvidence{
+				Source: "active", InterruptionKey: "run-replaced-key", MetaStart: nowMove4, AttemptStart: nowMove4,
+				SpanID: "1111111111111111", SupervisorPresent: true, SupervisorPID: 424240, SupervisorCreated: "dead-boot-token",
+			}
+			return true
+		})
+		// Mutate negReplacedW's SpanID after exhaustion!
+		var negM Meta
+		_ = readJSON(filepath.Join(negReplacedW, "meta.json"), &negM)
+		negM.SpanID = "ffff0000eeee1111"
+		_ = WriteJSON(filepath.Join(negReplacedW, "meta.json"), negM)
+
+		negStopOSpec := strings.Replace(orchestratorExample, "name: release-train", "name: move-neg-stop-o", 1)
+		_, _ = ApplyOrchestrator(negStopOSpec, false)
+		negStopODir := OrchestratorDir("move-neg-stop-o")
+		writeDeadSupervisorRecord(t, negStopODir, 61901)
+		_ = os.WriteFile(filepath.Join(negStopODir, "stop"), []byte("stop"), 0600)
+
+		negReplacedOSpec := strings.Replace(orchestratorExample, "name: release-train", "name: move-neg-replaced-o", 1)
+		_, _ = ApplyOrchestrator(negReplacedOSpec, false)
+		negReplacedODir := OrchestratorDir("move-neg-replaced-o")
+		negOSt, _ := orchestratorState("move-neg-replaced-o")
+		negOSt.Start, negOSt.Rounds, negOSt.State = nowMove4, 2, "running"
+		_ = WriteJSON(filepath.Join(negReplacedODir, "state.json"), negOSt)
+		writeDeadSupervisorRecord(t, negReplacedODir, 61902)
+		_ = saveRecoveryRecord(negReplacedODir, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "move-neg-replaced-o", Status: "exhausted", Attempts: 3, FirstSeenAt: nowMove4,
+			Active: &RecoveryLease{BootID: "boot-move-3", PID: 61902, Created: "dead-boot-token", AttemptStart: nowMove4, Phase: "running", Round: 2, UpdatedAt: nowMove4},
+			Bound:  &RecoveryEvidence{Source: "active", InterruptionKey: "orch-replaced-key", MetaStart: nowMove4, AttemptStart: nowMove4, Round: 2, SupervisorPresent: true, SupervisorPID: 61902, SupervisorCreated: "dead-boot-token"},
+		})
+		// Mutate supervisor.json ALONE after exhaustion!
+		writeDeadSupervisorRecord(t, negReplacedODir, 61999)
+
+		var otherLaunches []string
+		prevRunLauncher := runLauncher
+		runLauncher = func(d, name string) error {
+			if name != "move-seq-worker" {
+				otherLaunches = append(otherLaunches, name)
+			}
+			return prevRunLauncher(d, name)
+		}
+		prevOrchLauncher := recoveryOrchestratorLauncher
+		recoveryOrchestratorLauncher = func(name string) error {
+			if name != "move-seq-orch" {
+				otherLaunches = append(otherLaunches, "o-"+name)
+			}
+			return prevOrchLauncher(name)
+		}
+
+		// Operator runs explicit reset (`hev dispatch recover enable <item> --reset`) on ALL items!
+		for _, target := range []string{
+			"move-seq-worker", "o-move-seq-orch",
+			"move-neg-stop-w", "move-neg-done-w", "move-neg-replaced-w",
+			"o-move-neg-stop-o", "o-move-neg-replaced-o",
+		} {
+			if _, err := ControlItemRecovery(target, false, true, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		setNow(nowMove4.Add(5 * time.Minute))
+		repAfterReset, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repAfterReset.Recovered != 2 || workerLaunches != 4 || orchLaunches != 4 || len(otherLaunches) != 0 {
+			t.Fatalf("post-exhaustion reset expected ONLY move-seq-worker & move-seq-orch (4th launch each), got rep=%+v w=%d o=%d other=%v",
+				repAfterReset, workerLaunches, orchLaunches, otherLaunches)
+		}
+
+		// Verify all accumulated worktree progress across boots 0..3 is intact!
+		progBytes, err := os.ReadFile(filepath.Join(wDir, "wt", "progress.txt"))
+		if err != nil || string(progBytes) != "boot-0\nboot-1\nboot-2\nboot-3\n" {
+			t.Fatalf("uncommitted worktree progress lost across 4 moves: err=%v got=%q", err, string(progBytes))
+		}
+		cpBytes, err := os.ReadFile(filepath.Join(oDir, "checkpoint.md"))
+		if err != nil || string(cpBytes) != "Goal: boot-3\n" {
+			t.Fatalf("orchestrator checkpoint lost across 4 moves: err=%v got=%q", err, string(cpBytes))
+		}
+
+		// Extra sweeps and even another enable --reset while still live launch 0 duplicates!
+		if _, err := ControlItemRecovery("move-seq-worker", false, true, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ControlItemRecovery("o-move-seq-orch", false, true, ""); err != nil {
+			t.Fatal(err)
+		}
+		setNow(nowMove4.Add(6 * time.Minute))
+		if repIdle, err := SweepRecovery(context.Background()); err != nil || repIdle.Recovered != 0 || workerLaunches != 4 || orchLaunches != 4 {
+			t.Fatalf("reset while live without new interruption launched duplicate: err=%v rep=%+v", err, repIdle)
+		}
+	})
+
+	t.Run("proactive_reset_while_live_allows_fourth_move_and_refuses_terminal", func(t *testing.T) {
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 16\n\n[recovery]\nenabled = true\nmax_attempts = 3\nbackoff = \"30s\"\n")
+		t0 := time.Date(2026, 12, 14, 6, 0, 0, 0, time.UTC)
+		setBoot("boot-pro-3")
+		setNow(t0)
+
+		// Live worker, live orchestrator, and stopped worker already at Attempts=3 before a planned 4th physical move.
+		wDir := createInterruptedWorkerFixture(t, "pro-live-w", t0, false)
+		_ = writeProcessRecord(filepath.Join(wDir, "supervisor.json"), os.Getpid())
+		recordRecoveryActive(wDir, "run", "pro-live-w", t0, "1111111111111111", "running", 0)
+		_, _ = updateRecoveryRecord(wDir, func(rec *RecoveryRecord, _ bool) bool {
+			rec.Attempts, rec.Status = 3, "recovered"
+			rec.LastRecoveredAt = t0.Add(-10 * time.Minute)
+			return true
+		})
+
+		stopWDir := createInterruptedWorkerFixture(t, "pro-stopped-w", t0, false)
+		_ = os.WriteFile(filepath.Join(stopWDir, "stop"), []byte("stop"), 0600)
+		_, _ = updateRecoveryRecord(stopWDir, func(rec *RecoveryRecord, _ bool) bool {
+			rec.Attempts, rec.Status = 3, "recovered"
+			return true
+		})
+
+		oSpec := strings.Replace(orchestratorExample, "name: release-train", "name: pro-live-o", 1)
+		_, _ = ApplyOrchestrator(oSpec, false)
+		oDir := OrchestratorDir("pro-live-o")
+		st, _ := orchestratorState("pro-live-o")
+		st.Start, st.Rounds, st.State = t0, 3, "waiting"
+		st.Next = t0.Add(20 * time.Minute)
+		_ = WriteJSON(filepath.Join(oDir, "state.json"), st)
+		_ = writeProcessRecord(filepath.Join(oDir, "supervisor.json"), os.Getpid())
+		recordRecoveryActive(oDir, "orch", "pro-live-o", t0, "", "waiting", 3)
+		_, _ = updateRecoveryRecord(oDir, func(rec *RecoveryRecord, _ bool) bool {
+			rec.Attempts, rec.Status = 3, "recovered"
+			rec.LastRecoveredAt = t0.Add(-10 * time.Minute)
+			return true
+		})
+
+		// Proactive reset WHILE LIVE before shutting down for Move 4.
+		for _, target := range []string{"pro-live-w", "pro-stopped-w", "o-pro-live-o"} {
+			if _, err := ControlItemRecovery(target, false, true, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var wLaunched, oLaunched []string
+		runLauncher = func(d, name string) error {
+			wLaunched = append(wLaunched, name)
+			return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			oLaunched = append(oLaunched, name)
+			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+		}
+
+		// Same-boot sweep while still live launches 0.
+		if repLive, err := SweepRecovery(context.Background()); err != nil || repLive.Recovered != 0 {
+			t.Fatalf("sweep while live after proactive reset must launch 0: err=%v rep=%+v", err, repLive)
+		}
+
+		// Simulate Move 4 power cut!
+		writeDeadSupervisorRecord(t, wDir, 62001)
+		_, _ = updateRecoveryRecord(wDir, func(rec *RecoveryRecord, _ bool) bool {
+			rec.Active.PID, rec.Active.Created = 62001, "dead-boot-token"
+			return true
+		})
+		writeDeadSupervisorRecord(t, oDir, 62002)
+		_, _ = updateRecoveryRecord(oDir, func(rec *RecoveryRecord, _ bool) bool {
+			rec.Active.PID, rec.Active.Created = 62002, "dead-boot-token"
+			return true
+		})
+
+		setBoot("boot-pro-4")
+		setNow(t0.Add(15 * time.Minute))
+		repMove4, err := SweepRecovery(context.Background())
+		if err != nil || repMove4.Recovered != 2 ||
+			strings.Join(wLaunched, ",") != "pro-live-w" ||
+			strings.Join(oLaunched, ",") != "pro-live-o" {
+			t.Fatalf("move 4 after proactive reset expected pro-live-w & pro-live-o only, got err=%v rep=%+v w=%v o=%v",
+				err, repMove4, wLaunched, oLaunched)
 		}
 	})
 }

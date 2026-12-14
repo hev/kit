@@ -109,6 +109,19 @@ func TestDispatchRecoverCLIOperatorControlsAndViews(t *testing.T) {
 		t.Fatalf("expected o-cli-orch to remain eligible after hold release and enable, got err=%v:\n%s", err, afterHoldDryRun)
 	}
 
+	// Replacing state.json generation after bound hold/disable/enable causes recover --dry-run (even after enable --reset) to refuse launch.
+	replacedStateRaw := `{"name":"cli-orch","state":"running","goal":"Keep green","mode":"loop","start":` + mustJSONTime(t, time.Now().UTC()) + `,"rounds":2}`
+	if err := os.WriteFile(filepath.Join(orchDir, "state.json"), []byte(replacedStateRaw+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runDispatchView(t, "recover", "enable", "o-cli-orch", "--reset"); err != nil {
+		t.Fatal(err)
+	}
+	afterReplaceDryRun, err := runDispatchView(t, "recover", "--dry-run")
+	if err != nil || strings.Contains(afterReplaceDryRun, "would recover") {
+		t.Fatalf("expected replaced o-cli-orch to be refused after enable --reset, got err=%v:\n%s", err, afterReplaceDryRun)
+	}
+
 	// Dispatch show --brief also prints Recovery: when recovery.json has notable state.
 	var runBrief bytes.Buffer
 	printDispatchBrief(&runBrief, dispatch.Response{

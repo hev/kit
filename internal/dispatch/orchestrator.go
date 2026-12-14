@@ -591,6 +591,9 @@ func orchestratorControl(spec OrchestratorSpec, action, to string) error {
 		if e := os.WriteFile(filepath.Join(dir, "wake"), []byte("resume"), 0600); e != nil {
 			return e
 		}
+		if !processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) {
+			resetRecoveryForOperatorRestart(dir, "orch", name, false)
+		}
 		_ = orchestratorLifecycle(spec, st, "resumed", "resumed:"+time.Now().UTC().Format(time.RFC3339Nano))
 		return nil
 	case "retire":
