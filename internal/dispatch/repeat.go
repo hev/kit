@@ -53,7 +53,9 @@ func Supervise(name string) error {
 	if err := writePID(dir); err != nil {
 		return err
 	}
+	recordRecoveryActive(dir, "run", name, m.Start, m.SpanID, "starting", loadSchedule(dir).Rounds)
 	defer func() {
+		finishRecoveryActive(dir)
 		_ = os.Remove(filepath.Join(dir, "supervisor.json"))
 		// The exiting supervisor must release its slot before draining.
 		_ = sweepQueue(name)
@@ -326,6 +328,15 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 	if st.State == "complete" || st.State == "handed-off" {
 		return nil
 	}
+	if st.Start.IsZero() {
+		st.Start = d.Now()
+	}
+	initialPhase := st.State
+	if initialPhase == "" {
+		initialPhase = "waiting"
+	}
+	recordRecoveryActive(dir, "orch", name, st.Start, "", initialPhase, st.Rounds)
+	defer finishRecoveryActive(dir)
 	persist := func() error {
 		line := fmt.Sprintf("%s: %s; next wake: %s; error: %s\n", name, st.State, st.Next.Format(time.RFC3339), st.Error)
 		fmt.Print(line)
@@ -447,15 +458,6 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 			}
 		}()
 	}
-	if st.Start.IsZero() {
-		st.Start = d.Now()
-	}
-	initialPhase := st.State
-	if initialPhase == "" {
-		initialPhase = "waiting"
-	}
-	recordRecoveryActive(dir, "orch", name, st.Start, "", initialPhase, st.Rounds)
-	defer finishRecoveryActive(dir)
 
 	var sigInterrupted atomic.Bool
 	if adoptRecord {

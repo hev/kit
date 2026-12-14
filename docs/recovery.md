@@ -12,17 +12,33 @@ preview, trigger, hold, or disable recovery per host or per item with
 
 ## Recovery Semantics
 
-### Positive Evidence Only (No Blanket Retry)
+### Positive Evidence Only (Single Lease-Backed Rule, No Blanket Retry)
 
-Recovery acts only on unfinished local work that was previously running and has
-positive interruption evidence:
+Automatic recovery acts only on unfinished local work (`run` or `orch`) that carries
+a confirmed, complete supervisor lease in `dir/recovery.json`:
 
-1. **Enrolled or active lease (`dir/recovery.json`)**: Every worker supervisor
-   and detached orchestrator supervisor records an `active` lease carrying the
-   kernel boot session ID (`boot_id`), process ID and kernel start token,
-   attempt/span identity, and phase (`running`, `asleep`, `waiting`, `idle`,
-   `stalled`). Normal terminal completion, explicit `stop`, `halt`, or non-signal
-   failure clears `active`.
+1. **Complete supervisor lease (`dir/recovery.json`)**:
+   - Every worker supervisor (`Supervise`) and detached orchestrator supervisor
+     (`superviseOrchestrator`) writes a complete `active` lease immediately at
+     confirmed supervisor startup carrying a non-empty kernel boot session ID
+     (`boot_id`), positive process ID (`pid > 0`), valid non-empty/non-`"0"`
+     kernel creation token (`created`), non-zero `attempt_start`, exact `span_id`
+     (for workers; empty for orchestrators), `round`, and `phase` (`starting`,
+     `running`, `asleep`, `waiting`, `idle`, `stalled`). Normal completion,
+     explicit `stop`, `halt`, or non-interrupted startup/runtime failure retires
+     `active` before `supervisor.json` is unlinked.
+   - Partial, incomplete, or truncated leases (missing `pid`, `created`, `boot_id`,
+     or `attempt_start`, or carrying `interrupted`/`child_signaled` without a
+     recorded shutdown `signal`) fail closed and never authorize a launch, even
+     after `launchGrace` expires or across reboots.
+   - Pre-launch attempt commits (`commitRecoveryAttemptBeforeLaunch`) record a
+     process-less `pending_launch` transition (`RecoveryPendingLaunch`) rather than
+     a `pid = 0` placeholder in `active`. Until the newly started supervisor
+     confirms its own live kernel `(pid, created)` lease (without
+     `supervisor.exited.json`), `pending_launch` cannot authorize a recovery launch;
+     if startup fails or a scheduled task (`supervisor-launch.json`) lapses past
+     `launchGrace` without confirming an `active` lease, subsequent sweeps skip
+     fail-closed (`unconfirmed pending recovery launch` / `launch unconfirmed`).
 2. **Orderly OS shutdown vs explicit Kit stops**:
    - Kit stop commands (`hev dispatch stop`, `hev orchestrate stop`, `swarm down`,
      `climb down`) always write `dir/stop` (or terminal `down` state). Explicit
@@ -31,30 +47,33 @@ positive interruption evidence:
    - An external `SIGTERM` or `SIGHUP` without `dir/stop` or a `halt` steer
      receipt sets `result.interrupted = true` (leaving `result.stopped = false`
      and suppressing premature failure notifications) and marks
-     `active.interrupted = true` in `recovery.json`. Operator `SIGINT`
+     `active.interrupted = true` with the shutdown `signal` on the confirmed
+     `active` lease in `recovery.json` (a bare `result.json` without a confirmed
+     lease never authorizes automatic recovery). Operator `SIGINT`
      (`interrupt` / Ctrl-C) is preserved as terminal user intent
      (`result.stopped = true` / `state = "stopped"`) and is never replayed.
    - If the OS shutdown race delivers `SIGTERM` or `SIGHUP` to a harness child
-     milliseconds before the supervisor receives `SIGTERM`, the supervisor records
-     `last_ended.child_signaled = true` with a timestamp bound to the current
-     kernel `boot_id`. On the **same boot**, a signaled child exit is treated as
-     an ordinary failure and is never retried; across a **confirmed kernel reboot**
-     (`boot_id` changed), it counts as positive OS-shutdown interruption evidence
-     **only** when the recorded timestamp falls within the conservative 10-minute
-     shutdown window (`sameBootShutdownWindow`) on initial post-reboot evaluation.
-     Once accepted on that post-reboot sweep (including while held under a host
-     hold, disabled for operator review, or deferred by capacity/backoff), the
-     accepted evidence is pinned in `recovery.json` (`accepted_boot_id`) to that
-     exact post-reboot `boot_id` and attempt so it does not expire during operator
-     review, while clearing immediately on any terminal or explicit action (`stop`,
-     `close`, `retire`, `halt`, `rework`, `retry`, `amend`, `apply`, or budget
-     expiry) and never carrying over to later unrelated reboots. Older child signal
-     failures from earlier on a prior boot remain permanently terminal across later
-     reboots.
-3. **Upgrade safety and enrolled legacy OS shutdowns**:
+     milliseconds before the supervisor receives `SIGTERM`, the supervisor retires
+     its confirmed lease into `last_ended` (`child_signaled = true`, shutdown
+     `signal`, and `updated_at`) bound to the current kernel `boot_id`. On the
+     **same boot**, a signaled child exit is treated as an ordinary failure and is
+     never retried; across a **confirmed kernel reboot** (`boot_id` changed), it
+     counts as positive OS-shutdown interruption evidence **only** when the
+     recorded timestamp falls within the conservative 10-minute shutdown window
+     (`sameBootShutdownWindow`) on initial post-reboot evaluation. Once accepted on
+     that post-reboot sweep (including while held under a host hold, disabled for
+     operator review, or deferred by capacity/backoff), the accepted evidence is
+     pinned in `recovery.json` (`accepted_boot_id`) to that exact post-reboot
+     `boot_id` and attempt so it does not expire during operator review, while
+     clearing immediately on any terminal or explicit action (`stop`, `close`,
+     `retire`, `halt`, `rework`, `retry`, `amend`, `apply`, or budget expiry) and
+     never carrying over to later unrelated reboots. Older child signal failures
+     from earlier on a prior boot remain permanently terminal across later reboots.
+3. **Upgrade safety, conservative pre-move handling, and bound evidence**:
    - Live workers and orchestrators running when `hevd` upgrades are enrolled into
-     `recovery.json` on the first sweep (`enrolled_legacy = true`) without
-     interrupting or duplicating them.
+     `recovery.json` on the first sweep (`enrolled_legacy = true`) — including while
+     a pre-start host rollout hold is active — without interrupting or duplicating
+     them.
    - Pre-upgrade worker supervisors still running the older `run.go` binary set
      `result.stopped = true` with an OS termination signal (`terminated` or `hangup`)
      when the host performs an orderly OS shutdown (`SIGTERM` / `SIGHUP` without
@@ -65,47 +84,55 @@ positive interruption evidence:
      post-reboot `boot_id` and resumes it once across the confirmed reboot.
      Ordinary stopped runs, operator `SIGINT` (`interrupt`), non-enrolled stops,
      same-boot stops, and ambiguous legacy stops without a recorded OS shutdown
-     signal (such as an asleep pre-upgrade repeater with empty `result.signal`)
-     fail closed and are never replayed.
-   - Pre-upgrade active supervisors lost to hard power loss before enrollment are
-     recovered only on first observation (`recovery.json` absent) when their
-     uncleaned `supervisor.json` parses as a structurally valid process record
-     (`pid > 0` with a non-empty kernel start token) that is confirmed dead,
-     `supervisor-exit.json` has not retired the supervisor, non-Climb
-     orchestrators have actually entered an active or sleeping round (`state != "ready"`),
-     workers carry consistent single-attempt or current `result.json` provenance
-     (multi-attempt/reworked workers lacking a current `result.json` or lease fail
-     closed), and `SweepDiedRuns` has not retired the attempt.
+     signal fail closed and are never replayed.
+   - **Conservative fail-closed rule for unenrolled dead `supervisor.json` files**:
+     Because `supervisor.json` stores only `{pid, created}`, an unenrolled dead
+     `supervisor.json` alone cannot prove whether it belonged to the current
+     `meta.json` / `state.json` attempt or to an older attempt predating a rework,
+     re-apply, or upgrade, and recovery never infers historical admission from
+     `metadata + mtime`. Unenrolled dead `supervisor.json` directories (`recovery.json`
+     absent) are never automatically replayed; sweeps skip them with
+     `skipped: unenrolled legacy supervisor without recovery lease`, preserving
+     no-retry safety for old pre-move directories. Operators who want to restart an
+     unenrolled pre-upgrade dead item can explicitly run `hev dispatch retry` /
+     `hev dispatch rework` (for runs) or `hev orchestrate apply` / `wake` (for
+     orchestrators).
    - **Invariant evidence binding (`recovery.json` `bound`)**: Before any durable
      deferral — host-wide `held`, per-item `disabled`, `[recovery] enabled = false`
      in `dispatch.toml`, capacity/class/orchestrator-concurrency/checkout/update-switch
      deferral, orphan-reap wait, failed-launch backoff, or `exhausted` — recovery
-     persists the exact observed attempt, generation (`attempt_start`, `round_start`),
-     `span_id`, `round`, and dead `supervisor.json` `(pid, created)` tuple into
-     `recovery.json` (`bound`). Subsequent sweeps, multiple reboots, operator
-     `enable` / `enable --reset`, and pre-launch rechecks validate that the current
-     metadata, `history.json`, archived `result.json.<stamp>`, and `supervisor.json`
-     still match the bound interruption evidence. Newer/replaced attempts, round or
-     span changes, or changes to `supervisor.json` alone never combine with an older
-     dead PID to launch an uncertain replacement. Malformed or truncated
-     `supervisor.json` / `harness.json` / `admission.json` / `recovery.json` /
-     `result.json` / `result.json.<stamp>` / `history.json` / `state.json` files,
-     stale leases from an older attempt or round, dormant/re-applied `ready`
-     orchestrator specs, and historical dead directories without a valid
-     `supervisor.json` fail closed and are never started.
-4. **Process liveness, never `peers` presence**:
-   - Liveness is determined strictly from kernel-verified process records
-     (`processRecordLive` / `processRecordMayBeLive`). Absence from `hev peers`
-     never implies death.
-   - When liveness is ambiguous or unparseable (`processRecordMayBeLive` is true
-     while `processRecordLive` is false, such as `EPERM` or Windows
-     `ERROR_ACCESS_DENIED`, or a process record file exists on disk with malformed
-     JSON or missing PID/start identity), recovery fails closed and refuses to
-     launch or reap.
-   - When a supervisor is confirmed dead (`!processRecordMayBeLive(supervisor.json)`)
-     but its child `harness.json` is still live, live recovery reaps the orphaned
-     harness process tree and waits for kernel exit confirmation before launching
-     a replacement supervisor.
+     persists the exact observed attempt, generation (`meta_start`, `attempt_start`),
+     `span_id`, `round`, confirmed lease `(lease_boot_id, lease_pid, lease_created)`,
+     and dead `supervisor.json` `(pid, created)` state into `recovery.json` (`bound`).
+     Subsequent sweeps, multiple reboots, operator `enable` / `enable --reset`, and
+     pre-launch rechecks validate that the current metadata, `history.json`,
+     archived `result.json.<stamp>`, lease, and `supervisor.json` still match the
+     bound interruption evidence. Newer/replaced attempts, round or span changes,
+     or changes to `supervisor.json` alone never combine with an older dead PID to
+     launch an uncertain replacement. Malformed or truncated `supervisor.json` /
+     `supervisor-launch.json` / `supervisor.exited.json` / `harness.json` /
+     `admission.json` / `recovery.json` / `result.json` / `result.json.<stamp>` /
+     `history.json` / `state.json` files and stale leases from an older attempt or
+     round fail closed and are never started.
+4. **Kernel process liveness across both process files and leases (never `peers` presence)**:
+   - Liveness is determined strictly from kernel-verified `(pid, created)` identity
+     across **both** on-disk process records (`supervisor.json`, `admission.json`,
+     `harness.json`) **and** persisted lease records (`active`, `last_ended`,
+     `bound` in `recovery.json`), even if `supervisor.json` has been removed or
+     unlinked, before any side effects (including `recovery.json` clearing,
+     `SweepDiedRuns` notification, or orphan reaping) and again under lock at
+     launch recheck. Absence from `hev peers` never implies death.
+   - When kernel liveness for any process file or lease is live, ambiguous (`EPERM`
+     or Windows `ERROR_ACCESS_DENIED`), or malformed, recovery fails closed and
+     refuses to launch, clear `recovery.json`, or reap `harness.json`.
+   - When a leased mid-round supervisor is confirmed dead in **both** kernel lease
+     inspection and matching dead `supervisor.json`, and its child `harness.json` is
+     still live, live recovery reaps the orphaned harness process tree and waits for
+     kernel exit confirmation before launching a replacement supervisor. An
+     unexplained live `harness.json` (for example, when `supervisor.json` is absent,
+     when a repeater/orchestrator lease was asleep/waiting, or when only `last_ended`
+     exists) is never killed and blocks any duplicate launch (`unexplained live ...
+     harness; refusing duplicate launch`).
 
 ### What Is Preserved
 
@@ -253,10 +280,11 @@ exhaustion.
      restarting `hevd`, either place a temporary host hold with
      `hev dispatch recover hold --for 1h --reason "rollout check"` (so `hevd`'s
      startup sweep — or an explicit `hev dispatch recover` while held — enrolls
-     live supervisors, pins eligible cross-boot shutdown evidence to the current
-     boot and attempt, and holds interrupted work without launching replacements
-     or losing pre-upgrade `supervisor.json` eligibility) or set
-     `[recovery] enabled = false` in `~/.config/hev/dispatch.toml`.
+     live supervisors into `recovery.json`, pins eligible cross-boot shutdown
+     evidence to the current boot and attempt, skips unenrolled historical dead
+     `supervisor.json` directories fail-closed, and holds enrolled interrupted work
+     without launching replacements) or set `[recovery] enabled = false` in
+     `~/.config/hev/dispatch.toml`.
 2. **Verify candidate set**:
    - Inspect `hev dispatch recover --dry-run`: active live runs/orchestrators
      appear only as `enrolled` (or silent `active`), dormant/terminal/historical
@@ -267,8 +295,8 @@ exhaustion.
      `hev dispatch recover disable NAME` (or `o-NAME`).
 3. **Activate**:
    - Release the pre-start hold with `hev dispatch recover release` (or set
-     `[recovery] enabled = true` in `dispatch.toml`). Held pre-upgrade, enrolled
-     legacy, and pinned cross-boot candidates retain their positive interruption
+     `[recovery] enabled = true` in `dispatch.toml`). Held enrolled-legacy,
+     active-lease, and pinned cross-boot candidates retain their bound interruption
      evidence for the duration of the hold on that boot (provided their own
      run/orchestrator budget has not expired and no terminal action intervened)
      and recover once on the next sweep (`hev dispatch recover` or `hevd`'s

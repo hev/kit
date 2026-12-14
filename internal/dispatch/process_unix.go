@@ -4,6 +4,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -320,6 +321,45 @@ func processRecordMayBeLive(path string) bool {
 	}
 	identity, err := processIdentity(p.PID)
 	return err == nil && identity == p.Created && syscall.Kill(p.PID, 0) == syscall.EPERM
+}
+
+func currentProcessIdentity() (int, string, error) {
+	pid := os.Getpid()
+	id, err := processIdentity(pid)
+	if err != nil {
+		return 0, "", err
+	}
+	return pid, id, nil
+}
+
+func inspectProcessIdentity(pid int, createdToken string) processRecordState {
+	createdToken = strings.TrimSpace(createdToken)
+	if pid <= 0 || !validProcessCreatedToken(createdToken) {
+		return processRecordMalformed
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	identity, err := processIdentityContext(ctx, pid)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) || err.Error() == "process exited" {
+			return processRecordDead
+		}
+		if kerr := syscall.Kill(pid, 0); errors.Is(kerr, syscall.ESRCH) {
+			return processRecordDead
+		}
+		return processRecordAmbiguous
+	}
+	if identity != createdToken {
+		return processRecordDead
+	}
+	kerr := syscall.Kill(pid, 0)
+	if kerr == nil {
+		return processRecordLiveNow
+	}
+	if errors.Is(kerr, syscall.ESRCH) {
+		return processRecordDead
+	}
+	return processRecordAmbiguous
 }
 
 func childTerminatedByShutdownSignal(err error) (string, bool) {

@@ -79,6 +79,7 @@ func sweepDiedRun(ctx context.Context, dir string, cutoff, now time.Time, send f
 		processRecordLiveContext(ctx, filepath.Join(dir, "supervisor.json")) ||
 		processRecordMayBeLive(filepath.Join(dir, "admission.json")) ||
 		processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) ||
+		recoveryRecordBlocksLaunch(dir) ||
 		recoveryPending(dir, r) {
 		unlock()
 		return nil

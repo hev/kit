@@ -299,6 +299,44 @@ func hevImage(image string) bool {
 	return err == nil && strings.EqualFold(image, filepath.Base(self))
 }
 
+func currentProcessIdentity() (int, string, error) {
+	pid := os.Getpid()
+	t, err := created(pid)
+	if err != nil || t == 0 {
+		return 0, "", fmt.Errorf("current process identity unavailable: %w", err)
+	}
+	return pid, strconv.FormatUint(t, 10), nil
+}
+
+func inspectProcessIdentity(pid int, createdToken string) processRecordState {
+	createdToken = strings.TrimSpace(createdToken)
+	if pid <= 0 || !validProcessCreatedToken(createdToken) {
+		return processRecordMalformed
+	}
+	want, err := strconv.ParseUint(createdToken, 10, 64)
+	if err != nil || want == 0 {
+		return processRecordMalformed
+	}
+	t, e := created(pid)
+	if e == nil {
+		if t == want {
+			return processRecordLiveNow
+		}
+		return processRecordDead
+	}
+	if !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
+		return processRecordDead
+	}
+	image, ie := processImage(pid)
+	if errors.Is(ie, os.ErrNotExist) {
+		return processRecordDead
+	}
+	if ie != nil || hevImage(image) {
+		return processRecordAmbiguous
+	}
+	return processRecordDead
+}
+
 func childTerminatedByShutdownSignal(err error) (string, bool) {
 	if err == nil {
 		return "", false

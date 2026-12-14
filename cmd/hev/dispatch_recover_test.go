@@ -35,11 +35,36 @@ func TestDispatchRecoverCLIOperatorControlsAndViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	orchDir := dispatch.OrchestratorDir("cli-orch")
+	orchStart := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
 	if err := os.WriteFile(filepath.Join(orchDir, "supervisor.json"), []byte(`{"pid":999993,"created":"dead-token"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stateRaw := `{"name":"cli-orch","state":"running","goal":"Keep green","mode":"loop","start":` + mustJSONTime(t, time.Now().UTC().Add(-5*time.Minute)) + `,"rounds":1}`
+	stateRaw := `{"name":"cli-orch","state":"running","goal":"Keep green","mode":"loop","start":` + mustJSONTime(t, orchStart) + `,"rounds":1}`
 	if err := os.WriteFile(filepath.Join(orchDir, "state.json"), []byte(stateRaw+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 0. Unenrolled dead supervisor.json without a recovery.json lease fails closed.
+	unenrolledOut, err := runDispatchView(t, "recover", "--dry-run")
+	if err != nil {
+		t.Fatalf("recover --dry-run on unenrolled orchestrator failed: %v\n%s", err, unenrolledOut)
+	}
+	if strings.Contains(unenrolledOut, "would recover") || !strings.Contains(unenrolledOut, "unenrolled legacy supervisor without recovery lease") {
+		t.Fatalf("expected unenrolled dead supervisor.json to fail closed, got:\n%s", unenrolledOut)
+	}
+
+	// Seed a confirmed complete active lease matching supervisor.json and state.json.
+	bootOut, err := runDispatchView(t, "recover", "status", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initStatus dispatch.RecoveryReport
+	if err := json.Unmarshal([]byte(bootOut), &initStatus); err != nil {
+		t.Fatal(err)
+	}
+	recRaw := `{"version":1,"kind":"orch","name":"cli-orch","status":"active","first_seen_at":` + mustJSONTime(t, orchStart) +
+		`,"active":{"boot_id":` + mustJSONString(t, initStatus.BootID) + `,"pid":999993,"created":"dead-token","attempt_start":` + mustJSONTime(t, orchStart) + `,"phase":"running","round":1,"updated_at":` + mustJSONTime(t, orchStart) + `}}`
+	if err := os.WriteFile(filepath.Join(orchDir, "recovery.json"), []byte(recRaw+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -140,6 +165,15 @@ func TestDispatchRecoverCLIOperatorControlsAndViews(t *testing.T) {
 func mustJSONTime(t *testing.T, ts time.Time) string {
 	t.Helper()
 	b, err := json.Marshal(ts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func mustJSONString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
 	}

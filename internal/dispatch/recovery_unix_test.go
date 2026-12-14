@@ -1030,7 +1030,8 @@ exit 0
 		rec.Attempts, rec.Status = 3, "exhausted"
 		rec.Bound = &RecoveryEvidence{
 			Source: "active", InterruptionKey: "real-replaced-key", MetaStart: origStart, AttemptStart: origStart,
-			SpanID: "1111111111111111", SupervisorPresent: true, SupervisorPID: 424240, SupervisorCreated: "dead-boot-token",
+			SpanID: "1111111111111111", LeaseBootID: "boot-real-0", LeasePID: 424240, LeaseCreated: "dead-boot-token",
+			SupervisorPresent: true, SupervisorPID: 424240, SupervisorCreated: "dead-boot-token",
 		}
 		return true
 	})
@@ -1118,5 +1119,240 @@ exit 0
 	_, _ = ControlItemRecovery("o-real-move-orch", false, true, "")
 	if rep5, err := SweepRecovery(context.Background()); err != nil || rep5.Recovered != 0 || workerLaunches != 4 || orchLaunches != 4 {
 		t.Fatalf("completed work revived on boot-real-5 after reset: err=%v rep=%+v", err, rep5)
+	}
+}
+
+func TestSubprocessAmbiguousLeaseLivenessUnexplainedLiveHarnessAndFailedStartupRefused(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 24\n")
+	bin := t.TempDir()
+	installFakeCodexAndGH(t, bin, "#!/bin/sh\nexit 2\n")
+
+	start := time.Date(2026, 12, 14, 6, 0, 0, 0, time.UTC)
+	tReboot := start.Add(3 * time.Minute)
+	setBoot("boot-rev9-unix-1")
+	setNow(start)
+
+	spawnDetachedSleeper := func(t *testing.T, recordPath string) *exec.Cmd {
+		t.Helper()
+		cmd := exec.Command("sh", "-c", "sleep 60")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if cmd.Process != nil {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				_ = cmd.Process.Kill()
+				_, _ = cmd.Process.Wait()
+			}
+		})
+		if err := writeProcessRecord(recordPath, cmd.Process.Pid); err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+
+	// 1. Ambiguous kernel lease liveness (PID 1 real creation token when non-root) with supervisor.json DELETED.
+	hasAmbigPID1 := false
+	var pid1Token string
+	if os.Geteuid() != 0 {
+		probe := filepath.Join(t.TempDir(), "pid1-lease.json")
+		if writeProcessRecord(probe, 1) == nil && !processRecordLive(probe) && processRecordMayBeLive(probe) {
+			_, _, tok := inspectProcessRecord(probe)
+			if validProcessCreatedToken(tok) && inspectProcessIdentity(1, tok) == processRecordAmbiguous {
+				hasAmbigPID1 = true
+				pid1Token = tok
+			}
+		}
+	}
+	var ambigDirs []string
+	if hasAmbigPID1 {
+		// Same-boot ambiguous kernel lease liveness (BootID == "boot-rev9-unix-2" at sweep time) with supervisor.json deleted.
+		ambigActW := createInterruptedWorkerFixture(t, "neg-ambig-lease-act-w", start, true)
+		_ = os.Remove(filepath.Join(ambigActW, "supervisor.json"))
+		_ = saveRecoveryRecord(ambigActW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-ambig-lease-act-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-rev9-unix-2", PID: 1, Created: pid1Token,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		ambigEndW := createInterruptedWorkerFixture(t, "neg-ambig-lease-end-w", start, true)
+		_ = os.Remove(filepath.Join(ambigEndW, "supervisor.json"))
+		_ = WriteJSON(filepath.Join(ambigEndW, "result.json"), Result{
+			Start: start, End: start.Add(time.Minute), ExitCode: 143, Branch: "d/neg-ambig-lease-end-w",
+			TraceID: "0123456789abcdef0123456789abcdef", SpanID: "1111111111111111",
+		})
+		_ = saveRecoveryRecord(ambigEndW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-ambig-lease-end-w", Status: "active", FirstSeenAt: start,
+			LastEnded: &RecoveryLease{
+				BootID: "boot-rev9-unix-2", PID: 1, Created: pid1Token,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running",
+				ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
+			},
+		})
+
+		ambigActO := createInterruptedOrchestratorFixture(t, "neg-ambig-lease-act-o", start, 73001)
+		_ = os.Remove(filepath.Join(ambigActO, "supervisor.json"))
+		_ = saveRecoveryRecord(ambigActO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "neg-ambig-lease-act-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-rev9-unix-2", PID: 1, Created: pid1Token,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+		ambigEndO := createInterruptedOrchestratorFixture(t, "neg-ambig-lease-end-o", start, 73002)
+		_ = os.Remove(filepath.Join(ambigEndO, "supervisor.json"))
+		_ = saveRecoveryRecord(ambigEndO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "neg-ambig-lease-end-o", Status: "active", FirstSeenAt: start,
+			LastEnded: &RecoveryLease{
+				BootID: "boot-rev9-unix-2", PID: 1, Created: pid1Token,
+				AttemptStart: start, Phase: "running", Round: 1,
+				ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
+			},
+		})
+		ambigDirs = []string{ambigActW, ambigEndW, ambigActO, ambigEndO}
+	}
+
+	// 2. Unexplained live harness.json cases (must NOT launch and must NOT kill the unexplained live harness!).
+	var unexplainedCmds []*exec.Cmd
+
+	// (a) Worker & orchestrator with dead rec.Active, DELETED supervisor.json, and live harness.json.
+	unexpNoSupW := createInterruptedWorkerFixture(t, "neg-unexp-nosup-w", start, false)
+	_ = os.Remove(filepath.Join(unexpNoSupW, "supervisor.json"))
+	unexplainedCmds = append(unexplainedCmds, spawnDetachedSleeper(t, filepath.Join(unexpNoSupW, "harness.json")))
+
+	unexpNoSupO := createInterruptedOrchestratorFixture(t, "neg-unexp-nosup-o", start, 73101)
+	_ = os.Remove(filepath.Join(unexpNoSupO, "supervisor.json"))
+	unexplainedCmds = append(unexplainedCmds, spawnDetachedSleeper(t, filepath.Join(unexpNoSupO, "harness.json")))
+
+	// (b) Asleep repeating worker & waiting orchestrator with dead matching supervisor.json + unexpected live harness.json.
+	unexpAsleepW := createInterruptedWorkerFixture(t, "neg-unexp-asleep-w", start, false)
+	var asleepM Meta
+	_ = readJSON(filepath.Join(unexpAsleepW, "meta.json"), &asleepM)
+	asleepM.Every, asleepM.MaxLifetime = "30m", "4h"
+	_ = WriteJSON(filepath.Join(unexpAsleepW, "meta.json"), asleepM)
+	_ = WriteJSON(filepath.Join(unexpAsleepW, "schedule.json"), Schedule{
+		Start: start, Rounds: 1, Last: start, Completed: start.Add(10 * time.Second), Next: start.Add(30 * time.Minute),
+	})
+	writeDeadSupervisorRecord(t, unexpAsleepW, 73102)
+	_ = saveRecoveryRecord(unexpAsleepW, &RecoveryRecord{
+		Version: 1, Kind: "run", Name: "neg-unexp-asleep-w", Status: "active", FirstSeenAt: start,
+		Active: &RecoveryLease{
+			BootID: "boot-rev9-unix-1", PID: 73102, Created: "dead-boot-token",
+			AttemptStart: start, SpanID: asleepM.SpanID, Phase: "asleep", Round: 1, UpdatedAt: start,
+		},
+	})
+	unexplainedCmds = append(unexplainedCmds, spawnDetachedSleeper(t, filepath.Join(unexpAsleepW, "harness.json")))
+
+	unexpWaitO := createInterruptedOrchestratorFixture(t, "neg-unexp-wait-o", start, 73103)
+	waitSt, _ := orchestratorState("neg-unexp-wait-o")
+	waitSt.Start, waitSt.Rounds, waitSt.State = start, 1, "waiting"
+	_ = WriteJSON(filepath.Join(unexpWaitO, "state.json"), waitSt)
+	_ = saveRecoveryRecord(unexpWaitO, &RecoveryRecord{
+		Version: 1, Kind: "orch", Name: "neg-unexp-wait-o", Status: "active", FirstSeenAt: start,
+		Active: &RecoveryLease{
+			BootID: "boot-rev9-unix-1", PID: 73103, Created: "dead-boot-token",
+			AttemptStart: start, Phase: "waiting", Round: 1, UpdatedAt: start,
+		},
+	})
+	unexplainedCmds = append(unexplainedCmds, spawnDetachedSleeper(t, filepath.Join(unexpWaitO, "harness.json")))
+
+	// (c) Cross-boot LastEnded child-signal worker & orchestrator with unexpected live harness.json.
+	unexpChildW := createInterruptedWorkerFixture(t, "neg-unexp-child-w", start, true)
+	writeDeadSupervisorRecord(t, unexpChildW, 73104)
+	_ = WriteJSON(filepath.Join(unexpChildW, "result.json"), Result{
+		Start: start, End: start.Add(time.Minute), ExitCode: 143, Branch: "d/neg-unexp-child-w",
+		TraceID: "0123456789abcdef0123456789abcdef", SpanID: "1111111111111111",
+	})
+	_ = saveRecoveryRecord(unexpChildW, &RecoveryRecord{
+		Version: 1, Kind: "run", Name: "neg-unexp-child-w", Status: "active", FirstSeenAt: start,
+		LastEnded: &RecoveryLease{
+			BootID: "boot-rev9-unix-1", PID: 73104, Created: "dead-boot-token",
+			AttemptStart: start, SpanID: "1111111111111111", Phase: "running",
+			ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
+		},
+	})
+	unexplainedCmds = append(unexplainedCmds, spawnDetachedSleeper(t, filepath.Join(unexpChildW, "harness.json")))
+
+	unexpChildO := createInterruptedOrchestratorFixture(t, "neg-unexp-child-o", start, 73105)
+	_ = saveRecoveryRecord(unexpChildO, &RecoveryRecord{
+		Version: 1, Kind: "orch", Name: "neg-unexp-child-o", Status: "active", FirstSeenAt: start,
+		LastEnded: &RecoveryLease{
+			BootID: "boot-rev9-unix-1", PID: 73105, Created: "dead-boot-token",
+			AttemptStart: start, Phase: "running", Round: 1,
+			ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
+		},
+	})
+	unexplainedCmds = append(unexplainedCmds, spawnDetachedSleeper(t, filepath.Join(unexpChildO, "harness.json")))
+
+	// 3. Real subprocess failed startup (non-interrupted exit 2): Supervise retires rec.Active before unlinking supervisor.json.
+	failStartupW := createInterruptedWorkerFixture(t, "neg-failed-startup-w", start, true)
+	_ = os.Remove(filepath.Join(failStartupW, "supervisor.json"))
+	_ = os.Remove(filepath.Join(failStartupW, "result.json"))
+	var failM Meta
+	_ = readJSON(filepath.Join(failStartupW, "meta.json"), &failM)
+	failM.LaunchEnv = []string{"PATH", "HOME", "HEV_DISPATCH_CONFIG"}
+	failM.LaunchResolved = true
+	_ = WriteJSON(filepath.Join(failStartupW, "meta.json"), failM)
+	failCmd := startTestSupervisorProcess(t, "worker", "neg-failed-startup-w", failStartupW, "boot-rev9-unix-1")
+	_ = failCmd.Wait()
+	if rec, ok := LoadRecoveryRecord(failStartupW); ok && (rec.Active != nil || rec.LastEnded != nil || rec.PendingLaunch != nil) {
+		t.Fatalf("failed startup supervisor left active/ended/pending lease behind: %+v", rec)
+	}
+
+	// 4. Positive controls: mid-round worker & orchestrator with dead matching supervisor.json, dead rec.Active, and explained orphaned live harness.json.
+	posOrphanW := createInterruptedWorkerFixture(t, "pos-explained-orphan-w", start, false)
+	posWOrphanCmd := spawnDetachedSleeper(t, filepath.Join(posOrphanW, "harness.json"))
+
+	posOrphanO := createInterruptedOrchestratorFixture(t, "pos-explained-orphan-o", start, 73201)
+	posOOrphanCmd := spawnDetachedSleeper(t, filepath.Join(posOrphanO, "harness.json"))
+
+	setBoot("boot-rev9-unix-2")
+	setNow(tReboot)
+
+	var workerLaunches, orchLaunches []string
+	runLauncher = func(d, name string) error {
+		workerLaunches = append(workerLaunches, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		orchLaunches = append(orchLaunches, name)
+		return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+	}
+
+	rep, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Recovered != 2 ||
+		strings.Join(workerLaunches, ",") != "pos-explained-orphan-w" ||
+		strings.Join(orchLaunches, ",") != "pos-explained-orphan-o" {
+		t.Fatalf("expected ONLY explained mid-round orphan controls to recover, got rep=%+v workers=%v orchs=%v",
+			rep, workerLaunches, orchLaunches)
+	}
+
+	// Explained orphaned harnesses were reaped, whereas EVERY unexplained live harness remained alive and untouched!
+	_, _ = posWOrphanCmd.Process.Wait()
+	_, _ = posOOrphanCmd.Process.Wait()
+	if exists(filepath.Join(posOrphanW, "harness.json")) || exists(filepath.Join(posOrphanO, "harness.json")) {
+		t.Fatal("explained orphaned harness.json was not cleaned up after reaping")
+	}
+	for i, cmd := range unexplainedCmds {
+		if err := syscall.Kill(cmd.Process.Pid, 0); err != nil {
+			t.Fatalf("unexplained live harness #%d (pid %d) was improperly killed: %v", i, cmd.Process.Pid, err)
+		}
+	}
+	for _, d := range ambigDirs {
+		rec, ok := LoadRecoveryRecord(d)
+		if !ok || (rec.Active == nil && rec.LastEnded == nil) {
+			t.Fatalf("ambiguous lease record in %s was clobbered on disk: %+v", filepath.Base(d), rec)
+		}
+	}
+
+	// Second sweep launches nothing.
+	setNow(tReboot.Add(time.Minute))
+	if rep2, err := SweepRecovery(context.Background()); err != nil || rep2.Recovered != 0 || len(workerLaunches) != 1 || len(orchLaunches) != 1 {
+		t.Fatalf("second sweep duplicated or revived refused items: err=%v rep=%+v w=%v o=%v", err, rep2, workerLaunches, orchLaunches)
 	}
 }
