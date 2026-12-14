@@ -240,7 +240,7 @@ func withoutTraceEnv(env []string) []string {
 	for _, item := range env {
 		key, _, _ := strings.Cut(item, "=")
 		switch strings.ToUpper(key) {
-		case "TRACEPARENT", "TRACESTATE", "HEV_TRACE_ID", "HEV_SPAN_ID", "HEV_RUN":
+		case "TRACEPARENT", "TRACESTATE", "HEV_TRACE_ID", "HEV_SPAN_ID", "HEV_RUN", "HEV_DISPATCH_TAG":
 			continue
 		}
 		out = append(out, item)

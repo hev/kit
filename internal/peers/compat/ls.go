@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"math"
 	"os"
 	"os/signal"
@@ -50,6 +51,9 @@ func (p *P) remote(host string, argv []string, stdinText string, sender *string)
 	}
 	env := [][2]string{{"PEERS_HOST_LABEL", host}, {"PEERS_REMOTE_FROM", origin}, {"PEERS_REMOTE_AGENT", agent},
 		{"PEERS_REMOTE_CWD", w.Cwd}, {"PEERS_REMOTE_REPLYABLE", replyable}}
+	if len(argv) > 0 && argv[0] == "send" {
+		env = append(env, [2]string{"PEERS_REMOTE_TAG", dispatchtag.WorkerTag()})
+	}
 	parts := []string{}
 	for _, kv := range env {
 		parts = append(parts, kv[0]+"="+shlexQuote(kv[1]))

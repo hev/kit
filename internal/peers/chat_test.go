@@ -24,6 +24,8 @@ func TestChatBothDirections(t *testing.T) {
 		}
 		return original(ctx, name, in, args...)
 	}
+	t.Setenv("HEV_RUN", "sample")
+	t.Setenv("HEV_DISPATCH_TAG", "map-42")
 	s, err := call("", "chat", "new", "local/other", "--title", "review", "-m", "first message")
 	if err != nil {
 		t.Fatal(err)
@@ -34,6 +36,11 @@ func TestChatBothDirections(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TMUX_PANE", "%8")
+	t.Setenv("HEV_RUN", "")
+	peek, err := call("", "inbox", "--peek", "--json")
+	if err != nil || !strings.Contains(peek, `"dispatch_tag":"map-42"`) {
+		t.Fatal(peek, err)
+	}
 	s, err = call("", "chat", "ls")
 	if err != nil || !strings.Contains(s, id) {
 		t.Fatal(s, err)

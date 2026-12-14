@@ -202,3 +202,27 @@ func TestRemovedArchiveReadsEmptyAndIsRecreatedOnWrite(t *testing.T) {
 		t.Fatal("the recreated archive kept the removed one's identity")
 	}
 }
+
+func TestDispatchTagFiltersBeforeRanking(t *testing.T) {
+	s := open(t)
+	for i, tag := range []string{"map-42", "map-420", "", "map-42"} {
+		id := fmt.Sprintf("session%d", i)
+		r := chunk(id, 0, "2026-01-01T00:00:00Z", "codex", "sample marker")
+		r.Order, r.DispatchTag = "same", tag
+		if _, err := s.Write([]layer.Row{r}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.WriteSessions([]trace.SessionRow{{ID: id, SessionID: id, Order: "same", Host: fmt.Sprintf("host%d", i), DispatchTag: tag, Start: int64(i + 1)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filter := []any{"dispatch_tag", "Eq", "map-42"}
+	rows, err := s.ListSessionRows(-1, filter)
+	if err != nil || len(rows) != 2 || rows[0].ID != "session3" || rows[1].ID != "session0" {
+		t.Fatalf("sessions %v %v", rows, err)
+	}
+	hits, err := s.SearchHits("marker", 10, filter)
+	if err != nil || len(hits) != 2 || hits[0].DispatchTag != "map-42" || hits[1].DispatchTag != "map-42" {
+		t.Fatalf("hits %v %v", hits, err)
+	}
+}

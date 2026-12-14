@@ -46,11 +46,11 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(report["hev-traces-sessions"]["dynamic_columns"], 938)
             self.assertEqual(report["hev-traces-sessions"]["attributes_before"], 1025)
             self.assertEqual(report["hev-traces-sessions"]["indexed_before"], 1019)
-            self.assertEqual(report["hev-traces-sessions"]["indexed_after"], 24)
-            self.assertEqual(report["hev-traces"]["indexed_after"], 11)
+            self.assertEqual(report["hev-traces-sessions"]["indexed_after"], 25)
+            self.assertEqual(report["hev-traces"]["indexed_after"], 12)
             self.assertEqual(report["hev-traces-spans"]["indexed_after"], 3)
             chunks = json.loads((output / "hev-traces.schema.json").read_text())
-            for field in ("role", "block_type"):
+            for field in ("role", "block_type", "dispatch_tag"):
                 self.assertTrue(chunks[field]["filterable"])
 
 

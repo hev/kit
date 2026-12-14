@@ -246,6 +246,10 @@ func amend(q Request) (Response, error) {
 		r.Message = "order unchanged"
 		return r, nil
 	}
+	if o.Tag != "" && o.Tag != m.Tag {
+		return r, fmt.Errorf("amend cannot change tag")
+	}
+	o.Tag = m.Tag
 	next := m
 	next.Order = o
 	previous := m.Order

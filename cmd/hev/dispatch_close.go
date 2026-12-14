@@ -131,6 +131,7 @@ type supersededRun struct {
 	Host, Name string
 	// TraceRef continues the old run's trace: its trace ID with its current
 	// attempt span as the parent, when both are known.
+	Tag      string
 	TraceRef string
 }
 
@@ -154,6 +155,7 @@ func lookupSuperseded(ctx context.Context, cfg dispatch.Config, ref string, warn
 	}
 	var m dispatch.Meta
 	_ = json.Unmarshal([]byte(r.Files["meta.json"]), &m)
+	s.Tag = m.Tag
 	s.TraceRef = supersededTraceRef(m)
 	return s
 }

@@ -116,7 +116,7 @@ func (p *P) sendNative(address, input string, interrupt bool, metadata *Obj, rep
 	if interrupt {
 		mode = nativeinbox.Interrupt
 	}
-	if err := store.Send(peer, nativeinbox.Message{ID: id, From: sender.Address, Body: body, Mode: mode}); err != nil {
+	if err := store.Send(peer, nativeinbox.Message{Tag: metadata.Str("dispatch_tag"), ID: id, From: sender.Address, Body: body, Mode: mode}); err != nil {
 		p.die(err.Error())
 	}
 	fmt.Fprintf(p.out, "queued for %s (hev, %s) [id %s]\n", target, mode, id)

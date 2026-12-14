@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 // SwarmState is swarm.json: desired state and the unit table (RFC 0013 §5).
 type SwarmState struct {
+	Tag      string           `json:"tag,omitempty"`
 	Name     string           `json:"name"`
 	Lifetime time.Time        `json:"lifetime"`
 	Down     bool             `json:"down,omitempty"`
@@ -135,6 +137,7 @@ func swarmLog(name string, now time.Time, format string, args ...any) {
 func swarmDesired(s SwarmSpec, prev *SwarmState, lifetime time.Time) SwarmState {
 	st := SwarmState{Name: s.Name, Lifetime: lifetime, Units: []SwarmUnit{}}
 	if prev != nil {
+		st.Tag = prev.Tag
 		st.Restarts, st.Ticks, st.LastTick = prev.Restarts, prev.Ticks, prev.LastTick
 		if prev.Lifetime.Equal(lifetime) {
 			st.Noted = prev.Noted
@@ -258,6 +261,9 @@ func writeSwarmFiles(plan SwarmPlan, text string, lifetime bool) error {
 		start = prev.Lifetime
 	}
 	st := swarmDesired(plan.Spec, prev, start)
+	if prev == nil {
+		st.Tag = dispatchtag.WorkerTag()
+	}
 	if e = os.WriteFile(filepath.Join(dir, "swarm.md"), []byte(text), 0600); e != nil {
 		return e
 	}

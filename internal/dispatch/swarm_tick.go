@@ -90,6 +90,13 @@ func (o localSwarmOps) Start(ctx context.Context, name, text string) error {
 		return e
 	}
 	h := o.host
+	var state SwarmState
+	if IsSwarm(o.identity) {
+		if err := readJSON(filepath.Join(OrchestratorDir(o.identity), "swarm.json"), &state); err != nil {
+			return err
+		}
+	}
+	ord.Tag = ResolveTag(ord, state.Tag, o.identity)
 	// The tick launches units on its own schedule, not in answer to an ask,
 	// so a unit is untraced and says why (as orchestrator source events do).
 	q := Request{Action: "start", Name: name, Order: text, Meta: Meta{Order: ord, Namespace: h.Namespace, HarnessWrapper: h.HarnessWrapper, ConfigPath: h.ConfigPath, Untraced: SwarmUntraced(o.identity)}, Cap: h.Cap, Workspace: h.Workspace}

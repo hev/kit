@@ -13,6 +13,7 @@ func newDispatchRun(load func() (dispatch.Config, error), configPath, host *stri
 	var contextFile string
 	var traceRef, supersedes string
 	run := &cobra.Command{Use: "run REPO TASK...", Args: cobra.MinimumNArgs(2)}
+	run.Flags().StringArray("tag", nil, "Group this dispatch by tag")
 	run.Flags().StringVar(&traceRef, "trace", "", "Continue an existing trace (trace ID or W3C traceparent)")
 	run.Flags().StringVar(&supersedes, "supersedes", "", "Close [HOST/]OLD_NAME as superseded once this run is admitted (and continue its trace unless --trace is set)")
 	run.Flags().StringVar(&inline.Name, "name", "", "Run name")

@@ -373,6 +373,7 @@ func runUnits(src trace.Source, cl Archive, st *State, opt Options, units []trac
 				rep.Chunks++
 				row := layer.RowOf(c)
 				a := attribute(t)
+				row.DispatchTag = a.tag
 				row.Order, row.Issue = a.order, a.issue
 				row.Sender = a.sender
 				row.Instance, row.Plan, row.RFC, row.PR = a.instance, a.plan, a.rfc, a.pr
@@ -419,6 +420,7 @@ func runUnits(src trace.Source, cl Archive, st *State, opt Options, units []trac
 			sessions := trace.Sessions(turns, opt.RepoURL, layer.Hostname())
 			for i := range sessions {
 				a := attribute(trace.Turn{SessionID: sessions[i].SessionID, Workdir: sessions[i].Workdir})
+				sessions[i].DispatchTag = a.tag
 				sessions[i].Order, sessions[i].Issue = a.order, a.issue
 				sessions[i].Sender = a.sender
 				sessionContext(&sessions[i])

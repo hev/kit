@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"github.com/hev/kit/internal/hevpaths"
 	"github.com/hev/kit/internal/sandbox"
 	"io"
@@ -53,7 +54,7 @@ func (t SSHTransport) Execute(ctx context.Context, host string, args []string, i
 		wireArgs = append([]string{"send"}, args[3:]...)
 		wireArgs = append(wireArgs, "--", args[1], args[2])
 	}
-	payload, err := json.Marshal(RPCRequest{Args: wireArgs, Stdin: string(body)})
+	payload, err := json.Marshal(RPCRequest{Tag: dispatchtag.WorkerTag(), Args: wireArgs, Stdin: string(body)})
 	if err != nil {
 		return err
 	}
@@ -141,6 +142,7 @@ type Engine struct {
 	// survives the move to the canonical Host. Empty means Host.
 	incarnationHost string
 	inboxOnly       bool
+	remoteTag       string
 	remote          bool
 	// Command is injectable for platform and terminal acceptance tests.
 	Command func(context.Context, string, io.Reader, ...string) (string, error)
@@ -736,6 +738,13 @@ func (e *Engine) Run(ctx context.Context, args []string, in io.Reader, out, erro
 				return fmt.Errorf("recipient lifetime changed before delivery")
 			}
 			record := Message{"id": *id, "from": *from, "header": header, "message": body}
+			tag := dispatchtag.WorkerTag()
+			if e.remote {
+				tag = e.remoteTag
+			}
+			if dispatchtag.ValidTag(tag) {
+				record["dispatch_tag"] = tag
+			}
 			senderHost, senderName := e.split(*from)
 			if senderHost == "" {
 				if senderPeer, err := find(ps, senderName); err == nil {

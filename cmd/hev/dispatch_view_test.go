@@ -354,3 +354,34 @@ func TestDispatchShowRefusals(t *testing.T) {
 		t.Fatal("a refused view still asked the hosts")
 	}
 }
+
+func TestDispatchTagExactAcrossHosts(t *testing.T) {
+	lsHome(t)
+	dispatchInventory = func(dispatch.Config, string) map[string]dispatch.Response {
+		inv := map[string]dispatch.Response{}
+		for host, tag := range map[string]string{"east": "map-42", "west": "map-42", "legacy": "", "other": "map-420"} {
+			row := dispatch.Row{Kind: "run", State: "done", Meta: dispatch.Meta{Order: dispatch.Order{Name: "shared", Tag: tag, Issue: "MAP-42"}}}
+			inv[host] = dispatch.Response{Names: []string{"unrelated"}, Rows: []dispatch.Row{row}}
+		}
+		return inv
+	}
+	for _, live := range []bool{true, false} {
+		args := []string{"ls", "--tag", "MAP-42", "--all"}
+		if live {
+			args = append(args, "--live")
+		}
+		out, err := runDispatchView(t, args...)
+		if err != nil || strings.Count(out, "shared") != 2 || !strings.Contains(out, "east") || !strings.Contains(out, "west") {
+			t.Fatalf("%s %v", out, err)
+		}
+		out, err = runDispatchView(t, append(args, "--json")...)
+		if err != nil || strings.Contains(out, "unrelated") || strings.Count(out, "shared") != 2 || strings.Contains(out, "map-420") {
+			t.Fatalf("%s %v", out, err)
+		}
+	}
+	for _, v := range []string{"", "*", "a/b", "a b"} {
+		if _, err := runDispatchView(t, "ls", "--tag", v); err == nil {
+			t.Fatal("invalid tag accepted")
+		}
+	}
+}
