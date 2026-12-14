@@ -443,20 +443,11 @@ func (p *P) cmdLs(args []string) {
 	defer cancelDiscovery()
 	p.listing = discovery
 	p.listingHostname = p.hostname()
-	rows := p.withNative(p.panes(false))
+	rows := p.visibleRows(p.withNative(p.inventory()), false)
 	cancelDiscovery()
 	metadataCtx, cancelMetadata := context.WithTimeout(ctx, listMetadataTimeout)
 	defer cancelMetadata()
 	p.listing = metadataCtx
-	if p.scope.Enabled {
-		kept := rows[:0]
-		for _, row := range rows {
-			if p.scope.Workspace.AllowsHost(p.selfLabel()) && p.scope.AllowsLocal(row) {
-				kept = append(kept, row)
-			}
-		}
-		rows = kept
-	}
 	if contains(args, "--json") {
 		doc := p.lsJSON(rows, showAll, everywhere)
 		if ctx.Err() != nil {
@@ -674,7 +665,7 @@ func (p *P) cmdRead(args []string) {
 		return
 	}
 	target := p.runRemoteOrExit(args[0], []string{"read", args[0], "-n", strconv.Itoa(n)}, "")
-	pane := p.resolve(target, p.withNative(p.panes(false)))
+	pane := p.resolve(target, p.visibleRows(p.withNative(p.inventory()), false))
 	if pane.Native != nil {
 		if !p.allowsNative(*pane.Native) {
 			p.die("native peer is unavailable in this workspace")

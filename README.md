@@ -165,6 +165,10 @@ semantic search on [hev layer](https://hevlayer.com).
   `local` unless configured `offline`, which excludes discovery and messaging.
   For compatibility, JSON and tmux tags use `foh` for coordinator and `boh` for
   worker. Both spellings remain valid inputs. `local` and `offline` are unchanged.
+  The picker records `@session-workspace` before launch so sessions such as
+  `project` and `project-2` stay in their workspace when the directory changes.
+  Dispatch records take precedence. Untagged sessions retain legacy prefix and
+  directory matching. A bare name sets neither workspace nor role.
 - **Encrypted cluster & `hevd` transport:** Opt-in [encrypted SWIM membership](https://hevkit.com/docs/cluster)
   gossips host liveness, capacity, and subscription/quota usage across machines.
   Hosts with a `hevd` endpoint route `peers` and `dispatch` directly over `hevd`

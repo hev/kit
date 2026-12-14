@@ -41,7 +41,7 @@ func BoundHistoryOwner(ctx context.Context, scope Scope) (HistoryOwner, bool) {
 		return HistoryOwner{}, false
 	}
 	up := p.ps().ancestors(os.Getpid())
-	fields := []string{"#{pane_id}", "#{session_name}", "#{pane_pid}", "#{pane_current_path}", "#{@peers-role}", "#{pid}:#{session_id}:#{session_created}", "#{@peers-inbox}"}
+	fields := []string{"#{pane_id}", "#{session_name}", "#{pane_pid}", "#{pane_current_path}", "#{@peers-role}", "#{pid}:#{session_id}:#{session_created}", "#{@peers-inbox}", SessionWorkspaceField}
 	var mine *Row
 	for _, f := range p.tmuxFields(splitNL, fields, "list-panes", "-a") {
 		if len(f) != len(fields) {
@@ -54,7 +54,7 @@ func BoundHistoryOwner(ctx context.Context, scope Scope) (HistoryOwner, bool) {
 		if mine != nil || !historyLabel.MatchString(f[1]) || f[6] != "on" || f[5] == "" || f[0] == "" || !filepath.IsAbs(f[3]) {
 			return HistoryOwner{}, false
 		}
-		mine = &Row{ID: f[0], Session: f[1], PID: pid, Cwd: f[3], Role: p.resolveRole(f[1], f[4]), TmuxIdentity: f[5]}
+		mine = &Row{ID: f[0], Session: f[1], PID: pid, Cwd: f[3], Role: p.resolveRole(f[1], f[4]), TmuxIdentity: f[5], SessionWorkspace: f[7]}
 	}
 	if mine == nil || !participates(mine.Role) || !scope.AllowsLocal(mine) || dispatchRun(mine.Session) != "" || p.managedRecord(mine.Session) != nil {
 		return HistoryOwner{}, false

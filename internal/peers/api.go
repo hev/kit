@@ -64,11 +64,7 @@ func (e *Engine) apiExecute(ctx context.Context, q apiRequest) (int, any) {
 	}
 	filtered := peers[:0]
 	for _, peer := range peers {
-		row := &compat.Row{Session: peer.Session, Cwd: peer.Cwd}
-		if peer.Run {
-			row.Dispatch = peer.Session
-		}
-		if scope.AllowsLocal(row) {
+		if scope.AllowsLocal(peer.scopeRow()) {
 			filtered = append(filtered, peer)
 		}
 	}

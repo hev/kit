@@ -93,6 +93,18 @@ func TestPeersHelperAliasesNeverRunBackend(t *testing.T) {
 		return out.String()
 	}
 	peers := filepath.Join(bin, "peers")
+	if !strings.Contains(run("bravo", "", nil, peers, "--help"), "@session-workspace") ||
+		strings.Contains(run("bravo", "", nil, hev, "peers", "--help"), "@session-workspace") {
+		t.Fatal("only the built-in implementation should advertise picker support")
+	}
+	tmux("set-option", "-t", "=alpha:", "@session-workspace", "unknown")
+	if strings.Contains(run("bravo", "", nil, peers, "ls", "-a", "--json"), "\"alpha\"") {
+		t.Fatal("unknown workspace exposed")
+	}
+	tmux("set-option", "-t", "=alpha:", "@session-workspace", "hev")
+	if !strings.Contains(run("bravo", "", nil, peers, "ls", "-a", "--json"), "\"alpha\"") {
+		t.Fatal("default workspace hidden")
+	}
 	run("bravo", "", nil, peers, "send", "alpha", "hook item", "--id", "hook-1")
 	run("bravo", "", nil, peers, "send", "alpha", "runtime item", "--id", "rt-1")
 

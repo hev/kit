@@ -47,7 +47,7 @@ type CloseNotice struct {
 }
 
 type closeTarget struct {
-	id, name, role, pane, cwd, incarnation string
+	id, name, role, pane, cwd, incarnation, workspace string
 }
 
 var tmuxSessionID = regexp.MustCompile(`^\$[0-9]+$`)
@@ -86,7 +86,7 @@ func protectedSession(name string) bool {
 func (e *Engine) closeSessions(ctx context.Context) ([]closeTarget, error) {
 	ctx, cancel := context.WithTimeout(ctx, closeTimeout)
 	defer cancel()
-	fields := []string{"#{session_id}", "#{session_name}", "#{@peers-role}", "#{pane_id}", "#{pane_current_path}", "#{pid}:#{session_created}"}
+	fields := []string{"#{session_id}", "#{session_name}", "#{@peers-role}", "#{pane_id}", "#{pane_current_path}", "#{pid}:#{session_created}", compat.SessionWorkspaceField}
 	rows, err := compat.ReadTmuxFields(fields, func(format string) (string, error) {
 		return e.tmux(ctx, "list-sessions", "-F", format)
 	})
@@ -98,7 +98,7 @@ func (e *Engine) closeSessions(ctx context.Context) ([]closeTarget, error) {
 		if len(row) != len(fields) || !tmuxSessionID.MatchString(row[0]) {
 			return nil, errors.New("invalid tmux session inventory")
 		}
-		sessions = append(sessions, closeTarget{row[0], row[1], row[2], row[3], row[4], row[5]})
+		sessions = append(sessions, closeTarget{row[0], row[1], row[2], row[3], row[4], row[5], row[6]})
 	}
 	return sessions, nil
 }
@@ -120,8 +120,7 @@ func (e *Engine) Close(ctx context.Context, args []string, dry bool, scope compa
 		return result, err
 	}
 	allowed := func(s closeTarget) bool {
-		return !scope.Enabled || scope.Workspace.AllowsHost(e.Host) &&
-			scope.AllowsLocal(&compat.Row{Session: s.name, Cwd: s.cwd})
+		return scope.AllowsPane(e.Host, &compat.Row{Session: s.name, Cwd: s.cwd, SessionWorkspace: s.workspace})
 	}
 	var targets []closeTarget
 	seen := map[string]bool{}
@@ -214,7 +213,7 @@ func (e *Engine) closeHandoffs(ctx context.Context, targets []closeTarget, scope
 	}
 	selected := map[string]Peer{}
 	for _, p := range panes {
-		if p.Agent == "" || (scope.Enabled && !scope.AllowsLocal(&compat.Row{Session: p.Session, Cwd: p.Cwd})) {
+		if p.Agent == "" || !scope.AllowsPane(e.Host, p.scopeRow()) {
 			continue
 		}
 		i := slices.IndexFunc(targets, func(s closeTarget) bool { return s.name == p.Session })

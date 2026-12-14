@@ -35,7 +35,7 @@ const (
 var paneFields = []string{
 	"#{pane_id}", "#{session_name}", "#{window_index}", "#{pane_index}", "#{pane_pid}",
 	"#{pane_current_path}", "#{pane_title}", "#{session_attached}", "#{window_activity}",
-	"#{@peers-role}", "#{pid}:#{session_id}:#{session_created}",
+	"#{@peers-role}", "#{pid}:#{session_id}:#{session_created}", SessionWorkspaceField,
 }
 
 var (
@@ -256,7 +256,7 @@ func (p *P) tmuxFields(lines func(string) []string, fields []string, args ...str
 	}
 	quoted := make([]string, len(fields))
 	for i, f := range fields {
-		quoted[i] = strings.ReplaceAll(f, "#{", "#{q:")
+		quoted[i] = quotedField(f)
 	}
 	rows := [][]string{}
 	for _, line := range lines(p.tmuxQ(append(args, "-F", strings.Join(quoted, sep))...)) {
@@ -265,6 +265,17 @@ func (p *P) tmuxFields(lines func(string) []string, fields []string, args ...str
 		}
 	}
 	return rows
+}
+
+// Never let a malformed option inject a row or field separator. Keep an
+// invalid marker so the value cannot become an untagged session or valid slug.
+const SessionWorkspaceField = "#{s/[^A-Za-z0-9_-]/!/g:@session-workspace}"
+
+func quotedField(field string) string {
+	if field == SessionWorkspaceField {
+		return field // already separator-safe, and q: cannot wrap a modifier
+	}
+	return strings.ReplaceAll(field, "#{", "#{q:")
 }
 
 // ReadTmuxFields decodes native tmux field output using the same separator
@@ -285,7 +296,7 @@ func ReadTmuxFields(fields []string, read func(string) (string, error)) ([][]str
 	}
 	quoted := make([]string, len(fields))
 	for i, field := range fields {
-		quoted[i] = strings.ReplaceAll(field, "#{", "#{q:")
+		quoted[i] = quotedField(field)
 	}
 	out, err = read(strings.Join(quoted, sep))
 	if err != nil {

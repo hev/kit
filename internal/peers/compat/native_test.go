@@ -118,10 +118,10 @@ func TestNativeInventoryDeduplicatesOnlyTheOwningPane(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close(peer) })
 	const owningPID = 42
 	p := &P{home: home, procs: &procTable{ppid: map[int]int{peer.PID: owningPID, owningPID: 1}}}
-	owner := &Row{ID: "%2", PID: owningPID, Attached: true}
+	owner := &Row{ID: "%2", PID: owningPID, Attached: true, SessionWorkspace: "client"}
 	other := &Row{ID: "%3", PID: 43, Agent: "codex"}
 	rows := p.withNative([]*Row{owner, other})
-	if len(rows) != 2 || rows[0].Native == nil || !rows[0].Attached || rows[1] != other {
+	if len(rows) != 2 || rows[0].Native == nil || !rows[0].Attached || rows[0].SessionWorkspace != "client" || rows[1] != other {
 		t.Fatalf("owning pane was not replaced: %+v", rows)
 	}
 	owner.PID = 44

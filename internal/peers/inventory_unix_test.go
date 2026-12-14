@@ -105,8 +105,8 @@ func TestInventoryIsolatesHungPane(t *testing.T) {
 	inventoryScript(t, bin, "tmux", `
 case "$2" in
   list-panes)
-    printf '%%1\037slow\0370\0370\03710001\037%s\037slow\0370\0370\037local\03742:$1:123\n' "$TEST_PEERS_SLOW_REPO"
-    printf '%%2\037fast\0370\0370\03710002\037%s\037fast\0370\0370\037local\03742:$2:123\n' "$TEST_PEERS_FAST_REPO"
+    printf '%%1\037slow\0370\0370\03710001\037%s\037slow\0370\0370\037local\03742:$1:123\037\n' "$TEST_PEERS_SLOW_REPO"
+    printf '%%2\037fast\0370\0370\03710002\037%s\037fast\0370\0370\037local\03742:$2:123\037\n' "$TEST_PEERS_FAST_REPO"
     ;;
 esac
 `)
