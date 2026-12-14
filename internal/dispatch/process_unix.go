@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,19 +35,25 @@ func processIdentity(pid int) (string, error) {
 	return processIdentityContext(ctx, pid)
 }
 
-func processIdentityContext(ctx context.Context, pid int) (string, error) {
-	if runtime.GOOS == "linux" {
-		identity, alive, err := linuxProcessStat(pid)
-		if err != nil {
-			return "", err
+func utcLocaleEnv(env []string) []string {
+	out := make([]string, 0, len(env)+3)
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		switch {
+		case strings.EqualFold(key, "TZ"),
+			strings.EqualFold(key, "LC_ALL"),
+			strings.EqualFold(key, "LC_TIME"),
+			strings.EqualFold(key, "LANG"):
+			continue
 		}
-		if !alive {
-			return "", fmt.Errorf("process exited")
-		}
-		return identity, nil
+		out = append(out, entry)
 	}
+	return append(out, "LC_ALL=C", "LANG=C", "TZ=UTC")
+}
+
+func psLstartIdentityContext(ctx context.Context, pid int) (string, error) {
 	cmd := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=")
-	cmd.Env = append(cmd.Env, "LC_ALL=C")
+	cmd.Env = utcLocaleEnv(cmd.Env)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
@@ -58,6 +63,20 @@ func processIdentityContext(ctx context.Context, pid int) (string, error) {
 		return "", fmt.Errorf("process exited")
 	}
 	return identity, nil
+}
+
+func processIdentityContext(ctx context.Context, pid int) (string, error) {
+	if processIdentityGOOS == "linux" {
+		identity, alive, err := linuxProcessStat(pid)
+		if err != nil {
+			return "", err
+		}
+		if !alive {
+			return "", fmt.Errorf("process exited")
+		}
+		return identity, nil
+	}
+	return psLstartIdentityContext(ctx, pid)
 }
 
 func linuxProcessStat(pid int) (identity string, alive bool, err error) {
@@ -120,7 +139,7 @@ func terminationSignals() []os.Signal {
 	return []os.Signal{syscall.SIGINT, syscall.SIGHUP, syscall.SIGTERM}
 }
 func recordHarness(dir string, c *exec.Cmd) error {
-	if runtime.GOOS == "linux" {
+	if processIdentityGOOS == "linux" {
 		// Until Wait reaps our child, its PID and start identity are still
 		// available even if it already exited. Let Wait report its result.
 		pid := c.Process.Pid
@@ -328,7 +347,14 @@ func processRecordMayBeLive(path string) bool {
 		}
 		return syscall.Kill(p.PID, 0) == syscall.EPERM
 	}
-	return processCreatedTokensEqual(identity, p.Created) && syscall.Kill(p.PID, 0) == syscall.EPERM
+	if processCreatedTokensEqual(identity, p.Created) {
+		return syscall.Kill(p.PID, 0) == syscall.EPERM
+	}
+	if ambiguousLegacyProcessCreatedOffset(identity, p.Created) {
+		kerr := syscall.Kill(p.PID, 0)
+		return !errors.Is(kerr, syscall.ESRCH)
+	}
+	return false
 }
 
 func currentProcessIdentity() (int, string, error) {
@@ -366,6 +392,12 @@ func inspectProcessIdentity(pid int, createdToken string) processRecordState {
 		return processRecordAmbiguous
 	}
 	if !processCreatedTokensEqual(idCanon, createdCanon) {
+		if ambiguousLegacyProcessCreatedOffset(idCanon, createdCanon) {
+			if kerr := syscall.Kill(pid, 0); errors.Is(kerr, syscall.ESRCH) {
+				return processRecordDead
+			}
+			return processRecordAmbiguous
+		}
 		return processRecordDead
 	}
 	kerr := syscall.Kill(pid, 0)

@@ -1861,3 +1861,350 @@ func TestSubprocessQueueDiedRecoveryChainSafetyAcrossOpenHeldDisabled(t *testing
 		}
 	}
 }
+
+func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
+	t.Run("psLstartIdentityContext_is_invariant_across_TZ_and_locale_env", func(t *testing.T) {
+		t.Setenv("TZ", "UTC")
+		t.Setenv("LC_ALL", "C")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		baseTok, err := psLstartIdentityContext(ctx, os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tUTC, canon, ok := parseCanonicalLstartProcessCreatedToken(baseTok)
+		if !ok || canon != baseTok {
+			t.Fatalf("psLstartIdentityContext returned noncanonical token %q", baseTok)
+		}
+
+		for _, tz := range []string{"UTC", "America/Denver", "Asia/Kathmandu", "Pacific/Kiritimati", "Etc/GMT+12"} {
+			t.Setenv("TZ", tz)
+			t.Setenv("LC_ALL", "en_US.UTF-8")
+			t.Setenv("LANG", "en_US.UTF-8")
+			got, err := psLstartIdentityContext(ctx, os.Getpid())
+			if err != nil {
+				t.Fatalf("TZ=%s psLstartIdentityContext failed: %v", tz, err)
+			}
+			if got != baseTok {
+				t.Fatalf("TZ=%s psLstartIdentityContext=%q, want invariant UTC %q", tz, got, baseTok)
+			}
+		}
+
+		// Verify raw local-TZ ps output for America/Denver and Asia/Kathmandu classifies as ambiguous legacy TZ offset on darwin.
+		for _, tz := range []string{"America/Denver", "Asia/Kathmandu"} {
+			cmd := exec.CommandContext(ctx, "ps", "-p", itoaTest(os.Getpid()), "-o", "lstart=")
+			env := make([]string, 0, len(os.Environ())+3)
+			for _, e := range os.Environ() {
+				k, _, _ := strings.Cut(e, "=")
+				if !strings.EqualFold(k, "TZ") && !strings.EqualFold(k, "LC_ALL") && !strings.EqualFold(k, "LC_TIME") && !strings.EqualFold(k, "LANG") {
+					env = append(env, e)
+				}
+			}
+			cmd.Env = append(env, "LC_ALL=C", "LANG=C", "TZ="+tz)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("raw ps under TZ=%s failed: %v", tz, err)
+			}
+			localTok := strings.TrimSpace(string(out))
+			if localTok != baseTok && !ambiguousLegacyProcessCreatedOffsetForGOOS("darwin", baseTok, localTok) {
+				t.Fatalf("raw ps token %q under TZ=%s was not recognized as legacy TZ offset of UTC %q (tUTC=%v)",
+					localTok, tz, baseTok, tUTC)
+			}
+		}
+	})
+
+	t.Run("darwin_12_live_variants_over_Denver_UTC_Kathmandu_plus_bare_and_no_signal", func(t *testing.T) {
+		prevGOOS := processIdentityGOOS
+		if processIdentityGOOS == "linux" {
+			processIdentityGOOS = "darwin"
+		}
+		t.Cleanup(func() { processIdentityGOOS = prevGOOS })
+
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 64\n")
+		setBoot("boot-legtz-1")
+		start := time.Date(2026, 12, 14, 14, 15, 0, 0, time.UTC)
+		now := start.Add(5 * time.Minute)
+		setNow(now)
+
+		t.Setenv("TZ", "UTC")
+		// Spawn a real private process-group sleeper so any unsafe signal (stopHarness / interruptHarness / queue reap)
+		// would immediately terminate it and fail the test without touching the test runner itself!
+		liveSup := spawnDetachedSleeper(t, filepath.Join(t.TempDir(), "live-sup.json"))
+		livePID := liveSup.cmd.Process.Pid
+		utcTok, err := processIdentity(livePID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tUTC, _, ok := parseCanonicalLstartProcessCreatedToken(utcTok)
+		if !ok {
+			t.Fatalf("unexpected noncanonical UTC token %q", utcTok)
+		}
+		denverTok := tUTC.Add(-7 * time.Hour).Format(time.ANSIC)
+		kathmanduTok := tUTC.Add(5*time.Hour + 45*time.Minute).Format(time.ANSIC)
+
+		liveHar := spawnDetachedSleeper(t, filepath.Join(t.TempDir(), "live-har.json"))
+		harPID := liveHar.cmd.Process.Pid
+		harUTCTok, err := processIdentity(harPID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tHarUTC, _, ok := parseCanonicalLstartProcessCreatedToken(harUTCTok)
+		if !ok {
+			t.Fatalf("unexpected noncanonical harness UTC token %q", harUTCTok)
+		}
+		harDenverTok := tHarUTC.Add(-7 * time.Hour).Format(time.ANSIC)
+		harKathmanduTok := tHarUTC.Add(5*time.Hour + 45*time.Minute).Format(time.ANSIC)
+
+		deadPID := 999991
+		for deadPID == livePID || deadPID == harPID || deadPID == os.Getpid() || inspectProcessIdentity(deadPID, utcTok) != processRecordDead {
+			deadPID++
+		}
+		reusedNonTZTok := tUTC.Add(-37*time.Minute - 13*time.Second).Format(time.ANSIC)
+
+		type tzCase struct {
+			tag    string
+			supTok string
+			harTok string
+		}
+		tzCases := []tzCase{
+			{"denver", denverTok, harDenverTok},
+			{"utc", utcTok, harUTCTok},
+			{"kathmandu", kathmanduTok, harKathmanduTok},
+		}
+
+		// Create all orchestrators FIRST (before writing any harness.json) so ApplyOrchestrator sees clean state.
+		type variantDirs struct {
+			wEnrolledSup   string
+			oEnrolledSup   string
+			wEnrolledNoSup string
+			oEnrolledNoSup string
+			wBareSup       string
+			oBareSup       string
+			wBareHarOnly   string
+			oBareHarOnly   string
+		}
+		variants := make([]variantDirs, len(tzCases))
+		for i, tc := range tzCases {
+			variants[i].oEnrolledSup = createInterruptedOrchestratorFixture(t, "ltz-enrsup-o-"+tc.tag, start, deadPID+i*10+1)
+			variants[i].oEnrolledNoSup = createInterruptedOrchestratorFixture(t, "ltz-enrnosup-o-"+tc.tag, start, deadPID+i*10+2)
+			variants[i].oBareSup = createInterruptedOrchestratorFixture(t, "ltz-baresup-o-"+tc.tag, start, deadPID+i*10+3)
+			variants[i].oBareHarOnly = createInterruptedOrchestratorFixture(t, "ltz-barehar-o-"+tc.tag, start, deadPID+i*10+4)
+		}
+		deadLegacyOrch := createInterruptedOrchestratorFixture(t, "ltz-pos-dead-denver-o", start, deadPID+100)
+		reuseOrch := createInterruptedOrchestratorFixture(t, "ltz-pos-reuse-o", start, deadPID+101)
+
+		var protectedFiles []string
+		var checkNoSignalDirs []string
+
+		for i, tc := range tzCases {
+			// 1. EnrolledLegacy WITH supervisor.json (worker + orchestrator)
+			w1 := createInterruptedWorkerFixture(t, "ltz-enrsup-w-"+tc.tag, start, true)
+			_ = os.Remove(filepath.Join(w1, "result.json"))
+			writeDeadProcessFileWithToken(t, filepath.Join(w1, "supervisor.json"), livePID, tc.supTok)
+			writeDeadProcessFileWithToken(t, filepath.Join(w1, "harness.json"), harPID, tc.harTok)
+			_ = saveRecoveryRecord(w1, &RecoveryRecord{
+				Version: 1, Kind: "run", Name: "ltz-enrsup-w-" + tc.tag, Status: "active", FirstSeenAt: start,
+				Active: &RecoveryLease{
+					BootID: "boot-legtz-1", PID: livePID, Created: tc.supTok, EnrolledLegacy: true,
+					AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+				},
+			})
+			variants[i].wEnrolledSup = w1
+			protectedFiles = append(protectedFiles, filepath.Join(w1, "supervisor.json"), filepath.Join(w1, "harness.json"), filepath.Join(w1, "recovery.json"))
+
+			o1 := variants[i].oEnrolledSup
+			writeDeadProcessFileWithToken(t, filepath.Join(o1, "supervisor.json"), livePID, tc.supTok)
+			writeDeadProcessFileWithToken(t, filepath.Join(o1, "harness.json"), harPID, tc.harTok)
+			_ = saveRecoveryRecord(o1, &RecoveryRecord{
+				Version: 1, Kind: "orch", Name: "ltz-enrsup-o-" + tc.tag, Status: "active", FirstSeenAt: start,
+				Active: &RecoveryLease{
+					BootID: "boot-legtz-1", PID: livePID, Created: tc.supTok, EnrolledLegacy: true,
+					AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+				},
+			})
+			protectedFiles = append(protectedFiles, filepath.Join(o1, "supervisor.json"), filepath.Join(o1, "harness.json"), filepath.Join(o1, "recovery.json"))
+
+			// 2. EnrolledLegacy WITHOUT supervisor.json (worker + orchestrator)
+			w2 := createInterruptedWorkerFixture(t, "ltz-enrnosup-w-"+tc.tag, start, true)
+			_ = os.Remove(filepath.Join(w2, "result.json"))
+			_ = os.Remove(filepath.Join(w2, "supervisor.json"))
+			writeDeadProcessFileWithToken(t, filepath.Join(w2, "harness.json"), harPID, tc.harTok)
+			_ = saveRecoveryRecord(w2, &RecoveryRecord{
+				Version: 1, Kind: "run", Name: "ltz-enrnosup-w-" + tc.tag, Status: "active", FirstSeenAt: start,
+				Active: &RecoveryLease{
+					BootID: "boot-legtz-1", PID: livePID, Created: tc.supTok, EnrolledLegacy: true,
+					AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+				},
+			})
+			variants[i].wEnrolledNoSup = w2
+			protectedFiles = append(protectedFiles, filepath.Join(w2, "harness.json"), filepath.Join(w2, "recovery.json"))
+
+			o2 := variants[i].oEnrolledNoSup
+			_ = os.Remove(filepath.Join(o2, "supervisor.json"))
+			writeDeadProcessFileWithToken(t, filepath.Join(o2, "harness.json"), harPID, tc.harTok)
+			_ = saveRecoveryRecord(o2, &RecoveryRecord{
+				Version: 1, Kind: "orch", Name: "ltz-enrnosup-o-" + tc.tag, Status: "active", FirstSeenAt: start,
+				Active: &RecoveryLease{
+					BootID: "boot-legtz-1", PID: livePID, Created: tc.supTok, EnrolledLegacy: true,
+					AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+				},
+			})
+			protectedFiles = append(protectedFiles, filepath.Join(o2, "harness.json"), filepath.Join(o2, "recovery.json"))
+
+			// 3. Bare legacy records BEFORE enrollment (no recovery.json! supervisor.json + harness.json)
+			w3 := createInterruptedWorkerFixture(t, "ltz-baresup-w-"+tc.tag, start, true)
+			_ = os.Remove(filepath.Join(w3, "result.json"))
+			_ = os.Remove(filepath.Join(w3, "recovery.json"))
+			writeDeadProcessFileWithToken(t, filepath.Join(w3, "supervisor.json"), livePID, tc.supTok)
+			writeDeadProcessFileWithToken(t, filepath.Join(w3, "harness.json"), harPID, tc.harTok)
+			variants[i].wBareSup = w3
+			protectedFiles = append(protectedFiles, filepath.Join(w3, "supervisor.json"), filepath.Join(w3, "harness.json"))
+
+			o3 := variants[i].oBareSup
+			_ = os.Remove(filepath.Join(o3, "recovery.json"))
+			writeDeadProcessFileWithToken(t, filepath.Join(o3, "supervisor.json"), livePID, tc.supTok)
+			writeDeadProcessFileWithToken(t, filepath.Join(o3, "harness.json"), harPID, tc.harTok)
+			protectedFiles = append(protectedFiles, filepath.Join(o3, "supervisor.json"), filepath.Join(o3, "harness.json"))
+
+			// 4. Bare legacy harness.json-only BEFORE enrollment (no recovery.json, no supervisor.json) for non-UTC ambiguous offsets:
+			w4 := createInterruptedWorkerFixture(t, "ltz-barehar-w-"+tc.tag, start, true)
+			_ = os.Remove(filepath.Join(w4, "result.json"))
+			_ = os.Remove(filepath.Join(w4, "recovery.json"))
+			_ = os.Remove(filepath.Join(w4, "supervisor.json"))
+			writeDeadProcessFileWithToken(t, filepath.Join(w4, "harness.json"), harPID, tc.harTok)
+			variants[i].wBareHarOnly = w4
+			if tc.tag != "utc" {
+				// Ambiguous legacy local-TZ harness.json MUST remain protected and never be signalled or unlinked!
+				protectedFiles = append(protectedFiles, filepath.Join(w4, "harness.json"))
+				checkNoSignalDirs = append(checkNoSignalDirs, w4)
+			} else {
+				// For UTC exact live harness without supervisor.json or recovery.json, remove w4 so SweepQueue's legacy-orphan reaper does not target shared harPID.
+				_ = os.RemoveAll(w4)
+			}
+
+			o4 := variants[i].oBareHarOnly
+			_ = os.Remove(filepath.Join(o4, "recovery.json"))
+			_ = os.Remove(filepath.Join(o4, "supervisor.json"))
+			writeDeadProcessFileWithToken(t, filepath.Join(o4, "harness.json"), harPID, tc.harTok)
+			if tc.tag != "utc" {
+				protectedFiles = append(protectedFiles, filepath.Join(o4, "harness.json"))
+				checkNoSignalDirs = append(checkNoSignalDirs, o4)
+			} else {
+				_ = os.RemoveAll(filepath.Join(OrchestratorConfigDir(), "ltz-barehar-o-utc.md"))
+				_ = os.RemoveAll(o4)
+			}
+		}
+
+		// Directly verify stopHarness and interruptHarness refuse to signal ambiguous legacy TZ harness.json!
+		for _, ambigDir := range checkNoSignalDirs {
+			if err := stopHarness(ambigDir); err != nil {
+				t.Fatalf("stopHarness returned error on ambiguous legacy TZ record %s: %v", filepath.Base(ambigDir), err)
+			}
+			if err := interruptHarness(ambigDir); err == nil {
+				t.Fatalf("interruptHarness must refuse ambiguous legacy TZ record %s", filepath.Base(ambigDir))
+			}
+			if err := syscall.Kill(harPID, 0); err != nil {
+				t.Fatalf("live harness PID %d was killed by stopHarness/interruptHarness!", harPID)
+			}
+		}
+
+		// Positive controls:
+		// (a) Genuinely dead PID carrying legacy Denver timestamp across boot -> recovers once!
+		deadLegacyW := createInterruptedWorkerFixture(t, "ltz-pos-dead-denver-w", start, false)
+		writeDeadProcessFileWithToken(t, filepath.Join(deadLegacyW, "supervisor.json"), deadPID+99, denverTok)
+		_ = saveRecoveryRecord(deadLegacyW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "ltz-pos-dead-denver-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-legtz-0", PID: deadPID + 99, Created: denverTok, EnrolledLegacy: true,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		writeDeadProcessFileWithToken(t, filepath.Join(deadLegacyOrch, "supervisor.json"), deadPID+100, denverTok)
+		_ = saveRecoveryRecord(deadLegacyOrch, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "ltz-pos-dead-denver-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-legtz-0", PID: deadPID + 100, Created: denverTok, EnrolledLegacy: true,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// (b) Proven PID reuse on livePID (non-TZ timestamp offset -37m13s) across boot -> recovers once without signalling livePID!
+		reuseW := createInterruptedWorkerFixture(t, "ltz-pos-reuse-w", start, false)
+		writeDeadProcessFileWithToken(t, filepath.Join(reuseW, "supervisor.json"), livePID, reusedNonTZTok)
+		_ = saveRecoveryRecord(reuseW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "ltz-pos-reuse-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-legtz-0", PID: livePID, Created: reusedNonTZTok,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		writeDeadProcessFileWithToken(t, filepath.Join(reuseOrch, "supervisor.json"), livePID, reusedNonTZTok)
+		_ = saveRecoveryRecord(reuseOrch, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "ltz-pos-reuse-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-legtz-0", PID: livePID, Created: reusedNonTZTok,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// Create .queue directory so SweepQueue executes its full orphan scan loop!
+		if err := os.MkdirAll(filepath.Join(Root(), ".queue"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		var workerLaunches, orchLaunches []string
+		runLauncher = func(d, name string) error {
+			workerLaunches = append(workerLaunches, name)
+			return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			orchLaunches = append(orchLaunches, name)
+			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+		}
+
+		// Sweep across America/Denver -> UTC -> Asia/Kathmandu through SweepRecovery -> SweepQueue -> SweepDiedRuns -> SweepRecovery!
+		if err := sweepDiedRuns(context.Background(), start.Add(-time.Minute), func(context.Context, []string, Meta, Result) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		var diedNotices []string
+		for step, tz := range []string{"America/Denver", "UTC", "Asia/Kathmandu"} {
+			t.Setenv("TZ", tz)
+			stepTime := now.Add(time.Duration(step) * time.Minute)
+			setNow(stepTime)
+			if _, err := SweepRecovery(context.Background()); err != nil {
+				t.Fatalf("TZ=%s SweepRecovery failed: %v", tz, err)
+			}
+			if err := SweepQueue(); err != nil {
+				t.Fatalf("TZ=%s SweepQueue failed: %v", tz, err)
+			}
+			if err := sweepDiedRuns(context.Background(), stepTime, func(_ context.Context, _ []string, m Meta, _ Result) error {
+				diedNotices = append(diedNotices, m.Name)
+				return nil
+			}); err != nil {
+				t.Fatalf("TZ=%s SweepDiedRuns failed: %v", tz, err)
+			}
+		}
+
+		// ONLY the 4 positive controls (genuinely dead legacy Denver + proven non-TZ PID reuse) must have launched once!
+		wantW := "ltz-pos-dead-denver-w,ltz-pos-reuse-w"
+		wantO := "ltz-pos-dead-denver-o,ltz-pos-reuse-o"
+		if strings.Join(workerLaunches, ",") != wantW || strings.Join(orchLaunches, ",") != wantO {
+			t.Fatalf("expected ONLY positive controls (%s / %s), got w=%v o=%v", wantW, wantO, workerLaunches, orchLaunches)
+		}
+		if len(diedNotices) != 0 {
+			t.Fatalf("unexpected died notices emitted: %v", diedNotices)
+		}
+
+		// Verify BOTH live sleeper process groups are still alive and every protected process/recovery file remained on disk!
+		for _, s := range []trackedSleeper{liveSup, liveHar} {
+			if err := syscall.Kill(s.cmd.Process.Pid, 0); err != nil {
+				t.Fatalf("live sleeper PID %d was killed during TZ switch sweeps: %v", s.cmd.Process.Pid, err)
+			}
+		}
+		for _, pf := range protectedFiles {
+			if !exists(pf) {
+				t.Fatalf("protected file was deleted during TZ switch sweeps: %s", pf)
+			}
+		}
+	})
+}

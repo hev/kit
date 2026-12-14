@@ -23,10 +23,10 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      confirmed supervisor startup carrying a non-empty kernel boot session ID
      (`boot_id`), positive process ID (`pid > 0`), platform-valid kernel
      creation token (`created`: canonical positive 64-bit unsigned integer clock
-     ticks / FILETIME on Linux and Windows, or an exact 24-character POSIX
-     `time.ANSIC` `ps -o lstart=` timestamp on macOS/BSD compared via parsed
-     canonical timestamps), non-zero `attempt_start`, exact `span_id` (for workers;
-     empty for orchestrators), `round`, and `phase` (`starting`, `running`, `asleep`,
+     ticks / FILETIME on Linux and Windows, or an exact 24-character UTC POSIX
+     `time.ANSIC` `ps -o lstart=` timestamp queried under explicit `TZ=UTC` and
+     `LC_ALL=C` on macOS/BSD compared via parsed canonical timestamps), non-zero
+     `attempt_start`, exact `span_id` (for workers; empty for orchestrators), `round`, and `phase` (`starting`, `running`, `asleep`,
      `waiting`, `idle`, `stalled`). Normal completion, explicit `stop`, `halt`,
      or non-interrupted startup/runtime failure retires `active` before
      `supervisor.json` is unlinked.
@@ -126,12 +126,15 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      `SweepDiedRuns` notification, or orphan reaping) and again under lock at
      launch recheck. Absence from `hev peers` never implies death.
    - When kernel liveness for any process file or lease is live, ambiguous (`EPERM`,
-     Windows `ERROR_ACCESS_DENIED` on a `hev` image, or any unexpected kernel /
+     a pre-upgrade macOS/BSD civil local-timezone `lstart` offset in `[-12h, +14h]`
+     on a 15-minute boundary against a live PID's UTC start time, Windows
+     `ERROR_ACCESS_DENIED` on a `hev` image, or any unexpected kernel /
      Win32 process-query failure that does not positively establish process exit),
      or malformed (including noncanonical spacing, mismatched calendar weekday,
      uncertain/noncanonical time zones, or any token outside the host OS's native
      creation-token format), recovery fails closed and refuses to launch, clear
-     `recovery.json`, or reap `harness.json`. `SweepQueue` and `SweepDiedRuns`
+     `recovery.json`, or reap `harness.json` — and never grants signal authority
+     (`stopHarness` / `interruptHarness`) against an ambiguous PID. `SweepQueue` and `SweepDiedRuns`
      enforce the same guards: `SweepQueue` unlinks only proven dead `harness.json`
      records, respects recovery holds and per-item/policy disablement, never kills
      unexplained live harnesses on recovery-tracked items, and preserves normal

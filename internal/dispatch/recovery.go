@@ -37,6 +37,7 @@ var (
 	hostBootID                   = readHostBootID
 	recoveryNow                  = func() time.Time { return time.Now().UTC() }
 	recoveryOrchestratorLauncher = LaunchOrchestrator
+	processIdentityGOOS          = runtime.GOOS
 )
 
 // RecoveryLease records the live or interrupted supervisor ownership of one
@@ -242,7 +243,7 @@ func readJSONObjectStrict(path string, v any) error {
 }
 
 func validProcessCreatedToken(created string) bool {
-	return validProcessCreatedTokenForGOOS(runtime.GOOS, created)
+	return validProcessCreatedTokenForGOOS(processIdentityGOOS, created)
 }
 
 func validProcessCreatedTokenForGOOS(goos, created string) bool {
@@ -251,7 +252,7 @@ func validProcessCreatedTokenForGOOS(goos, created string) bool {
 }
 
 func canonicalProcessCreatedToken(created string) (string, bool) {
-	return canonicalProcessCreatedTokenForGOOS(runtime.GOOS, created)
+	return canonicalProcessCreatedTokenForGOOS(processIdentityGOOS, created)
 }
 
 func canonicalProcessCreatedTokenForGOOS(goos, created string) (string, bool) {
@@ -269,7 +270,7 @@ func canonicalProcessCreatedTokenForGOOS(goos, created string) (string, bool) {
 }
 
 func processCreatedTokensEqual(a, b string) bool {
-	return processCreatedTokensEqualForGOOS(runtime.GOOS, a, b)
+	return processCreatedTokensEqualForGOOS(processIdentityGOOS, a, b)
 }
 
 func processCreatedTokensEqualForGOOS(goos, a, b string) bool {
@@ -282,6 +283,39 @@ func processCreatedTokensEqualForGOOS(goos, a, b string) bool {
 		ta, _, okA := parseCanonicalLstartProcessCreatedToken(a)
 		tb, _, okB := parseCanonicalLstartProcessCreatedToken(b)
 		return okA && okB && ta.Equal(tb)
+	}
+}
+
+const (
+	minLegacyCivilTZOffset = -12 * time.Hour
+	maxLegacyCivilTZOffset = 14 * time.Hour
+	legacyCivilTZStep      = 15 * time.Minute
+)
+
+func ambiguousLegacyProcessCreatedOffset(actualToken, storedToken string) bool {
+	return ambiguousLegacyProcessCreatedOffsetForGOOS(processIdentityGOOS, actualToken, storedToken)
+}
+
+// ambiguousLegacyProcessCreatedOffsetForGOOS identifies pre-upgrade macOS/BSD
+// ps lstart tokens recorded under a non-UTC civil timezone offset ([-12h, +14h]
+// on 15-minute boundaries) relative to a live process's canonical UTC start
+// timestamp. Such offsets cannot prove PID reuse and must fail closed as
+// ambiguous without granting signal authority.
+func ambiguousLegacyProcessCreatedOffsetForGOOS(goos, actualToken, storedToken string) bool {
+	switch goos {
+	case "linux", "windows":
+		return false
+	default:
+		tActual, _, okActual := parseCanonicalLstartProcessCreatedToken(actualToken)
+		tStored, _, okStored := parseCanonicalLstartProcessCreatedToken(storedToken)
+		if !okActual || !okStored || tActual.Equal(tStored) {
+			return false
+		}
+		delta := tStored.Sub(tActual)
+		if delta < minLegacyCivilTZOffset || delta > maxLegacyCivilTZOffset {
+			return false
+		}
+		return delta%legacyCivilTZStep == 0
 	}
 }
 

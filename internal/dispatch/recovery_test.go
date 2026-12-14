@@ -94,14 +94,14 @@ func initGitWorktreeFixture(t *testing.T, wt string, branch string) {
 }
 
 func testDeadBootToken() string {
-	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+	if processIdentityGOOS == "linux" || processIdentityGOOS == "windows" {
 		return "18446744073709551001"
 	}
 	return "Fri Jan  2 00:00:01 1970"
 }
 
 func testAltDeadBootToken() string {
-	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+	if processIdentityGOOS == "linux" || processIdentityGOOS == "windows" {
 		return "18446744073709551002"
 	}
 	return "Fri Jan  2 00:00:02 1970"
@@ -6127,6 +6127,179 @@ func TestWindowsRecoveryEquivalentCreationTimeAndQueueDiedChain(t *testing.T) {
 		for _, keepDir := range []string{truncW, truncO, malTokW, malTokO, unexpLiveW, unexpLiveO, disLiveW, disLiveO} {
 			if !exists(filepath.Join(keepDir, "harness.json")) {
 				t.Fatalf("harness.json disappeared after tick 2 SweepRecovery in %s", filepath.Base(keepDir))
+			}
+		}
+	})
+}
+
+func TestWindowsRecoveryLegacyTimezoneOffsetAndReviewLiveTZ(t *testing.T) {
+	t.Run("legacy_civil_tz_offset_classification_and_pid_reuse_distinction", func(t *testing.T) {
+		utcBase := time.Date(2026, 12, 14, 14, 26, 20, 0, time.UTC)
+		utcTok := utcBase.Format(time.ANSIC)
+
+		// Exact match is live, never ambiguous.
+		if ambiguousLegacyProcessCreatedOffsetForGOOS("darwin", utcTok, utcTok) {
+			t.Fatal("exact UTC match must not classify as ambiguous legacy TZ offset")
+		}
+
+		// All civil timezone offsets in [-12h, +14h] on 15-minute steps (including midnight and year crossings)
+		// must fail closed as ambiguous on Darwin/BSD, and return false on Linux/Windows.
+		for _, tc := range []struct {
+			name   string
+			actual time.Time
+			offset time.Duration
+		}{
+			{"Denver_MST", utcBase, -7 * time.Hour},
+			{"Denver_MDT", utcBase, -6 * time.Hour},
+			{"LA_PST", utcBase, -8 * time.Hour},
+			{"StJohns_NST", utcBase, -3*time.Hour - 30*time.Minute},
+			{"Berlin_CET", utcBase, 1 * time.Hour},
+			{"Kolkata_IST", utcBase, 5*time.Hour + 30*time.Minute},
+			{"Kathmandu_NPT", utcBase, 5*time.Hour + 45*time.Minute},
+			{"Tokyo_JST", utcBase, 9 * time.Hour},
+			{"Chatham_NZAST", utcBase, 12*time.Hour + 45*time.Minute},
+			{"Chatham_NZADT", utcBase, 13*time.Hour + 45*time.Minute},
+			{"Min_UTC_Minus_12", utcBase, -12 * time.Hour},
+			{"Max_UTC_Plus_14", utcBase, 14 * time.Hour},
+			{"Midnight_Crossing_Denver", time.Date(2026, 12, 15, 2, 10, 5, 0, time.UTC), -7 * time.Hour},
+			{"NewYear_Crossing_Kathmandu", time.Date(2026, 12, 31, 20, 30, 9, 0, time.UTC), 5*time.Hour + 45*time.Minute},
+		} {
+			actualStr := tc.actual.Format(time.ANSIC)
+			storedStr := tc.actual.Add(tc.offset).Format(time.ANSIC)
+			if !ambiguousLegacyProcessCreatedOffsetForGOOS("darwin", actualStr, storedStr) {
+				t.Fatalf("%s (%s vs %s) must classify as ambiguous legacy TZ offset on darwin", tc.name, actualStr, storedStr)
+			}
+			for _, otherOS := range []string{"linux", "windows"} {
+				if ambiguousLegacyProcessCreatedOffsetForGOOS(otherOS, "100000", "200000") {
+					t.Fatalf("%s must never treat distinct numeric tokens as TZ offset", otherOS)
+				}
+			}
+		}
+
+		// Proven PID reuse (different seconds, non-15m offsets, >14h/<-12h, or malformed tokens) must NOT classify as TZ offset.
+		for _, nonTZ := range []string{
+			utcBase.Add(-time.Second).Format(time.ANSIC),
+			utcBase.Add(time.Second).Format(time.ANSIC),
+			utcBase.Add(-2 * time.Minute).Format(time.ANSIC),
+			utcBase.Add(-14 * time.Minute).Format(time.ANSIC),
+			utcBase.Add(-37*time.Minute - 13*time.Second).Format(time.ANSIC),
+			utcBase.Add(-7*time.Hour - time.Second).Format(time.ANSIC),
+			utcBase.Add(-12*time.Hour - 15*time.Minute).Format(time.ANSIC),
+			utcBase.Add(14*time.Hour + 15*time.Minute).Format(time.ANSIC),
+			utcBase.Add(-25 * time.Hour).Format(time.ANSIC),
+			"Fri Jan  2 00:00:01 1970",
+			"Mon  Dec 14 07:26:20 2026",
+			"!",
+		} {
+			if ambiguousLegacyProcessCreatedOffsetForGOOS("darwin", utcTok, nonTZ) {
+				t.Fatalf("expected non-TZ token %q against %q to NOT classify as legacy TZ offset", nonTZ, utcTok)
+			}
+		}
+	})
+
+	t.Run("exact_TestReviewLiveTZ_UTC_then_Denver_and_Kathmandu", func(t *testing.T) {
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 16\n")
+		setBoot("boot-livetz-1")
+		start := time.Date(2026, 12, 14, 14, 20, 0, 0, time.UTC)
+		now := start.Add(6 * time.Minute)
+		setNow(now)
+
+		t.Setenv("TZ", "UTC")
+		selfPID, selfCreated, err := currentProcessIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadPID := 999991
+		for deadPID == selfPID || inspectProcessIdentity(deadPID, selfCreated) != processRecordDead {
+			deadPID++
+		}
+
+		// Same-boot live worker + orchestrator with lease AND supervisor.json recorded under TZ=UTC.
+		liveW := createInterruptedWorkerFixture(t, "tz-live-w", start, true)
+		_ = os.Remove(filepath.Join(liveW, "result.json"))
+		if err := writeProcessRecord(filepath.Join(liveW, "supervisor.json"), selfPID); err != nil {
+			t.Fatal(err)
+		}
+		_ = saveRecoveryRecord(liveW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "tz-live-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-livetz-1", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+
+		liveO := createInterruptedOrchestratorFixture(t, "tz-live-o", start, deadPID)
+		if err := writeProcessRecord(filepath.Join(liveO, "supervisor.json"), selfPID); err != nil {
+			t.Fatal(err)
+		}
+		_ = saveRecoveryRecord(liveO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "tz-live-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-livetz-1", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// 2 valid dead controls (worker + orchestrator).
+		deadW := createInterruptedWorkerFixture(t, "tz-dead-w", start, false)
+		writeDeadProcessFileWithToken(t, filepath.Join(deadW, "supervisor.json"), deadPID+1, selfCreated)
+		_ = saveRecoveryRecord(deadW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "tz-dead-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-livetz-0", PID: deadPID + 1, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+
+		deadO := createInterruptedOrchestratorFixture(t, "tz-dead-o", start, deadPID+2)
+		writeDeadProcessFileWithToken(t, filepath.Join(deadO, "supervisor.json"), deadPID+2, selfCreated)
+		_ = saveRecoveryRecord(deadO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "tz-dead-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-livetz-0", PID: deadPID + 2, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		var workerLaunches, orchLaunches []string
+		runLauncher = func(d, name string) error {
+			workerLaunches = append(workerLaunches, name)
+			return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			orchLaunches = append(orchLaunches, name)
+			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+		}
+
+		// Sweep 1 under TZ=UTC -> recovers ONLY the 2 dead controls!
+		repUTC, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repUTC.Recovered != 2 ||
+			strings.Join(workerLaunches, ",") != "tz-dead-w" ||
+			strings.Join(orchLaunches, ",") != "tz-dead-o" {
+			t.Fatalf("UTC sweep expected only tz-dead-w and tz-dead-o, got rep=%+v w=%v o=%v", repUTC, workerLaunches, orchLaunches)
+		}
+
+		// Switch TZ to America/Denver twice, then Asia/Kathmandu -> MUST observe 0 additional launches!
+		for i, tz := range []string{"America/Denver", "America/Denver", "Asia/Kathmandu"} {
+			t.Setenv("TZ", tz)
+			if gotPID, gotCreated, idErr := currentProcessIdentity(); idErr != nil || gotPID != selfPID || gotCreated != selfCreated {
+				t.Fatalf("TZ=%s changed currentProcessIdentity: got (%d, %q, %v), want (%d, %q)",
+					tz, gotPID, gotCreated, idErr, selfPID, selfCreated)
+			}
+			if inspectProcessIdentity(selfPID, selfCreated) != processRecordLiveNow {
+				t.Fatalf("TZ=%s failed to recognize live identity (%d, %q) as live", tz, selfPID, selfCreated)
+			}
+			setNow(now.Add(time.Duration(i+1) * time.Minute))
+			rep, err := SweepRecovery(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Recovered != 0 || len(workerLaunches) != 1 || len(orchLaunches) != 1 {
+				t.Fatalf("TZ=%s sweep #%d fired launcher for live process: rep=%+v w=%v o=%v",
+					tz, i+1, rep, workerLaunches, orchLaunches)
 			}
 		}
 	})
