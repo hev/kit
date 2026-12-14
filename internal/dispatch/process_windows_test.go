@@ -143,6 +143,8 @@ func TestWindowsProcessQueryErrorsFailClosedAsAmbiguous(t *testing.T) {
 		51003: windows.ERROR_GEN_FAILURE,
 		51004: errors.New("GetExitCodeProcess failed"),
 		51005: errors.New("GetProcessTimes failed"),
+		51007: windows.ERROR_FILE_NOT_FOUND,
+		51008: windows.ERROR_PATH_NOT_FOUND,
 	}
 	zeroTimestampPID := 51006
 	deadParamPID := 51011

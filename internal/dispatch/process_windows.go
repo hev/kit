@@ -36,10 +36,8 @@ var launch = launchSupervisor
 var errWindowsProcessExited = errors.New("process exited")
 
 func isWindowsProcessGoneError(err error) bool {
-	return errors.Is(err, os.ErrNotExist) ||
-		errors.Is(err, windows.ERROR_INVALID_PARAMETER) ||
-		errors.Is(err, errWindowsProcessExited) ||
-		(err != nil && err.Error() == "process exited")
+	return errors.Is(err, windows.ERROR_INVALID_PARAMETER) ||
+		errors.Is(err, errWindowsProcessExited)
 }
 
 func processCreated(pid int) (uint64, error) {

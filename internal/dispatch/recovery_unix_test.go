@@ -4,6 +4,8 @@ package dispatch
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2299,6 +2301,461 @@ func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
 			if !exists(pf) {
 				t.Fatalf("protected file was deleted during TZ switch sweeps: %s", pf)
 			}
+		}
+	})
+}
+
+func TestSubprocessUnixQueryFailuresSentinelOnlyAndQueueSweep(t *testing.T) {
+	// Rule: on every Unix backend (Linux /proc/<pid>/stat and BSD/fallback ps),
+	// only sentinel errProcessExited (confirmed ESRCH from kill(pid, 0) or
+	// governed zombie state) classifies a process as gone. Injected ESRCH,
+	// ENOENT, EIO, and EPERM query failures must never leak raw errnos through
+	// any consumer, must classify live (kill == nil) and permission (kill ==
+	// EPERM) PIDs as Ambiguous (processRecordMayBeLive == true,
+	// processRecordLive == false), must keep genuinely gone PIDs and governed
+	// zombies Dead, and must never cause duplicate recovery launches or
+	// SweepQueue kills/unlinks on live child processes.
+	t.Run("sentinel_only_and_matrix_across_linux_proc_and_bsd_ps", func(t *testing.T) {
+		for _, rawErr := range []error{
+			syscall.ESRCH,
+			syscall.ENOENT, os.ErrNotExist, &os.PathError{Op: "open", Path: "/proc/1/stat", Err: syscall.ENOENT},
+			syscall.EIO,
+			syscall.EPERM, os.ErrPermission,
+			errors.New("process exited"),
+		} {
+			if isUnixProcessGoneError(rawErr) {
+				t.Fatalf("isUnixProcessGoneError accepted non-sentinel error %T (%v)", rawErr, rawErr)
+			}
+		}
+		if !isUnixProcessGoneError(errProcessExited) || !isUnixProcessGoneError(fmt.Errorf("wrapped: %w", errProcessExited)) {
+			t.Fatal("isUnixProcessGoneError rejected sentinel errProcessExited")
+		}
+
+		origGOOS := processIdentityGOOS
+		origKill := unixKillProbe
+		origLinuxRead := linuxReadProcStat
+		origPS := psLstartOutput
+		t.Cleanup(func() {
+			processIdentityGOOS = origGOOS
+			unixKillProbe = origKill
+			linuxReadProcStat = origLinuxRead
+			psLstartOutput = origPS
+		})
+
+		childDir := t.TempDir()
+		liveChild := spawnDetachedSleeper(t, filepath.Join(childDir, "harness.json"))
+		liveChildPID := liveChild.cmd.Process.Pid
+
+		exitedCmd := exec.Command("/bin/sh", "-c", "exit 0")
+		if err := exitedCmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		gonePID := exitedCmd.Process.Pid
+		_ = exitedCmd.Wait()
+		if kerr := syscall.Kill(gonePID, 0); !errors.Is(kerr, syscall.ESRCH) {
+			gonePID = 99991
+			for gonePID == os.Getpid() || gonePID == liveChildPID || !errors.Is(syscall.Kill(gonePID, 0), syscall.ESRCH) {
+				gonePID--
+			}
+		}
+		permPID := gonePID - 20
+		for permPID == os.Getpid() || permPID == liveChildPID || !errors.Is(syscall.Kill(permPID, 0), syscall.ESRCH) {
+			permPID--
+		}
+
+		assertNoErrnoLeak := func(label string, qerr error) {
+			t.Helper()
+			if qerr == nil {
+				t.Fatalf("%s: expected non-nil error", label)
+			}
+			for _, target := range []error{
+				errProcessExited,
+				syscall.ESRCH,
+				syscall.ENOENT, os.ErrNotExist,
+				syscall.EIO,
+				syscall.EPERM, os.ErrPermission,
+			} {
+				if errors.Is(qerr, target) {
+					t.Fatalf("%s: error %v leaked target %v", label, qerr, target)
+				}
+			}
+		}
+
+		injectedErrs := []struct {
+			name string
+			err  error
+		}{
+			{"ESRCH", syscall.ESRCH},
+			{"ENOENT", syscall.ENOENT},
+			{"PathError_ENOENT", &os.PathError{Op: "open", Path: "/proc/stat", Err: syscall.ENOENT}},
+			{"EIO", syscall.EIO},
+			{"EPERM", syscall.EPERM},
+		}
+
+		backends := []struct {
+			goos string
+			tok  string
+		}{
+			{"linux", "987654321"},
+			{"freebsd", "utc:2026-12-14T16:00:00Z"},
+		}
+
+		for _, b := range backends {
+			processIdentityGOOS = b.goos
+			probeDir := t.TempDir()
+			liveSelfFile := filepath.Join(probeDir, "self.json")
+			liveChildFile := filepath.Join(probeDir, "child.json")
+			permFile := filepath.Join(probeDir, "perm.json")
+			goneFile := filepath.Join(probeDir, "gone.json")
+			writeDeadProcessFileWithToken(t, liveSelfFile, os.Getpid(), b.tok)
+			writeDeadProcessFileWithToken(t, liveChildFile, liveChildPID, b.tok)
+			writeDeadProcessFileWithToken(t, permFile, permPID, b.tok)
+			writeDeadProcessFileWithToken(t, goneFile, gonePID, b.tok)
+
+			for _, inj := range injectedErrs {
+				unixKillProbe = func(pid int, sig syscall.Signal) error {
+					if pid == permPID {
+						return syscall.EPERM
+					}
+					return origKill(pid, sig)
+				}
+				linuxReadProcStat = func(int) ([]byte, error) { return nil, inj.err }
+				psLstartOutput = func(context.Context, int) ([]byte, error) { return nil, inj.err }
+
+				// Live (self + child) -> Ambiguous, MayBeLive=true, Live=false, no errno leak.
+				for _, tc := range []struct {
+					label string
+					pid   int
+					file  string
+				}{
+					{"self", os.Getpid(), liveSelfFile},
+					{"child", liveChildPID, liveChildFile},
+				} {
+					_, perr := processIdentity(tc.pid)
+					assertNoErrnoLeak(b.goos+"/"+inj.name+"/"+tc.label, perr)
+					if got := inspectProcessIdentity(tc.pid, b.tok); got != processRecordAmbiguous {
+						t.Fatalf("%s/%s/%s: inspectProcessIdentity=%v, want Ambiguous", b.goos, inj.name, tc.label, got)
+					}
+					if !processRecordMayBeLive(tc.file) || processRecordLive(tc.file) || !processRecordBlocksLaunch(tc.file) || !processRecordUnknownOrMalformed(tc.file) {
+						t.Fatalf("%s/%s/%s: unexpected predicates mayBeLive=%v live=%v", b.goos, inj.name, tc.label, processRecordMayBeLive(tc.file), processRecordLive(tc.file))
+					}
+				}
+
+				// Permission (EPERM) -> Ambiguous, MayBeLive=true, Live=false, no errno leak.
+				_, pperr := processIdentity(permPID)
+				assertNoErrnoLeak(b.goos+"/"+inj.name+"/perm", pperr)
+				if got := inspectProcessIdentity(permPID, b.tok); got != processRecordAmbiguous {
+					t.Fatalf("%s/%s/perm: inspectProcessIdentity=%v, want Ambiguous", b.goos, inj.name, got)
+				}
+				if !processRecordMayBeLive(permFile) || processRecordLive(permFile) {
+					t.Fatalf("%s/%s/perm: unexpected predicates mayBeLive=%v live=%v", b.goos, inj.name, processRecordMayBeLive(permFile), processRecordLive(permFile))
+				}
+
+				// Genuinely gone (ESRCH) -> errProcessExited sentinel, Dead, MayBeLive=false.
+				_, gperr := processIdentity(gonePID)
+				if !errors.Is(gperr, errProcessExited) {
+					t.Fatalf("%s/%s/gone: processIdentity err=%v, want sentinel errProcessExited", b.goos, inj.name, gperr)
+				}
+				if got := inspectProcessIdentity(gonePID, b.tok); got != processRecordDead {
+					t.Fatalf("%s/%s/gone: inspectProcessIdentity=%v, want Dead", b.goos, inj.name, got)
+				}
+				if processRecordMayBeLive(goneFile) || processRecordLive(goneFile) {
+					t.Fatalf("%s/%s/gone: genuinely gone PID treated as live/mayBeLive", b.goos, inj.name)
+				}
+			}
+
+			// Also verify empty ps output while PID is present/EPERM fails closed as Ambiguous rather than Dead.
+			if b.goos == "freebsd" {
+				linuxReadProcStat = origLinuxRead
+				psLstartOutput = func(context.Context, int) ([]byte, error) { return []byte("   \n"), nil }
+				if got := inspectProcessIdentity(os.Getpid(), b.tok); got != processRecordAmbiguous {
+					t.Fatalf("empty ps output on live PID: got %v, want Ambiguous", got)
+				}
+				if got := inspectProcessIdentity(permPID, b.tok); got != processRecordAmbiguous {
+					t.Fatalf("empty ps output on EPERM PID: got %v, want Ambiguous", got)
+				}
+				if got := inspectProcessIdentity(gonePID, b.tok); got != processRecordDead {
+					t.Fatalf("empty ps output on gone PID: got %v, want Dead", got)
+				}
+			}
+		}
+	})
+
+	t.Run("child_query_sweep_across_recovery_queue_and_died", func(t *testing.T) {
+		for _, inj := range []struct {
+			name string
+			err  error
+		}{
+			{"ESRCH", syscall.ESRCH},
+			{"ENOENT", syscall.ENOENT},
+			{"EIO", syscall.EIO},
+			{"EPERM", syscall.EPERM},
+		} {
+			t.Run(inj.name, func(t *testing.T) {
+				setNow, setBoot := setupRecoveryEnv(t, "cap = 32\n")
+				setBoot("boot-unix-qfail-1")
+				start := time.Date(2026, 12, 14, 16, 25, 0, 0, time.UTC)
+				now := start.Add(2 * time.Minute)
+				setNow(now)
+
+				origKill := unixKillProbe
+				origLinuxRead := linuxReadProcStat
+				origPS := psLstartOutput
+				t.Cleanup(func() {
+					unixKillProbe = origKill
+					linuxReadProcStat = origLinuxRead
+					psLstartOutput = origPS
+				})
+
+				selfPID, selfCreated, err := currentProcessIdentity()
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				scratch := t.TempDir()
+				liveSupChild := spawnDetachedSleeper(t, filepath.Join(scratch, "sup.json"))
+				liveSupPID := liveSupChild.cmd.Process.Pid
+				liveSupTok, err := processIdentity(liveSupPID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				liveHarChild := spawnDetachedSleeper(t, filepath.Join(scratch, "har.json"))
+				liveHarPID := liveHarChild.cmd.Process.Pid
+				liveHarTok, err := processIdentity(liveHarPID)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				deadPID := 99991
+				for deadPID == selfPID || deadPID == liveSupPID || deadPID == liveHarPID || !errors.Is(syscall.Kill(deadPID, 0), syscall.ESRCH) {
+					deadPID--
+				}
+				permPID := deadPID - 40
+				for permPID == selfPID || permPID == liveSupPID || permPID == liveHarPID || !errors.Is(syscall.Kill(permPID, 0), syscall.ESRCH) {
+					permPID--
+				}
+
+				liveSelfO := createInterruptedOrchestratorFixture(t, "uqf-self-o", start, deadPID-1)
+				liveChildO := createInterruptedOrchestratorFixture(t, "uqf-child-o", start, deadPID-2)
+				permO := createInterruptedOrchestratorFixture(t, "uqf-perm-o", start, deadPID-3)
+				deadO := createInterruptedOrchestratorFixture(t, "uqf-dead-o", start, deadPID-4)
+
+				// 1. Live selfPID lease-only worker & orchestrator.
+				liveSelfW := createInterruptedWorkerFixture(t, "uqf-self-w", start, true)
+				_ = os.Remove(filepath.Join(liveSelfW, "result.json"))
+				_ = os.Remove(filepath.Join(liveSelfW, "supervisor.json"))
+				_ = saveRecoveryRecord(liveSelfW, &RecoveryRecord{
+					Version: 1, Kind: "run", Name: "uqf-self-w", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-unix-qfail-1", PID: selfPID, Created: selfCreated,
+						AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+					},
+				})
+				_ = os.Remove(filepath.Join(liveSelfO, "supervisor.json"))
+				_ = saveRecoveryRecord(liveSelfO, &RecoveryRecord{
+					Version: 1, Kind: "orch", Name: "uqf-self-o", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-unix-qfail-1", PID: selfPID, Created: selfCreated,
+						AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+					},
+				})
+
+				// 2. Live child supervisor + live child harness worker & orchestrator.
+				liveChildW := createInterruptedWorkerFixture(t, "uqf-child-w", start, true)
+				_ = os.Remove(filepath.Join(liveChildW, "result.json"))
+				writeDeadProcessFileWithToken(t, filepath.Join(liveChildW, "supervisor.json"), liveSupPID, liveSupTok)
+				writeDeadProcessFileWithToken(t, filepath.Join(liveChildW, "harness.json"), liveHarPID, liveHarTok)
+				_ = saveRecoveryRecord(liveChildW, &RecoveryRecord{
+					Version: 1, Kind: "run", Name: "uqf-child-w", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-unix-qfail-1", PID: liveSupPID, Created: liveSupTok,
+						AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+					},
+				})
+				writeDeadProcessFileWithToken(t, filepath.Join(liveChildO, "supervisor.json"), liveSupPID, liveSupTok)
+				writeDeadProcessFileWithToken(t, filepath.Join(liveChildO, "harness.json"), liveHarPID, liveHarTok)
+				_ = saveRecoveryRecord(liveChildO, &RecoveryRecord{
+					Version: 1, Kind: "orch", Name: "uqf-child-o", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-unix-qfail-1", PID: liveSupPID, Created: liveSupTok,
+						AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+					},
+				})
+
+				// 3. Dead-supervisor worker whose harness.json is a live child encountering query failure -> SweepQueue MUST NOT unlink or kill!
+				liveHarOnlyW := createInterruptedWorkerFixture(t, "uqf-haronly-w", start, false)
+				writeDeadProcessFileWithToken(t, filepath.Join(liveHarOnlyW, "supervisor.json"), deadPID-5, selfCreated)
+				writeDeadProcessFileWithToken(t, filepath.Join(liveHarOnlyW, "harness.json"), liveHarPID, liveHarTok)
+				_ = saveRecoveryRecord(liveHarOnlyW, &RecoveryRecord{
+					Version: 1, Kind: "run", Name: "uqf-haronly-w", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-unix-qfail-0", PID: deadPID - 5, Created: selfCreated,
+						AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+					},
+				})
+
+				// 4. Permission (EPERM) worker & orchestrator -> 0 launches.
+				permW := createInterruptedWorkerFixture(t, "uqf-perm-w", start, true)
+				_ = os.Remove(filepath.Join(permW, "result.json"))
+				writeDeadProcessFileWithToken(t, filepath.Join(permW, "supervisor.json"), permPID, selfCreated)
+				_ = saveRecoveryRecord(permW, &RecoveryRecord{
+					Version: 1, Kind: "run", Name: "uqf-perm-w", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-unix-qfail-0", PID: permPID, Created: selfCreated,
+						AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+					},
+				})
+				writeDeadProcessFileWithToken(t, filepath.Join(permO, "supervisor.json"), permPID, selfCreated)
+				_ = saveRecoveryRecord(permO, &RecoveryRecord{
+					Version: 1, Kind: "orch", Name: "uqf-perm-o", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-unix-qfail-0", PID: permPID, Created: selfCreated,
+						AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+					},
+				})
+
+				// 5. Positive genuinely gone controls + stale dead harness.json.
+				deadW := createInterruptedWorkerFixture(t, "uqf-dead-w", start, false)
+				writeDeadProcessFileWithToken(t, filepath.Join(deadW, "supervisor.json"), deadPID, selfCreated)
+				_ = saveRecoveryRecord(deadW, &RecoveryRecord{
+					Version: 1, Kind: "run", Name: "uqf-dead-w", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-unix-qfail-0", PID: deadPID, Created: selfCreated,
+						AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+					},
+				})
+				writeDeadProcessFileWithToken(t, filepath.Join(deadO, "supervisor.json"), deadPID-4, selfCreated)
+				_ = saveRecoveryRecord(deadO, &RecoveryRecord{
+					Version: 1, Kind: "orch", Name: "uqf-dead-o", Status: "active", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-unix-qfail-0", PID: deadPID - 4, Created: selfCreated,
+						AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+					},
+				})
+				staleDeadHarW := createInterruptedWorkerFixture(t, "uqf-deadhar-w", start, false)
+				_ = WriteJSON(filepath.Join(staleDeadHarW, "result.json"), Result{Start: start, End: start.Add(time.Minute), ExitCode: 0})
+				writeDeadProcessFileWithToken(t, filepath.Join(staleDeadHarW, "harness.json"), deadPID-6, selfCreated)
+
+				if err := os.MkdirAll(filepath.Join(Root(), ".queue"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				unixKillProbe = func(pid int, sig syscall.Signal) error {
+					if pid == permPID {
+						return syscall.EPERM
+					}
+					return origKill(pid, sig)
+				}
+				var workerLaunches, orchLaunches []string
+				runLauncher = func(d, name string) error {
+					workerLaunches = append(workerLaunches, name)
+					writeDeadProcessFileWithToken(t, filepath.Join(d, "supervisor.json"), selfPID, selfCreated)
+					return nil
+				}
+				recoveryOrchestratorLauncher = func(name string) error {
+					orchLaunches = append(orchLaunches, name)
+					writeDeadProcessFileWithToken(t, filepath.Join(OrchestratorDir(name), "supervisor.json"), selfPID, selfCreated)
+					return nil
+				}
+
+				failSelf := true
+				linuxReadProcStat = func(pid int) ([]byte, error) {
+					if pid == selfPID && !failSelf {
+						return origLinuxRead(pid)
+					}
+					return nil, inj.err
+				}
+				psLstartOutput = func(ctx context.Context, pid int) ([]byte, error) {
+					if pid == selfPID && !failSelf {
+						return origPS(ctx, pid)
+					}
+					return nil, inj.err
+				}
+
+				// Case A: Global failure (including selfPID!) with dead controls temporarily disabled -> SweepRecovery returns err==nil and 0 launches for uqf-self-w, uqf-self-o, uqf-child-w, uqf-child-o, uqf-perm-w, uqf-perm-o!
+				if _, cerr := ControlItemRecovery("uqf-dead-w", true, false, "pause dead worker for global-self check"); cerr != nil {
+					t.Fatal(cerr)
+				}
+				if _, cerr := ControlItemRecovery("o-uqf-dead-o", true, false, "pause dead orch for global-self check"); cerr != nil {
+					t.Fatal(cerr)
+				}
+				repGlobal, err := SweepRecovery(context.Background())
+				if err != nil || repGlobal.Recovered != 0 || len(workerLaunches) != 0 || len(orchLaunches) != 0 {
+					t.Fatalf("%s: global query failure (including selfPID) launched live item: err=%v rep=%+v w=%v o=%v",
+						inj.name, err, repGlobal, workerLaunches, orchLaunches)
+				}
+				if err := SweepQueue(); err != nil {
+					t.Fatal(err)
+				}
+				if !exists(filepath.Join(liveHarOnlyW, "harness.json")) || !exists(filepath.Join(liveChildW, "harness.json")) {
+					t.Fatalf("%s: SweepQueue unlinked live child harness.json under global query failure", inj.name)
+				}
+				if exists(filepath.Join(staleDeadHarW, "harness.json")) {
+					t.Fatalf("%s: SweepQueue failed to unlink genuinely gone harness.json under global query failure", inj.name)
+				}
+
+				// Case B: Re-enable dead controls and allow sweeper selfPID to reserve admission.json while EVERY target PID (liveSupPID, liveHarPID, permPID, deadPID, deadPID-4, deadPID-5, deadPID-6) fails query with inj.err!
+				failSelf = false
+				writeDeadProcessFileWithToken(t, filepath.Join(staleDeadHarW, "harness.json"), deadPID-6, selfCreated)
+				if _, cerr := ControlItemRecovery("uqf-dead-w", false, false, ""); cerr != nil {
+					t.Fatal(cerr)
+				}
+				if _, cerr := ControlItemRecovery("o-uqf-dead-o", false, false, ""); cerr != nil {
+					t.Fatal(cerr)
+				}
+
+				if err := sweepDiedRuns(context.Background(), start.Add(-time.Minute), func(context.Context, []string, Meta, Result) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+				rep1, err := SweepRecovery(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := SweepQueue(); err != nil {
+					t.Fatal(err)
+				}
+				var diedNotices []string
+				if err := sweepDiedRuns(context.Background(), now, func(_ context.Context, _ []string, m Meta, _ Result) error {
+					diedNotices = append(diedNotices, m.Name)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				setNow(now.Add(2 * time.Minute))
+				rep2, err := SweepRecovery(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if rep1.Recovered != 2 || rep2.Recovered != 0 ||
+					strings.Join(workerLaunches, ",") != "uqf-dead-w" ||
+					strings.Join(orchLaunches, ",") != "uqf-dead-o" {
+					t.Fatalf("%s: expected ONLY dead controls to recover once, got rep1=%+v rep2=%+v w=%v o=%v",
+						inj.name, rep1, rep2, workerLaunches, orchLaunches)
+				}
+				if len(diedNotices) != 0 {
+					t.Fatalf("%s: unexpected died notices: %v", inj.name, diedNotices)
+				}
+				for _, childPID := range []int{liveSupPID, liveHarPID} {
+					if kerr := origKill(childPID, 0); kerr != nil {
+						t.Fatalf("%s: live child PID %d was killed: %v", inj.name, childPID, kerr)
+					}
+				}
+				for _, keepPath := range []string{
+					filepath.Join(liveChildW, "supervisor.json"),
+					filepath.Join(liveChildW, "harness.json"),
+					filepath.Join(liveChildO, "supervisor.json"),
+					filepath.Join(liveChildO, "harness.json"),
+					filepath.Join(liveHarOnlyW, "harness.json"),
+				} {
+					if !exists(keepPath) {
+						t.Fatalf("%s: protected process record deleted: %s", inj.name, keepPath)
+					}
+				}
+				if exists(filepath.Join(staleDeadHarW, "harness.json")) {
+					t.Fatalf("%s: SweepQueue failed to unlink genuinely gone harness.json", inj.name)
+				}
+			})
 		}
 	})
 }

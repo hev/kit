@@ -19,11 +19,24 @@ import (
 
 var errProcessExited = errors.New("process exited")
 
+var (
+	unixKillProbe     = syscall.Kill
+	linuxReadProcStat = func(pid int) ([]byte, error) {
+		return os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	}
+	psLstartOutput = func(ctx context.Context, pid int) ([]byte, error) {
+		cmd := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=")
+		cmd.Env = utcLocaleEnv(cmd.Env)
+		return cmd.Output()
+	}
+)
+
+// isUnixProcessGoneError reports whether err carries the explicit sentinel
+// confirming a process is positively gone (verified absent via kill(pid, 0) ==
+// ESRCH or confirmed zombie state). Raw syscall errnos (ESRCH, ENOENT, EIO,
+// EPERM) and os.ErrNotExist never qualify on their own.
 func isUnixProcessGoneError(err error) bool {
-	return errors.Is(err, os.ErrNotExist) ||
-		errors.Is(err, syscall.ESRCH) ||
-		errors.Is(err, errProcessExited) ||
-		(err != nil && err.Error() == "process exited")
+	return errors.Is(err, errProcessExited)
 }
 
 func setupChild(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
@@ -62,15 +75,22 @@ func utcLocaleEnv(env []string) []string {
 }
 
 func psTaggedUTCIdentityContext(ctx context.Context, pid int) (string, error) {
-	cmd := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=")
-	cmd.Env = utcLocaleEnv(cmd.Env)
-	out, err := cmd.Output()
+	if !validProcessPID(pid) {
+		return "", fmt.Errorf("out-of-range PID %d", pid)
+	}
+	out, err := psLstartOutput(ctx, pid)
 	if err != nil {
-		return "", err
+		if ctx.Err() == nil && errors.Is(probeProcessSignalZero(pid), syscall.ESRCH) {
+			return "", errProcessExited
+		}
+		return "", fmt.Errorf("ps lstart query for pid %d failed: %s", pid, err.Error())
 	}
 	raw := strings.TrimSpace(string(out))
 	if raw == "" {
-		return "", errProcessExited
+		if errors.Is(probeProcessSignalZero(pid), syscall.ESRCH) {
+			return "", errProcessExited
+		}
+		return "", fmt.Errorf("ps lstart returned empty output while pid %d is still present", pid)
 	}
 	tUTC, _, ok := parseCanonicalLstartProcessCreatedToken(raw)
 	if !ok {
@@ -110,9 +130,6 @@ func processIdentityContext(ctx context.Context, pid int) (string, error) {
 	if runtime.GOOS == "linux" {
 		_, alive, err := linuxProcessStat(pid)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return "", errProcessExited
-			}
 			return "", err
 		}
 		if !alive {
@@ -123,13 +140,24 @@ func processIdentityContext(ctx context.Context, pid int) (string, error) {
 }
 
 func linuxProcessStat(pid int) (identity string, alive bool, err error) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return "", false, err
+	if !validProcessPID(pid) {
+		return "", false, fmt.Errorf("out-of-range Linux PID %d", pid)
 	}
-	fields := strings.Fields(string(data)[strings.LastIndex(string(data), ")")+1:])
-	if len(fields) < 20 {
-		return "", false, fmt.Errorf("invalid process stat")
+	data, err := linuxReadProcStat(pid)
+	if err != nil {
+		if errors.Is(probeProcessSignalZero(pid), syscall.ESRCH) {
+			return "", false, errProcessExited
+		}
+		return "", false, fmt.Errorf("linux /proc/%d/stat query failed: %s", pid, err.Error())
+	}
+	raw := string(data)
+	closeIdx := strings.LastIndexByte(raw, ')')
+	if closeIdx < 0 {
+		return "", false, fmt.Errorf("invalid process stat for pid %d", pid)
+	}
+	fields := strings.Fields(raw[closeIdx+1:])
+	if len(fields) < 20 || !validDecimalProcessCreatedToken(fields[19]) {
+		return "", false, fmt.Errorf("invalid process stat for pid %d", pid)
 	}
 	return fields[19], fields[0] != "Z" && fields[0] != "X", nil
 }
@@ -152,7 +180,7 @@ func liveProcessRecordContext(ctx context.Context, path string) (pidRecord, bool
 		return p, false
 	}
 	identity, err := processIdentityContext(ctx, p.PID)
-	return p, err == nil && isAuthoritativeProcessCreatedToken(identity) && processCreatedTokensEqual(identity, p.Created) && syscall.Kill(p.PID, 0) == nil
+	return p, err == nil && isAuthoritativeProcessCreatedToken(identity) && processCreatedTokensEqual(identity, p.Created) && probeProcessSignalZero(p.PID) == nil
 }
 
 func processRecordLive(path string) bool {
@@ -414,9 +442,6 @@ func inspectProcessIdentity(pid int, createdToken string) processRecordState {
 		if isUnixProcessGoneError(err) {
 			return processRecordDead
 		}
-		if kerr := syscall.Kill(pid, 0); errors.Is(kerr, syscall.ESRCH) {
-			return processRecordDead
-		}
 		return processRecordAmbiguous
 	}
 	switch classifyObservedProcessIdentity(identity, createdCanon) {
@@ -425,12 +450,12 @@ func inspectProcessIdentity(pid int, createdToken string) processRecordState {
 	case processRecordDead:
 		return processRecordDead
 	case processRecordAmbiguous:
-		if kerr := syscall.Kill(pid, 0); errors.Is(kerr, syscall.ESRCH) {
+		if kerr := probeProcessSignalZero(pid); errors.Is(kerr, syscall.ESRCH) {
 			return processRecordDead
 		}
 		return processRecordAmbiguous
 	case processRecordLiveNow:
-		kerr := syscall.Kill(pid, 0)
+		kerr := probeProcessSignalZero(pid)
 		if kerr == nil {
 			return processRecordLiveNow
 		}

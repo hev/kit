@@ -14,8 +14,15 @@ const darwinKernelNative = true
 
 var (
 	darwinSysctlKinfoProcSlice = unix.SysctlKinfoProcSlice
-	darwinKillProbe            = syscall.Kill
+	darwinKillProbe            = func(pid int, sig syscall.Signal) error { return unixKillProbe(pid, sig) }
 )
+
+func probeProcessSignalZero(pid int) error {
+	if !validProcessPID(pid) {
+		return syscall.EINVAL
+	}
+	return darwinKillProbe(pid, 0)
+}
 
 func darwinKernelProcessStat(pid int) (identity string, alive bool, err error) {
 	if !validProcessPID(pid) {
@@ -23,13 +30,13 @@ func darwinKernelProcessStat(pid int) (identity string, alive bool, err error) {
 	}
 	procs, err := darwinSysctlKinfoProcSlice("kern.proc.pid", pid)
 	if err != nil {
-		if errors.Is(err, unix.ESRCH) && errors.Is(darwinKillProbe(pid, 0), syscall.ESRCH) {
+		if errors.Is(probeProcessSignalZero(pid), syscall.ESRCH) {
 			return "", false, errProcessExited
 		}
-		return "", false, err
+		return "", false, fmt.Errorf("Darwin sysctl kern.proc.pid %d query failed: %s", pid, err.Error())
 	}
 	if len(procs) == 0 {
-		if errors.Is(darwinKillProbe(pid, 0), syscall.ESRCH) {
+		if errors.Is(probeProcessSignalZero(pid), syscall.ESRCH) {
 			return "", false, errProcessExited
 		}
 		return "", false, fmt.Errorf("Darwin sysctl returned empty result while pid %d is still present", pid)
@@ -44,14 +51,21 @@ func darwinKernelProcessStat(pid int) (identity string, alive bool, err error) {
 	if info.Proc.P_stat == 0 {
 		return "", false, fmt.Errorf("Darwin sysctl invalid stat 0 for pid %d", pid)
 	}
+	const darwinSZOMB = 5
 	start := info.Proc.P_starttime
 	if start.Sec <= 0 || start.Usec < 0 || start.Usec >= 1000000 {
+		if info.Proc.P_stat == darwinSZOMB {
+			return "", false, errProcessExited
+		}
 		return "", false, fmt.Errorf("missing Darwin process creation identity")
 	}
 	id, ok := formatTaggedUTCProcessIdentityMicro(int64(start.Sec), int64(start.Usec))
 	if !ok {
+		if info.Proc.P_stat == darwinSZOMB {
+			return "", false, errProcessExited
+		}
 		return "", false, fmt.Errorf("invalid Darwin process creation identity")
 	}
 	// P_stat == 5 is SZOMB on Darwin: positively confirmed exited zombie.
-	return id, info.Proc.P_stat != 5, nil
+	return id, info.Proc.P_stat != darwinSZOMB, nil
 }

@@ -139,8 +139,12 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      macOS/BSD PID regardless of apparent offset, POSIX `TZ` seconds, weekday, or
      timezone, a mixed whole-second vs microsecond tagged `utc:...` comparison in
      the same UTC second, Windows `ERROR_ACCESS_DENIED` on a `hev` image, or any
-     unexpected kernel / Win32 process-query failure that does not positively
-     establish process exit), or malformed (including malformed `utc:...` tags,
+     unexpected kernel / Win32 process-query failure — including Darwin `sysctl`
+     `ESRCH` / `ENOENT` / `EIO` / `EPERM`, Linux `/proc/<pid>/stat` read errors,
+     or BSD `ps` failures when `kill(pid, 0)` still reports present or `EPERM`;
+     only the explicit `errProcessExited` sentinel from a confirmed `ESRCH`
+     kernel probe or governed zombie state counts as gone), or malformed
+     (including malformed `utc:...` tags,
      noncanonical spacing, mismatched calendar weekday, localized/12-hour/zoned
      untagged strings, or any token outside the host OS's accepted format),
      recovery fails closed and refuses to launch, clear `recovery.json`, or reap
