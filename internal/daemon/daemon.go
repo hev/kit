@@ -100,6 +100,7 @@ var ErrRestart = errors.New("hevd: restarting onto another build")
 
 // Run continuously indexes local transcripts until interrupted.
 func Run(ctx context.Context) error {
+	observations := &daemonMetrics{started: time.Now()}
 	if err := platformops.RequireTraceWrites(); err != nil {
 		return err
 	}
@@ -205,8 +206,8 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	defer stopServices()
-	defer startMetrics(ctx, configuredMetrics, cache, clusterSvc, membership, cronRunner, configuredCron, logger)()
-	return runCapture(ctx, cfg, home, primary, primaryErr, cache.ResolveAs, logger)
+	defer observations.startMetrics(ctx, configuredMetrics, cache, clusterSvc, membership, cronRunner, configuredCron, logger)()
+	return observations.runCapture(ctx, cfg, home, primary, primaryErr, cache.ResolveAs, logger)
 }
 
 // firstScanGate is nil unless `hev up` manages the stack: a hosted daemon has
@@ -283,8 +284,15 @@ func waitHealthy(ctx context.Context, healthy func() error, every, timeout time.
 }
 
 // kitNotice is what `hev d status` says about hosted capture.
-func kitNotice(d *kitcapture.Drainer, o *kitcapture.Outbox) string {
-	pending, _ := o.Pending()
+func (m *daemonMetrics) kitNotice(d *kitcapture.Drainer, o *kitcapture.Outbox) string {
+	pending, pendingErr := o.Pending()
+	m.mu.Lock()
+	m.backlog = nil
+	if pendingErr == nil {
+		n := len(pending)
+		m.backlog = &n
+	}
+	m.mu.Unlock()
 	_, err := d.Last()
 	var notes []string
 	switch {

@@ -130,7 +130,7 @@ func TestSignedInCaptureStartupRedactsLocalPaths(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := runCapture(ctx, cfg, filepath.Dir(filepath.Dir(path)), primary, nil, nil, logger); err != nil {
+	if err := new(daemonMetrics).runCapture(ctx, cfg, filepath.Dir(filepath.Dir(path)), primary, nil, nil, logger); err != nil {
 		t.Fatal(err)
 	}
 	out := log.String()

@@ -116,6 +116,7 @@ type QuotaRow struct {
 // fetch, which serializes that provider's misses.
 type pstate struct {
 	fetch       chan struct{}
+	batches     int
 	hits        int
 	misses      int
 	requests    int
@@ -142,14 +143,15 @@ type Cache struct {
 	providers []Provider
 	state     map[string]*pstate
 	// quotaMu serializes quota checks; the fields below it are guarded by mu.
-	quotaMu        sync.Mutex
-	quota          []QuotaRow
-	quotaFlat      string
-	quotaAt        time.Time
-	notifyError    string
-	quotaError     string
-	quotaSuccessAt time.Time
-	monitorEvery   time.Duration
+	quotaMu         sync.Mutex
+	designatedMeter *MeterReading
+	quota           []QuotaRow
+	quotaFlat       string
+	quotaAt         time.Time
+	notifyError     string
+	quotaError      string
+	quotaSuccessAt  time.Time
+	monitorEvery    time.Duration
 }
 
 // quotaEvery bounds how often status may ask op for the account's quota.
@@ -377,6 +379,7 @@ func (c *Cache) resolveGroup(ctx context.Context, caller string, p Provider, ref
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if n > 0 {
+		ps.batches++
 		c.reads = append(c.reads, now)
 		ps.reads = append(ps.reads, now)
 	}
@@ -673,6 +676,7 @@ func (c *Cache) Status(ctx context.Context) Status {
 			}
 		}
 	}
+	var observed *MeterReading
 	kind, outcome := "ratelimit", "error"
 	c.quotaAt = now
 	c.quotaError = "meter command failed (unsupported CLI or provider error)"
@@ -697,6 +701,7 @@ func (c *Cache) Status(ctx context.Context) Status {
 			v, _ := json.Marshal(safe)
 			c.quotaFlat = string(v)
 			c.quota = quotaRows(raw, now)
+			observed = &MeterReading{CheckedAt: now, Quota: c.quota}
 			c.quotaSuccessAt = now
 			c.quotaError = ""
 			if len(c.quota) == 0 {
@@ -708,7 +713,7 @@ func (c *Cache) Status(ctx context.Context) Status {
 		c.quotaError = settleErr.Error()
 	}
 	c.mu.Unlock()
-	c.saveMeter()
+	c.saveMeter(observed, fingerprint(token))
 	LogReadProvider(now, "op", "hev secrets status", kind, nil, outcome)
 	return c.withQuota(s)
 }

@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/hev/kit/internal/cluster"
 	"github.com/hev/kit/internal/dispatch"
@@ -24,7 +25,9 @@ type Sources struct {
 	ClusterEnabled   bool
 	Members          func(context.Context) []cluster.Member
 	PlacementMembers func(context.Context) []cluster.Member
-	SecretsStatus    func() *secrets.Status
+	SecretsStatus    func() *secrets.MetricsSnapshot
+	Host             func() HostSnapshot
+	Now              func() time.Time
 	Orchestrators    func() ([]dispatch.OrchestratorState, error)
 	CronFailing      func(context.Context) (int, error)
 }
@@ -77,12 +80,12 @@ func Collect(ctx context.Context, cfg Config, src Sources) []Sample {
 
 	// Cluster-wide gauges (gated by optional placement witness election).
 	if src.Members != nil {
-		placementMembers := src.Members(ctx)
+		members := src.Members(ctx)
+		placementMembers := members
 		if src.PlacementMembers != nil {
 			placementMembers = src.PlacementMembers(ctx)
 		}
 		if EmitClusterAllowed(cfg.Placement, src.Self, src.ClusterEnabled, placementMembers) {
-			members := src.Members(ctx)
 			if len(members) > 0 {
 				sorted := slices.Clone(members)
 				sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
@@ -90,8 +93,8 @@ func Collect(ctx context.Context, cfg Config, src Sources) []Sample {
 					sorted = sorted[:maxClusterMembers]
 				}
 				refVersion := referenceVersion(sorted, localVer)
-				for _, m := range sorted {
-					if !ValidMemberName(m.Name) {
+				for i, m := range sorted {
+					if !ValidMemberName(m.Name) || (i > 0 && sorted[i-1].Name == m.Name) {
 						continue
 					}
 					tags := map[string]string{"member": m.Name, "source": "swim"}
@@ -126,16 +129,22 @@ func Collect(ctx context.Context, cfg Config, src Sources) []Sample {
 		}
 	}
 
-	// Host-local 1Password / secrets budget gauges (always local, zero op calls).
+	now := time.Now()
+	if src.Now != nil {
+		now = src.Now()
+	}
+	tags := map[string]string{"member": self}
+	local := func(name string, v float64) {
+		if v >= 0 {
+			add(name, tags, v)
+		}
+	}
+	if src.Host != nil {
+		src.Host().collect(now, local)
+	}
 	if src.SecretsStatus != nil {
-		if st := src.SecretsStatus(); st != nil && st.Budget.Error == "" {
-			localTags := map[string]string{"member": self}
-			usedHour := max(0, st.Budget.UsedHour)
-			usedDay := max(0, st.Budget.UsedDay)
-			add(MetricSecretsOPUsedHourly, localTags, float64(usedHour))
-			add(MetricSecretsOPHourlyPct, localTags, percentage(usedHour, st.Budget.Hourly))
-			add(MetricSecretsOPUsedDaily, localTags, float64(usedDay))
-			add(MetricSecretsOPDailyPct, localTags, percentage(usedDay, st.Budget.Daily))
+		if st := src.SecretsStatus(); st != nil {
+			collectSecrets(now, st, local)
 		}
 	}
 

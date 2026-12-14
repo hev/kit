@@ -64,10 +64,14 @@ func TestRunCaptureReconcilesDispatchRecoveryOnStartupAndPeriodicTick(t *testing
 	}
 	cfg.ScanInterval = 5 * time.Millisecond
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := runCapture(ctx, cfg, home, primary, nil, nil, logger); err != nil && ctx.Err() == nil {
+	m := new(daemonMetrics)
+	if err := m.runCapture(ctx, cfg, home, primary, nil, nil, logger); err != nil && ctx.Err() == nil {
 		t.Fatal(err)
 	}
 
+	if n := m.snapshot().Recoveries; n == nil || *n != uint64(cycles) {
+		t.Fatal("did not accumulate observed recoveries")
+	}
 	rawCalls, err := os.ReadFile(receiverCalls)
 	if err != nil {
 		t.Fatal(err)
