@@ -435,7 +435,7 @@ func enrollLiveSupervisorRecovery(dir, kind, name string, start time.Time, spanI
 		rec.LastEnded = nil
 		rec.PendingKey = ""
 		rec.NextAttemptAt = time.Time{}
-		if !rec.Disabled && (rec.Status == "" || rec.Status == "deferred" || rec.Status == "held") {
+		if !rec.Disabled && (rec.Status == "" || rec.Status == "deferred" || rec.Status == "held" || rec.Status == "enabled") {
 			if rec.Attempts > 0 {
 				rec.Status = "recovered"
 			} else {
@@ -483,7 +483,7 @@ func recordRecoveryActive(dir, kind, name string, start time.Time, spanID, phase
 		rec.LastEnded = nil
 		rec.PendingKey = ""
 		rec.NextAttemptAt = time.Time{}
-		if !rec.Disabled && (rec.Status == "" || rec.Status == "deferred" || rec.Status == "held") {
+		if !rec.Disabled && (rec.Status == "" || rec.Status == "deferred" || rec.Status == "held" || rec.Status == "enabled") {
 			if rec.Attempts > 0 {
 				rec.Status = "recovered"
 			} else {
@@ -655,7 +655,7 @@ func leaseMatchesOrchestratorAttempt(lease *RecoveryLease, st OrchestratorState)
 	if !lease.AttemptStart.Equal(st.Start.UTC()) {
 		return false
 	}
-	if lease.Round > 0 && st.Rounds > 0 && lease.Round != st.Rounds {
+	if lease.Round != st.Rounds {
 		return false
 	}
 	return true
@@ -668,10 +668,13 @@ func activeLeaseMatchesOrchestrator(lease *RecoveryLease, st OrchestratorState) 
 	if !lease.AttemptStart.Equal(st.Start.UTC()) {
 		return false
 	}
-	if !lease.EnrolledLegacy && lease.Round > 0 && st.Rounds > lease.Round {
+	if !lease.EnrolledLegacy && (st.Rounds > lease.Round || lease.Round > st.Rounds+1) {
 		return false
 	}
-	if lease.Interrupted && lease.Round > 0 && st.Rounds > lease.Round {
+	if lease.EnrolledLegacy && st.Rounds < lease.Round {
+		return false
+	}
+	if lease.Interrupted && st.Rounds > lease.Round {
 		return false
 	}
 	return true
@@ -716,6 +719,56 @@ func workerResultMatchesMeta(m Meta, r Result) bool {
 	return true
 }
 
+func workerAttemptIdentity(m Meta, r Result, hasResult bool) (time.Time, string) {
+	start := m.Start
+	if hasResult && !r.Start.IsZero() {
+		start = r.Start
+	}
+	span := m.SpanID
+	if hasResult && r.SpanID != "" {
+		span = r.SpanID
+	}
+	return start, span
+}
+
+func preUpgradeSupervisorKey(kind string, start time.Time, span string, round int, supState processRecordState, pid int, created string) string {
+	if supState != processRecordDead || pid <= 0 || start.IsZero() {
+		return ""
+	}
+	if kind == "orch" {
+		return fmt.Sprintf("orch-sup:%s:%d:%s:%d", start.UTC().Format(time.RFC3339Nano), pid, created, round)
+	}
+	return fmt.Sprintf("run-sup:%s:%s:%d:%s", start.UTC().Format(time.RFC3339Nano), span, pid, created)
+}
+
+// validPreUpgradeSupervisor accepts a structurally valid dead supervisor.json
+// as pre-upgrade interruption evidence only when recovery.json has never
+// recorded a post-upgrade active/ended lease, completed recovery, or settled
+// disposition. Genuine pre-upgrade runs have no recovery.json yet, or only
+// pre-upgrade hold/deferral/operator-enable state (plus failed-launch backoff
+// pinned to the exact same attempt and supervisor identity).
+func validPreUpgradeSupervisor(supState processRecordState, supKey string, rec RecoveryRecord, hasRec bool) bool {
+	if supState != processRecordDead || supKey == "" {
+		return false
+	}
+	if !hasRec {
+		return true
+	}
+	if rec.Active != nil || rec.LastEnded != nil || rec.LastInterruptionKey != "" {
+		return false
+	}
+	for _, ev := range rec.Events {
+		switch ev.Action {
+		case "interrupted", "recovered", "skipped", "exhausted", "delegated":
+			return false
+		}
+	}
+	if rec.Attempts == 0 {
+		return rec.Status == "" || rec.Status == "held" || rec.Status == "deferred" || rec.Status == "enabled"
+	}
+	return rec.PendingKey != "" && rec.PendingKey == supKey && (rec.Status == "deferred" || rec.Status == "failed")
+}
+
 func activeLeaseMatchesWorker(dir string, lease *RecoveryLease, m Meta, r Result, hasResult bool) bool {
 	if !validRecoveryLeaseStruct(lease) || lease.AttemptStart.IsZero() || m.Start.IsZero() {
 		return false
@@ -724,6 +777,9 @@ func activeLeaseMatchesWorker(dir string, lease *RecoveryLease, m Meta, r Result
 		return false
 	}
 	if m.Start.UTC().After(lease.AttemptStart) {
+		return false
+	}
+	if m.Recovered > 0 && m.SpanID != "" && lease.SpanID == "" {
 		return false
 	}
 	if m.Every == "" && hasResult && !r.End.IsZero() {
@@ -744,9 +800,16 @@ func activeLeaseMatchesWorker(dir string, lease *RecoveryLease, m Meta, r Result
 	if !matchedStart && hasResult && !r.Start.IsZero() && lease.AttemptStart.Equal(r.Start.UTC()) {
 		matchedStart = true
 	}
-	if !matchedStart && m.Every != "" {
-		if schedStart := loadSchedule(dir).Start; !schedStart.IsZero() && lease.AttemptStart.Equal(schedStart.UTC()) {
+	if m.Every != "" {
+		sched := loadSchedule(dir)
+		if !matchedStart && !sched.Start.IsZero() && lease.AttemptStart.Equal(sched.Start.UTC()) {
 			matchedStart = true
+		}
+		if !lease.EnrolledLegacy && lease.Round > 0 && sched.Rounds > lease.Round+1 {
+			return false
+		}
+		if lease.Interrupted && lease.Round > 0 && sched.Rounds > lease.Round {
+			return false
 		}
 	}
 	if !matchedStart && !hasResult && !lease.AttemptStart.Before(m.Start.UTC()) && lease.SpanID != "" && lease.SpanID == m.SpanID {
@@ -767,19 +830,22 @@ func activeLeaseMatchesWorker(dir string, lease *RecoveryLease, m Meta, r Result
 }
 
 func endedLeaseMatchesFinishedWorker(lease *RecoveryLease, m Meta, r Result, hasResult bool) bool {
-	if !validRecoveryLeaseStruct(lease) || lease.AttemptStart.IsZero() || m.Start.IsZero() {
+	if !hasResult || !validRecoveryLeaseStruct(lease) || lease.AttemptStart.IsZero() || m.Start.IsZero() {
 		return false
 	}
-	if hasResult && !workerResultMatchesMeta(m, r) {
+	if !workerResultMatchesMeta(m, r) {
 		return false
 	}
-	if workerFinalAttemptSucceeded(r, hasResult) {
+	if workerFinalAttemptSucceeded(r, true) {
 		return false
 	}
 	if m.Start.UTC().After(lease.AttemptStart) {
 		return false
 	}
-	if hasResult && !r.Start.IsZero() {
+	if m.Recovered > 0 && m.SpanID != "" && lease.SpanID == "" {
+		return false
+	}
+	if !r.Start.IsZero() {
 		if !lease.AttemptStart.Equal(r.Start.UTC()) {
 			return false
 		}
@@ -790,7 +856,7 @@ func endedLeaseMatchesFinishedWorker(lease *RecoveryLease, m Meta, r Result, has
 		if m.SpanID != "" && lease.SpanID != m.SpanID {
 			return false
 		}
-		if hasResult && r.SpanID != "" && lease.SpanID != r.SpanID {
+		if r.SpanID != "" && lease.SpanID != r.SpanID {
 			return false
 		}
 	}
@@ -946,7 +1012,7 @@ func clearRecoveryEvidenceForTerminalAction(dir, reason string) {
 			return false
 		}
 		if rec.Active == nil && rec.LastEnded == nil && rec.PendingKey == "" && rec.NextAttemptAt.IsZero() &&
-			rec.Status != "held" && rec.Status != "deferred" && rec.Status != "active" {
+			rec.Status != "held" && rec.Status != "deferred" && rec.Status != "active" && rec.Status != "enabled" {
 			return false
 		}
 		rec.Active = nil
@@ -1125,7 +1191,7 @@ func rollbackRecoveryAttemptOnLaunchFailure(dir, kind, name, interruptionKey, bo
 			cur.Active = cloneRecoveryLease(snap.prev.Active)
 			cur.LastEnded = cloneRecoveryLease(snap.prev.LastEnded)
 			if cur.Attempts >= maxAttempts {
-				cur.PendingKey = ""
+				cur.PendingKey = interruptionKey
 				cur.NextAttemptAt = time.Time{}
 				if !disabled {
 					cur.Status, cur.Reason = "failed", failReason
@@ -1159,7 +1225,7 @@ func RecoverySummary(rec RecoveryRecord, ok bool) string {
 		return "disabled"
 	}
 	switch rec.Status {
-	case "", "active":
+	case "", "active", "enabled":
 		if rec.Attempts > 0 {
 			maxText := ""
 			if rec.MaxAttempts > 0 {
@@ -1337,8 +1403,11 @@ func ControlItemRecovery(target string, disable, reset bool, reason string) (Rec
 			if rec.Attempts > 0 {
 				rec.Status = "recovered"
 				rec.Reason = "recovery re-enabled by operator"
-			} else {
+			} else if rec.Active != nil {
 				rec.Status = "active"
+				rec.Reason = ""
+			} else {
+				rec.Status = "enabled"
 				rec.Reason = ""
 			}
 			appendRecoveryEvent(rec, now, "enabled", "", rec.Attempts, boot, "recovery enabled by operator")
@@ -1430,10 +1499,16 @@ func recoveryPending(dir string, r Result) bool {
 		return false
 	}
 	switch rec.Status {
-	case "deferred", "held":
-		return true
 	case "exhausted", "skipped", "failed", "disabled":
 		return false
+	case "deferred", "held":
+		if activeLeaseMatchesWorker(dir, rec.Active, m, r, true) || endedLeaseMatchesFinishedWorker(rec.LastEnded, m, r, true) || r.Interrupted {
+			return true
+		}
+		supState, supPID, supCreated := inspectProcessRecord(filepath.Join(dir, "supervisor.json"))
+		attStart, attSpan := workerAttemptIdentity(m, r, true)
+		supKey := preUpgradeSupervisorKey("run", attStart, attSpan, 0, supState, supPID, supCreated)
+		return validPreUpgradeSupervisor(supState, supKey, rec, true) && (r.Start.IsZero() || !r.DiedNoticeStart.Equal(r.Start))
 	}
 	if activeLeaseMatchesWorker(dir, rec.Active, m, r, true) && rec.Attempts < policy.Recovery.MaxAttemptsOrDefault() {
 		return true
@@ -1760,7 +1835,7 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 	rec.Kind, rec.Name, rec.MaxAttempts = "orch", name, maxAttempts
 
 	supPath := filepath.Join(dir, "supervisor.json")
-	supState, _, _ := inspectProcessRecord(supPath)
+	supState, supPID, supCreated := inspectProcessRecord(supPath)
 	if supState == processRecordLiveNow {
 		if !hasRec || rec.Active == nil {
 			phase := st.State
@@ -1782,7 +1857,7 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 			return item, nil
 		}
 		rec.Kind, rec.Name, rec.MaxAttempts = "orch", name, maxAttempts
-		supState, _, _ = inspectProcessRecord(supPath)
+		supState, supPID, supCreated = inspectProcessRecord(supPath)
 	}
 	if supState == processRecordMalformed {
 		item.Action, item.Reason = "skipped", "malformed supervisor process record; refusing duplicate launch"
@@ -1821,7 +1896,7 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 					!cur.LastEnded.UpdatedAt.IsZero() &&
 					now.Sub(cur.LastEnded.UpdatedAt) >= 0 &&
 					now.Sub(cur.LastEnded.UpdatedAt) <= sameBootShutdownWindow
-				if cur.Active == nil && (cur.LastEnded == nil || keepSameBootChildSignal) && cur.Status != "deferred" && cur.Status != "held" {
+				if cur.Active == nil && (cur.LastEnded == nil || keepSameBootChildSignal) && cur.Status != "deferred" && cur.Status != "held" && cur.Status != "enabled" {
 					return false
 				}
 				cur.Active = nil
@@ -1833,6 +1908,9 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 				if !cur.Disabled {
 					cur.Status = "skipped"
 					cur.Reason = item.Reason
+				}
+				if !keepSameBootChildSignal {
+					appendRecoveryEvent(cur, now, "skipped", "", cur.Attempts, bootID, item.Reason)
 				}
 				cur.UpdatedAt = now
 				return true
@@ -1913,8 +1991,9 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 	// Require positive evidence of a previously running supervisor: a matching
 	// active recovery lease, a cross-boot shutdown signal on a running round
 	// child within the shutdown window, or a structurally valid dead
-	// supervisor.json that has not already been settled.
-	preUpgradeSupervisor := supState == processRecordDead && (!hasRec || (rec.Status != "skipped" && rec.Status != "exhausted" && rec.Status != "delegated"))
+	// supervisor.json from an untouched pre-upgrade supervisor.
+	supKey := preUpgradeSupervisorKey("orch", st.Start, "", st.Rounds, supState, supPID, supCreated)
+	preUpgradeSupervisor := validPreUpgradeSupervisor(supState, supKey, rec, hasRec)
 	if activeLease == nil && !crossBootChildSignal && !preUpgradeSupervisor {
 		return markSkipped("not previously running")
 	}
@@ -1925,7 +2004,14 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 
 	keyRec := rec
 	keyRec.Active = activeLease
-	interruptionKey := orchestratorInterruptionKey(dir, st, keyRec, supPath)
+	if !crossBootChildSignal {
+		keyRec.LastEnded = nil
+	}
+	keySupPath := ""
+	if preUpgradeSupervisor {
+		keySupPath = supPath
+	}
+	interruptionKey := orchestratorInterruptionKey(dir, st, keyRec, keySupPath)
 	if interruptionKey != "" && interruptionKey == rec.LastInterruptionKey {
 		item.Action, item.Reason = "skipped", "interruption already recovered"
 		return item, nil
@@ -2074,7 +2160,7 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 	if err != nil {
 		return item, err
 	}
-	if processRecordBlocksLaunch(supPath) {
+	if processRecordBlocksLaunch(supPath) || processRecordBlocksLaunch(hPath) {
 		unlock()
 		item.Action, item.Reason = "skipped", "state changed before launch"
 		return item, nil
@@ -2082,6 +2168,15 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 	if exists(filepath.Join(dir, "stop")) || exists(filepath.Join(dir, "pause")) || exists(filepath.Join(dir, "handoff.json")) {
 		unlock()
 		return markSkipped("state changed before launch")
+	}
+	if latestHold, herr := CurrentRecoveryHold(now); herr != nil || latestHold != nil {
+		unlock()
+		if herr != nil {
+			item.Action, item.Reason = "skipped", "malformed recovery hold"
+			return item, nil
+		}
+		item.Action, item.Reason = "held", scrubRecoveryReason("host recovery hold: "+latestHold.Reason, dir)
+		return item, nil
 	}
 	var latestStrictSt OrchestratorState
 	latestSt, err := orchestratorState(name)
@@ -2091,6 +2186,40 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		orchestratorHalted(dir, latestSt.Start) {
 		unlock()
 		return markSkipped("state became terminal before launch")
+	}
+	if !latestSt.Start.UTC().Equal(st.Start.UTC()) || latestSt.Rounds != st.Rounds {
+		unlock()
+		item.Action, item.Reason = "skipped", "state changed before launch"
+		return item, nil
+	}
+	latestRec, hasLatestRec, latestRecErr := loadRecoveryRecordStateLocked(dir, "orch", name)
+	if latestRecErr != nil {
+		unlock()
+		item.Action, item.Reason = "skipped", "malformed recovery record"
+		return item, nil
+	}
+	if (latestRec.Active != nil && latestRec.Active.Signal == "interrupt") || (latestRec.LastEnded != nil && latestRec.LastEnded.Signal == "interrupt") {
+		unlock()
+		return markSkipped("operator interrupt")
+	}
+	latestSupState, latestSupPID, latestSupCreated := inspectProcessRecord(supPath)
+	var launchActive *RecoveryLease
+	if activeLeaseMatchesOrchestrator(latestRec.Active, latestSt) {
+		launchActive = latestRec.Active
+	}
+	launchActiveInterrupted := launchActive != nil && launchActive.Interrupted && (launchActive.Signal == "" || isShutdownSignalName(launchActive.Signal))
+	launchEndedMatches := leaseMatchesOrchestratorAttempt(latestRec.LastEnded, latestSt) &&
+		!(len(latestSt.Attempts) > 0 && latestSt.Attempts[len(latestSt.Attempts)-1].Status == "succeeded")
+	launchCrossBootChild := validCrossBootChildSignal(latestRec.LastEnded, time.Time{}, bootID, now, launchEndedMatches)
+	if !repeat && latestSt.State == "failed" && !launchCrossBootChild && !launchActiveInterrupted {
+		unlock()
+		return markSkipped("historical failure")
+	}
+	launchSupKey := preUpgradeSupervisorKey("orch", latestSt.Start, "", latestSt.Rounds, latestSupState, latestSupPID, latestSupCreated)
+	launchPreUpgradeSup := validPreUpgradeSupervisor(latestSupState, launchSupKey, latestRec, hasLatestRec)
+	if launchActive == nil && !launchCrossBootChild && !launchPreUpgradeSup {
+		unlock()
+		return markSkipped("not previously running")
 	}
 	phase := latestSt.State
 	if wasMidRound {
@@ -2175,8 +2304,10 @@ func orchestratorInterruptionKey(dir string, st OrchestratorState, rec RecoveryR
 	if rec.LastEnded != nil {
 		return fmt.Sprintf("orch-child:%s:%s:%d:%s:%d", st.Start.UTC().Format(time.RFC3339Nano), rec.LastEnded.BootID, rec.LastEnded.PID, rec.LastEnded.Created, rec.LastEnded.Round)
 	}
-	if state, pid, created := inspectProcessRecord(supPath); state == processRecordDead && pid > 0 {
-		return fmt.Sprintf("orch-sup:%s:%d:%s:%d", st.Start.UTC().Format(time.RFC3339Nano), pid, created, st.Rounds)
+	if supPath != "" {
+		if state, pid, created := inspectProcessRecord(supPath); state == processRecordDead && pid > 0 {
+			return fmt.Sprintf("orch-sup:%s:%d:%s:%d", st.Start.UTC().Format(time.RFC3339Nano), pid, created, st.Rounds)
+		}
 	}
 	return fmt.Sprintf("orch-state:%s:%d:%s", st.Start.UTC().Format(time.RFC3339Nano), st.Rounds, st.State)
 }
@@ -2220,7 +2351,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		item.Action, item.Reason = "skipped", "ambiguous or malformed admission record; refusing duplicate launch"
 		return item, nil
 	}
-	supState, _, _ := inspectProcessRecord(supPath)
+	supState, supPID, supCreated := inspectProcessRecord(supPath)
 	if supState == processRecordLiveNow {
 		if !hasRec || rec.Active == nil {
 			var r Result
@@ -2248,7 +2379,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 			return item, nil
 		}
 		rec.Kind, rec.Name, rec.MaxAttempts = "run", name, maxAttempts
-		supState, _, _ = inspectProcessRecord(supPath)
+		supState, supPID, supCreated = inspectProcessRecord(supPath)
 	}
 	if supState == processRecordMalformed {
 		item.Action, item.Reason = "skipped", "malformed supervisor process record; refusing duplicate launch"
@@ -2301,7 +2432,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 					!r.End.IsZero() &&
 					now.Sub(r.End) >= 0 &&
 					now.Sub(r.End) <= sameBootShutdownWindow
-				if (cur.Active == nil || keepSameBootLegacyStop) && (cur.LastEnded == nil || keepSameBootChildSignal) && cur.Status != "deferred" && cur.Status != "held" {
+				if (cur.Active == nil || keepSameBootLegacyStop) && (cur.LastEnded == nil || keepSameBootChildSignal) && cur.Status != "deferred" && cur.Status != "held" && cur.Status != "enabled" {
 					return false
 				}
 				if !keepSameBootLegacyStop {
@@ -2315,6 +2446,9 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 				if !cur.Disabled {
 					cur.Status = "skipped"
 					cur.Reason = item.Reason
+				}
+				if !keepSameBootLegacyStop && !keepSameBootChildSignal {
+					appendRecoveryEvent(cur, now, "skipped", "", cur.Attempts, bootID, item.Reason)
 				}
 				cur.UpdatedAt = now
 				return true
@@ -2394,6 +2528,9 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 	activeInterrupted := activeLease != nil && activeLease.Interrupted && (activeLease.Signal == "" || isShutdownSignalName(activeLease.Signal))
 	crossBootChildSignal := validCrossBootChildSignal(rec.LastEnded, r.End, bootID, now, endedLeaseMatchesFinishedWorker(rec.LastEnded, m, r, hasResult))
 	legacyShutdown := validEnrolledLegacyShutdown(dir, m, r, activeLease, hasResult, bootID, now)
+	attStart, attSpan := workerAttemptIdentity(m, r, hasResult)
+	supKey := preUpgradeSupervisorKey("run", attStart, attSpan, 0, supState, supPID, supCreated)
+	preUpgradeSupervisor := validPreUpgradeSupervisor(supState, supKey, rec, hasRec) && (r.Start.IsZero() || !r.DiedNoticeStart.Equal(r.Start))
 
 	if r.Stopped && !legacyShutdown {
 		return markSkipped("stopped")
@@ -2406,7 +2543,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 			item.Action, item.Reason = "deferred", "within initial launch grace"
 			return item, nil
 		}
-		if activeLease == nil && !crossBootChildSignal && supState != processRecordDead {
+		if activeLease == nil && !crossBootChildSignal && !preUpgradeSupervisor {
 			return markSkipped("uncertain admission without result record")
 		}
 	}
@@ -2476,9 +2613,8 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 	}
 
 	// Require positive interruption evidence so historical pre-upgrade dead
-	// runs without a structurally valid uncleaned supervisor record are never
-	// blanket-revived.
-	preUpgradeSupervisor := supState == processRecordDead && (r.Start.IsZero() || !r.DiedNoticeStart.Equal(r.Start)) && (!hasRec || (rec.Status != "skipped" && rec.Status != "exhausted" && rec.Status != "delegated"))
+	// runs without a structurally valid uncleaned pre-upgrade supervisor record
+	// are never blanket-revived.
 	if activeLease == nil && !r.Interrupted && !legacyShutdown && !crossBootChildSignal && !preUpgradeSupervisor {
 		return markSkipped("no positive interruption evidence")
 	}
@@ -2514,7 +2650,14 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 
 	keyRec := rec
 	keyRec.Active = activeLease
-	interruptionKey := workerInterruptionKey(m, r, keyRec, supPath)
+	if !crossBootChildSignal {
+		keyRec.LastEnded = nil
+	}
+	keySupPath := ""
+	if preUpgradeSupervisor {
+		keySupPath = supPath
+	}
+	interruptionKey := workerInterruptionKey(m, r, keyRec, keySupPath)
 	if interruptionKey != "" && interruptionKey == rec.LastInterruptionKey {
 		item.Action, item.Reason = "skipped", "interruption already recovered"
 		return item, nil
@@ -2752,8 +2895,10 @@ func workerInterruptionKey(m Meta, r Result, rec RecoveryRecord, supPath string)
 	if rec.LastEnded != nil {
 		return fmt.Sprintf("run-child:%s:%s:%s:%d:%s", start.UTC().Format(time.RFC3339Nano), span, rec.LastEnded.BootID, rec.LastEnded.PID, rec.LastEnded.Created)
 	}
-	if state, pid, created := inspectProcessRecord(supPath); state == processRecordDead && pid > 0 {
-		return fmt.Sprintf("run-sup:%s:%s:%d:%s", start.UTC().Format(time.RFC3339Nano), span, pid, created)
+	if supPath != "" {
+		if state, pid, created := inspectProcessRecord(supPath); state == processRecordDead && pid > 0 {
+			return fmt.Sprintf("run-sup:%s:%s:%d:%s", start.UTC().Format(time.RFC3339Nano), span, pid, created)
+		}
 	}
 	return fmt.Sprintf("run-state:%s:%s:%d", start.UTC().Format(time.RFC3339Nano), span, m.Recovered)
 }
@@ -2914,6 +3059,42 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, legacyShutdo
 		out.skippedReason = "timeout budget expired"
 		return out, nil
 	}
+	initRec, hasInitRec, initRecErr := loadRecoveryRecordStateLocked(dir, "run", name)
+	if initRecErr != nil {
+		out.skippedReason = "malformed recovery record"
+		return out, nil
+	}
+	if (initRec.Active != nil && initRec.Active.Signal == "interrupt") || (initRec.LastEnded != nil && initRec.LastEnded.Signal == "interrupt") {
+		out.skippedReason = "operator interrupt"
+		return out, nil
+	}
+	initSupState, initSupPID, initSupCreated := inspectProcessRecord(supPath)
+	var initActive *RecoveryLease
+	if activeLeaseMatchesWorker(dir, initRec.Active, m, latestRes, hasLatestRes) {
+		initActive = initRec.Active
+	}
+	initActiveInterrupted := initActive != nil && initActive.Interrupted && (initActive.Signal == "" || isShutdownSignalName(initActive.Signal))
+	initCrossBootChild := validCrossBootChildSignal(initRec.LastEnded, latestRes.End, bootID, now, endedLeaseMatchesFinishedWorker(initRec.LastEnded, m, latestRes, hasLatestRes))
+	initLegacyShutdown := legacyShutdown && validEnrolledLegacyShutdown(dir, m, latestRes, initActive, hasLatestRes, bootID, now)
+	initAttStart, initAttSpan := workerAttemptIdentity(m, latestRes, hasLatestRes)
+	initSupKey := preUpgradeSupervisorKey("run", initAttStart, initAttSpan, 0, initSupState, initSupPID, initSupCreated)
+	initPreUpgradeSup := validPreUpgradeSupervisor(initSupState, initSupKey, initRec, hasInitRec) && (latestRes.Start.IsZero() || !latestRes.DiedNoticeStart.Equal(latestRes.Start))
+	if hasLatestRes && latestRes.Stopped && !initLegacyShutdown {
+		out.skippedReason = "stopped"
+		return out, nil
+	}
+	if !hasLatestRes && initActive == nil && !initCrossBootChild && !initPreUpgradeSup {
+		out.skippedReason = "uncertain admission without result record"
+		return out, nil
+	}
+	if m.Every == "" && hasLatestRes && !latestRes.End.IsZero() && !latestRes.Interrupted && !initLegacyShutdown && !initActiveInterrupted && !initCrossBootChild {
+		out.skippedReason = "historical failure"
+		return out, nil
+	}
+	if initActive == nil && !(hasLatestRes && latestRes.Interrupted) && !initLegacyShutdown && !initCrossBootChild && !initPreUpgradeSup {
+		out.skippedReason = "no positive interruption evidence"
+		return out, nil
+	}
 	if m.Every != "" {
 		var sched Schedule
 		schedPath := filepath.Join(dir, "schedule.json")
@@ -3023,7 +3204,7 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, legacyShutdo
 		return out, err
 	}
 	defer unlockLaunch()
-	if processRecordBlocksLaunch(supPath) {
+	if processRecordBlocksLaunch(supPath) || processRecordBlocksLaunch(filepath.Join(dir, "harness.json")) {
 		out.skippedReason = "run became active before launch"
 		return out, nil
 	}
@@ -3125,7 +3306,7 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, legacyShutdo
 		out.skippedReason = "operator interrupt"
 		return out, nil
 	}
-	supState, _, _ := inspectProcessRecord(supPath)
+	supState, supPID, supCreated := inspectProcessRecord(supPath)
 	var launchActive *RecoveryLease
 	if activeLeaseMatchesWorker(dir, latestRec.Active, launchMeta, launchRes, hasLaunchRes) {
 		launchActive = latestRec.Active
@@ -3133,11 +3314,14 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, legacyShutdo
 	launchActiveInterrupted := launchActive != nil && launchActive.Interrupted && (launchActive.Signal == "" || isShutdownSignalName(launchActive.Signal))
 	launchCrossBootChild := validCrossBootChildSignal(latestRec.LastEnded, launchRes.End, bootID, now, endedLeaseMatchesFinishedWorker(latestRec.LastEnded, launchMeta, launchRes, hasLaunchRes))
 	launchLegacyShutdown := legacyShutdown && validEnrolledLegacyShutdown(dir, launchMeta, launchRes, launchActive, hasLaunchRes, bootID, now)
+	launchAttStart, launchAttSpan := workerAttemptIdentity(launchMeta, launchRes, hasLaunchRes)
+	launchSupKey := preUpgradeSupervisorKey("run", launchAttStart, launchAttSpan, 0, supState, supPID, supCreated)
+	launchPreUpgradeSup := validPreUpgradeSupervisor(supState, launchSupKey, latestRec, hasLatestRec) && (launchRes.Start.IsZero() || !launchRes.DiedNoticeStart.Equal(launchRes.Start))
 	if hasLaunchRes && launchRes.Stopped && !launchLegacyShutdown {
 		out.skippedReason = "stopped"
 		return out, nil
 	}
-	if !hasLaunchRes && launchActive == nil && !launchCrossBootChild && supState != processRecordDead {
+	if !hasLaunchRes && launchActive == nil && !launchCrossBootChild && !launchPreUpgradeSup {
 		out.skippedReason = "uncertain admission without result record"
 		return out, nil
 	}
@@ -3145,7 +3329,6 @@ func recoverWorkerLocked(name, dir, interruptionKey, bootID string, legacyShutdo
 		out.skippedReason = "historical failure"
 		return out, nil
 	}
-	launchPreUpgradeSup := supState == processRecordDead && (launchRes.Start.IsZero() || !launchRes.DiedNoticeStart.Equal(launchRes.Start)) && (!hasLatestRec || (latestRec.Status != "skipped" && latestRec.Status != "exhausted" && latestRec.Status != "delegated"))
 	if launchActive == nil && !(hasLaunchRes && launchRes.Interrupted) && !launchLegacyShutdown && !launchCrossBootChild && !launchPreUpgradeSup {
 		out.skippedReason = "no positive interruption evidence"
 		return out, nil

@@ -70,14 +70,17 @@ positive interruption evidence:
    - Pre-upgrade active supervisors lost to hard power loss before enrollment are
      recovered only when their uncleaned `supervisor.json` parses as a structurally
      valid process record (`pid > 0` with a non-empty kernel start token) that is
-     confirmed dead, has not already been settled (`skipped`, `exhausted`, or
-     `delegated`), and whose attempt was not already retired by `SweepDiedRuns` —
-     including when held during a rollout hold and later released. Malformed or
-     truncated `supervisor.json` / `harness.json` / `admission.json` /
-     `recovery.json` / `result.json` / `state.json` files, stale leases from an
-     older attempt or round, dormant `ready` orchestrator specs, and historical
-     dead directories without a valid `supervisor.json` fail closed and are never
-     started.
+     confirmed dead, `recovery.json` has never recorded a post-upgrade active/ended
+     lease, completed recovery, or settled disposition (accepting only absent
+     `recovery.json` or pre-upgrade `held`, `deferred`, or `enabled` rollout state),
+     and the attempt was not already retired by `SweepDiedRuns` — including when
+     held during a rollout hold and later released. A dead `supervisor.json` left
+     behind from an earlier attempt never bypasses a rejected lease or authorizes a
+     newer uncertain admission. Malformed or truncated `supervisor.json` /
+     `harness.json` / `admission.json` / `recovery.json` / `result.json` /
+     `state.json` files, stale leases from an older attempt or round, dormant
+     `ready` orchestrator specs, and historical dead directories without a valid
+     `supervisor.json` fail closed and are never started.
 4. **Process liveness, never `peers` presence**:
    - Liveness is determined strictly from kernel-verified process records
      (`processRecordLive` / `processRecordMayBeLive`). Absence from `hev peers`
