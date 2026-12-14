@@ -68,18 +68,25 @@ positive interruption evidence:
      signal (such as an asleep pre-upgrade repeater with empty `result.signal`)
      fail closed and are never replayed.
    - Pre-upgrade active supervisors lost to hard power loss before enrollment are
-     recovered only when their uncleaned `supervisor.json` remains on disk, has
-     not already been settled (`skipped`, `exhausted`, or `delegated`), and the
-     attempt was not already retired by `SweepDiedRuns` — including when held
-     during a rollout hold and later released. Dormant `ready` orchestrator specs
-     and historical dead directories without `supervisor.json` are never started.
+     recovered only when their uncleaned `supervisor.json` parses as a structurally
+     valid process record (`pid > 0` with a non-empty kernel start token) that is
+     confirmed dead, has not already been settled (`skipped`, `exhausted`, or
+     `delegated`), and whose attempt was not already retired by `SweepDiedRuns` —
+     including when held during a rollout hold and later released. Malformed or
+     truncated `supervisor.json` / `harness.json` / `admission.json` /
+     `recovery.json` / `result.json` / `state.json` files, stale leases from an
+     older attempt or round, dormant `ready` orchestrator specs, and historical
+     dead directories without a valid `supervisor.json` fail closed and are never
+     started.
 4. **Process liveness, never `peers` presence**:
    - Liveness is determined strictly from kernel-verified process records
      (`processRecordLive` / `processRecordMayBeLive`). Absence from `hev peers`
      never implies death.
-   - When liveness is ambiguous (`processRecordMayBeLive` is true while
-     `processRecordLive` is false, such as `EPERM` or Windows `ERROR_ACCESS_DENIED`),
-     recovery fails closed and refuses to launch or reap.
+   - When liveness is ambiguous or unparseable (`processRecordMayBeLive` is true
+     while `processRecordLive` is false, such as `EPERM` or Windows
+     `ERROR_ACCESS_DENIED`, or a process record file exists on disk with malformed
+     JSON or missing PID/start identity), recovery fails closed and refuses to
+     launch or reap.
    - When a supervisor is confirmed dead (`!processRecordMayBeLive(supervisor.json)`)
      but its child `harness.json` is still live, live recovery reaps the orphaned
      harness process tree and waits for kernel exit confirmation before launching
@@ -127,8 +134,10 @@ Recovery unconditionally skips:
 
 - Intentional stops (`dir/stop`, `result.stopped`, `state == "stopped"`, `swarm down`, `climb down`)
 - Closed or superseded runs (`hev dispatch close`, `--supersedes`)
-- Completed work (`done`, `complete`, `handed-off`, `until-met.json`, or `status.md`
-  already ending in `done`)
+- Completed work (`done`, `complete`, `handed-off`, `until-met.json`, `status.md`
+  already ending in `done`, or any final `result.exit_code == 0` / succeeding
+  fallback attempt — explicit final success dominates any earlier fallback signal
+  or leftover lease evidence)
 - Halted runs or orchestrators (`hev steer --level halt`)
 - Decision, blocked, paused, or review waits (`needs-review`, `blocked`,
   `needs-decision`, `pause` file / `paused`)

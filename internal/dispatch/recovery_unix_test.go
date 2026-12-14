@@ -655,3 +655,89 @@ exit 0
 		t.Fatalf("cross-boot sweep recovered SIGINT item: err=%v rep=%+v workers=%v orchs=%v", err, repReboot, workerLaunches, orchLaunches)
 	}
 }
+
+func TestSubprocessFallbackAfterChildSIGTERMNeverReplaysCompletedOrNonSignalFallbackAcrossReboot(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 8\n")
+	bin := t.TempDir()
+
+	// Primary codex kills itself with SIGTERM (real signal termination, exit 143).
+	codexPrimary := `#!/bin/sh
+kill -TERM $$
+sleep 2
+exit 143
+`
+	installFakeCodexAndGH(t, bin, codexPrimary)
+	// Fallback claude either succeeds (exit 0) or fails with exit 2 depending on ../fail.fallback marker.
+	claudeFallback := `#!/bin/sh
+if [ -f ../fail.fallback ]; then
+  exit 2
+fi
+printf 'Fallback completed cleanly.\ndone\n' > ../status.md
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(claudeFallback), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now().UTC().Add(-time.Minute)
+	setNow(time.Now().UTC())
+	setBoot("boot-fb-1")
+
+	makeFallbackWorker := func(name string, failFallback bool) string {
+		dir := createInterruptedWorkerFixture(t, name, start, true)
+		_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+		_ = os.Remove(filepath.Join(dir, "result.json"))
+		var m Meta
+		_ = readJSON(filepath.Join(dir, "meta.json"), &m)
+		m.LaunchEnv = []string{"PATH", "HOME", "HEV_DISPATCH_CONFIG"}
+		m.LaunchResolved = true
+		m.Fallbacks = FallbackChain{{Harness: "claude", Model: "sonnet"}}
+		_ = WriteJSON(filepath.Join(dir, "meta.json"), m)
+		if failFallback {
+			_ = os.WriteFile(filepath.Join(dir, "fail.fallback"), []byte("1"), 0600)
+		}
+		return dir
+	}
+
+	okDir := makeFallbackWorker("subproc-fb-ok", false)
+	failDir := makeFallbackWorker("subproc-fb-exit2", true)
+
+	okCmd := startTestSupervisorProcess(t, "worker", "subproc-fb-ok", okDir, "boot-fb-1")
+	failCmd := startTestSupervisorProcess(t, "worker", "subproc-fb-exit2", failDir, "boot-fb-1")
+	_ = okCmd.Wait()
+	_ = failCmd.Wait()
+
+	var okRes, failRes Result
+	if err := readJSON(filepath.Join(okDir, "result.json"), &okRes); err != nil {
+		t.Fatal(err)
+	}
+	if okRes.ExitCode != 0 || len(okRes.Attempts) != 2 || okRes.Attempts[0].Status != "failed" || okRes.Attempts[1].Status != "succeeded" {
+		t.Fatalf("unexpected fallback-success result: %+v", okRes)
+	}
+	if rec, ok := LoadRecoveryRecord(okDir); ok && (rec.Active != nil || rec.LastEnded != nil) {
+		t.Fatalf("fallback success must clear prior ChildSignaled evidence: %+v", rec)
+	}
+
+	if err := readJSON(filepath.Join(failDir, "result.json"), &failRes); err != nil {
+		t.Fatal(err)
+	}
+	if failRes.ExitCode != 2 || len(failRes.Attempts) != 2 || failRes.Attempts[1].Status != "failed" {
+		t.Fatalf("unexpected fallback-exit2 result: %+v", failRes)
+	}
+	if rec, ok := LoadRecoveryRecord(failDir); ok && (rec.Active != nil || rec.LastEnded != nil) {
+		t.Fatalf("non-signal fallback failure must not retain primary's ChildSignaled evidence: %+v", rec)
+	}
+
+	// Reboot 1 minute later onto boot-fb-2: ZERO launches!
+	setBoot("boot-fb-2")
+	setNow(time.Now().UTC().Add(time.Minute))
+	var launches []string
+	runLauncher = func(d, name string) error {
+		launches = append(launches, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+	rep, err := SweepRecovery(context.Background())
+	if err != nil || rep.Recovered != 0 || len(launches) != 0 {
+		t.Fatalf("fallback runs replayed after reboot: err=%v rep=%+v launches=%v", err, rep, launches)
+	}
+}

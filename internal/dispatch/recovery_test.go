@@ -2124,3 +2124,397 @@ func TestOperatorSIGINTNeverTreatedAsOSShutdownAcrossLegacyAndCrossBootPaths(t *
 			repReboot, launchedWorkers, launchedOrchs)
 	}
 }
+
+func TestFallbackCompletionAndTerminalDominanceNeverReplayAcrossRebootForWorkerAndOrchestrator(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 20\n")
+	setBoot("boot-dom-1")
+	tStart := time.Date(2026, 12, 13, 21, 0, 0, 0, time.UTC)
+	tExit := tStart.Add(2 * time.Minute)
+	setNow(tExit)
+
+	// 1. Exact TestReviewFallbackCompletion scenario: primary child terminated by SIGTERM
+	// (recording ChildSignaled), followed by a succeeding fallback and final ExitCode == 0
+	// (even without status.md "done" written).
+	fbSuccessWorkerDir := createInterruptedWorkerFixture(t, "fb-success-worker", tStart, false)
+	_ = os.Remove(filepath.Join(fbSuccessWorkerDir, "supervisor.json"))
+	recordRecoveryActive(fbSuccessWorkerDir, "run", "fb-success-worker", tStart, "1111111111111111", "running", 0)
+	markRecoveryChildSignaled(fbSuccessWorkerDir, "run", "fb-success-worker", tStart, "1111111111111111", "terminated", "running", 0)
+	finishRecoveryActive(fbSuccessWorkerDir)
+	_ = WriteJSON(filepath.Join(fbSuccessWorkerDir, "result.json"), Result{
+		Start:    tStart,
+		End:      tExit,
+		ExitCode: 0,
+		Branch:   "d/fb-success-worker",
+		SpanID:   "1111111111111111",
+		Attempts: []HarnessAttempt{
+			{FallbackTarget: FallbackTarget{Harness: "codex", Model: "gpt-5.4"}, Status: "failed", Error: "exit 143"},
+			{FallbackTarget: FallbackTarget{Harness: "claude", Model: "sonnet"}, Status: "succeeded"},
+		},
+	})
+
+	// 2. Active-interrupted / dead-supervisor worker whose final result.json still completed with ExitCode == 0.
+	activeCompletedWorkerDir := createInterruptedWorkerFixture(t, "active-completed-worker", tStart, false)
+	markRecoveryInterrupted(activeCompletedWorkerDir, "run", "active-completed-worker", tStart, "1111111111111111", "terminated", "running", 0)
+	_ = WriteJSON(filepath.Join(activeCompletedWorkerDir, "result.json"), Result{
+		Start:    tStart,
+		End:      tExit,
+		ExitCode: 0,
+		Branch:   "d/active-completed-worker",
+		SpanID:   "1111111111111111",
+	})
+
+	// 3. Validator run (Parent != "") with cross-boot child signal AND completed Verdict/ExitCode == 0.
+	valCompletedDir := createInterruptedWorkerFixture(t, "validator-completed-worker", tStart, false)
+	var valMeta Meta
+	_ = readJSON(filepath.Join(valCompletedDir, "meta.json"), &valMeta)
+	valMeta.Parent = "impl-parent"
+	_ = WriteJSON(filepath.Join(valCompletedDir, "meta.json"), valMeta)
+	_ = os.Remove(filepath.Join(valCompletedDir, "supervisor.json"))
+	recordRecoveryActive(valCompletedDir, "run", "validator-completed-worker", tStart, "1111111111111111", "running", 0)
+	markRecoveryChildSignaled(valCompletedDir, "run", "validator-completed-worker", tStart, "1111111111111111", "terminated", "running", 0)
+	finishRecoveryActive(valCompletedDir)
+	_ = WriteJSON(filepath.Join(valCompletedDir, "result.json"), Result{
+		Start:    tStart,
+		End:      tExit,
+		ExitCode: 0,
+		Branch:   "d/validator-completed-worker",
+		SpanID:   "1111111111111111",
+		Verdict:  &Verdict{Verdict: "pass"},
+	})
+
+	// 4. Worker terminal states (closed, halted, timeout, blocked, needs-decision, status done) paired with cross-boot child signal.
+	for _, tc := range []struct {
+		name   string
+		mutate func(dir string, r *Result)
+	}{
+		{"dom-closed-worker", func(_ string, r *Result) { r.ClosedAt = tExit; r.ClosedBy = "adam" }},
+		{"dom-halted-worker", func(_ string, r *Result) { r.Halted = true }},
+		{"dom-timeout-worker", func(_ string, r *Result) { r.Timeout = true }},
+		{"dom-blocked-worker", func(_ string, r *Result) { r.Outcome = OutcomeBlocked }},
+		{"dom-decision-worker", func(_ string, r *Result) { r.Outcome = OutcomeNeedsDecision }},
+		{"dom-statusdone-worker", func(dir string, _ *Result) {
+			_ = os.WriteFile(filepath.Join(dir, "status.md"), []byte("done\n"), 0600)
+		}},
+	} {
+		d := createInterruptedWorkerFixture(t, tc.name, tStart, false)
+		_ = os.Remove(filepath.Join(d, "supervisor.json"))
+		recordRecoveryActive(d, "run", tc.name, tStart, "1111111111111111", "running", 0)
+		markRecoveryChildSignaled(d, "run", tc.name, tStart, "1111111111111111", "terminated", "running", 0)
+		finishRecoveryActive(d)
+		res := Result{Start: tStart, End: tExit, ExitCode: 143, Branch: "d/" + tc.name, SpanID: "1111111111111111"}
+		tc.mutate(d, &res)
+		_ = WriteJSON(filepath.Join(d, "result.json"), res)
+	}
+
+	// 5. Orchestrator runOrchestratorCandidates fallback: primary fails while fallback succeeds, AND primary fails with
+	// signal while fallback fails with ordinary non-signal error -> neither leaves LastEnded child-signal evidence.
+	makeOnceOrchWithFallback := func(name string) (OrchestratorSpec, string) {
+		specText := strings.Replace(strings.Replace(orchestratorExample, "name: release-train", "name: "+name, 1),
+			"mode: loop\nevery: 20m\n",
+			"mode: once\nfallbacks:\n  - harness: codex\n    model: gpt-5.4\n", 1)
+		s, err := ApplyOrchestrator(specText, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, OrchestratorDir(name)
+	}
+
+	fbOrchSpec, fbOrchDir := makeOnceOrchWithFallback("fb-success-orch")
+	fbOrchSt, _ := orchestratorState("fb-success-orch")
+	fbOrchSt.Start = tStart
+	recordRecoveryActive(fbOrchDir, "orch", "fb-success-orch", tStart, "", "running", 1)
+	// Simulate pre-existing ChildSignaled from primary attempt before fallback succeeds.
+	markRecoveryChildSignaled(fbOrchDir, "orch", "fb-success-orch", tStart, "", "terminated", "running", 1)
+	callIdx := 0
+	fbDriver := OrchestratorDriver{
+		Now:    func() time.Time { return tExit },
+		Gather: func(context.Context, OrchestratorSpec) ([]OrchestratorEvidence, error) { return nil, nil },
+		Notify: func(context.Context, OrchestratorNotice) error { return nil },
+		Session: func(_ context.Context, _ OrchestratorSpec, roundDir string, _ OrchestratorPacket) error {
+			callIdx++
+			if callIdx == 1 {
+				return errors.New("primary failed before fallback")
+			}
+			return os.WriteFile(filepath.Join(roundDir, "checkpoint.md"), []byte("Fallback round succeeded.\n"), 0600)
+		},
+	}
+	if err := RunOrchestratorRound(context.Background(), fbOrchSpec, &fbOrchSt, fbDriver); err != nil {
+		t.Fatal(err)
+	}
+	fbOrchSt.State = "complete"
+	_ = WriteJSON(filepath.Join(fbOrchDir, "state.json"), fbOrchSt)
+	finishRecoveryActive(fbOrchDir)
+	if rec, ok := LoadRecoveryRecord(fbOrchDir); ok && rec.LastEnded != nil {
+		t.Fatalf("orchestrator fallback success must clear ChildSignaled/LastEnded: %+v", rec)
+	}
+
+	// Also test fixture-level orchestrator terminal dominance (complete, waiting once-round finished, attempts succeeded, stopped, handed-off)
+	// even if LastEnded.ChildSignaled is present on disk.
+	for _, otc := range []struct {
+		name   string
+		mutate func(dir string, st *OrchestratorState)
+	}{
+		{"dom-complete-orch", func(_ string, st *OrchestratorState) { st.State = "complete"; st.Rounds = 1 }},
+		{"dom-waiting-once-orch", func(_ string, st *OrchestratorState) { st.State = "waiting"; st.Rounds = 1; st.Deferred = "" }},
+		{"dom-attempts-succeeded-orch", func(_ string, st *OrchestratorState) {
+			st.State = "failed"
+			st.Rounds = 1
+			st.Attempts = []HarnessAttempt{
+				{FallbackTarget: FallbackTarget{Harness: "claude"}, Status: "failed", Error: "signal: terminated"},
+				{FallbackTarget: FallbackTarget{Harness: "codex"}, Status: "succeeded"},
+			}
+		}},
+		{"dom-stopped-orch", func(_ string, st *OrchestratorState) { st.State = "stopped"; st.Rounds = 1 }},
+		{"dom-handedoff-orch", func(_ string, st *OrchestratorState) { st.State = "handed-off"; st.Rounds = 1 }},
+	} {
+		_, d := makeOnceOrchWithFallback(otc.name)
+		st, _ := orchestratorState(otc.name)
+		st.Start = tStart
+		otc.mutate(d, &st)
+		_ = WriteJSON(filepath.Join(d, "state.json"), st)
+		recordRecoveryActive(d, "orch", otc.name, tStart, "", "running", 1)
+		markRecoveryChildSignaled(d, "orch", otc.name, tStart, "", "terminated", "running", 1)
+		finishRecoveryActive(d)
+	}
+
+	// 6. Positive contrast: genuinely unfinished worker and once-orchestrator whose final attempt died by OS-shutdown child SIGTERM.
+	posWorkerDir := createInterruptedWorkerFixture(t, "dom-positive-worker", tStart, false)
+	_ = os.Remove(filepath.Join(posWorkerDir, "supervisor.json"))
+	recordRecoveryActive(posWorkerDir, "run", "dom-positive-worker", tStart, "1111111111111111", "running", 0)
+	markRecoveryChildSignaled(posWorkerDir, "run", "dom-positive-worker", tStart, "1111111111111111", "terminated", "running", 0)
+	finishRecoveryActive(posWorkerDir)
+	_ = WriteJSON(filepath.Join(posWorkerDir, "result.json"), Result{
+		Start:    tStart,
+		End:      tExit,
+		ExitCode: 143,
+		Branch:   "d/dom-positive-worker",
+		SpanID:   "1111111111111111",
+	})
+
+	_, posOrchDir := makeOnceOrchWithFallback("dom-positive-orch")
+	posOrchSt, _ := orchestratorState("dom-positive-orch")
+	posOrchSt.Start, posOrchSt.Rounds, posOrchSt.State, posOrchSt.Error = tStart, 1, "failed", "signal: terminated"
+	_ = WriteJSON(filepath.Join(posOrchDir, "state.json"), posOrchSt)
+	recordRecoveryActive(posOrchDir, "orch", "dom-positive-orch", tStart, "", "running", 1)
+	markRecoveryChildSignaled(posOrchDir, "orch", "dom-positive-orch", tStart, "", "terminated", "running", 1)
+	finishRecoveryActive(posOrchDir)
+
+	// Simulate reboot 1 minute later onto boot-dom-2.
+	setBoot("boot-dom-2")
+	setNow(tExit.Add(time.Minute))
+
+	var launchedWorkers, launchedOrchs []string
+	runLauncher = func(d, name string) error {
+		launchedWorkers = append(launchedWorkers, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		launchedOrchs = append(launchedOrchs, name)
+		return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+	}
+
+	rep, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Recovered != 2 ||
+		strings.Join(launchedWorkers, ",") != "dom-positive-worker" ||
+		strings.Join(launchedOrchs, ",") != "dom-positive-orch" {
+		t.Fatalf("expected ONLY genuinely interrupted positive items to launch across reboot, got rep=%+v workers=%v orchs=%v",
+			rep, launchedWorkers, launchedOrchs)
+	}
+
+	// Repeated sweep launches nothing.
+	setNow(tExit.Add(2 * time.Minute))
+	rep2, err := SweepRecovery(context.Background())
+	if err != nil || rep2.Recovered != 0 || len(launchedWorkers) != 1 || len(launchedOrchs) != 1 {
+		t.Fatalf("repeated sweep duplicated launches: err=%v rep=%+v workers=%v orchs=%v", err, rep2, launchedWorkers, launchedOrchs)
+	}
+}
+
+func TestMalformedMissingLiveUnknownAndStaleAttemptEvidenceRefusedForWorkerAndOrchestrator(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 20\n")
+	setBoot("boot-mal-1")
+	tStart := time.Date(2026, 12, 13, 21, 10, 0, 0, time.UTC)
+	now := tStart.Add(3 * time.Minute)
+	setNow(now)
+
+	// 1. Exact TestReviewMalformedSupervisor + malformed variants on pre-upgrade workers & orchestrators (no lease, no result.json).
+	for i, badSup := range []string{
+		"{",
+		"{}",
+		"null",
+		`{"pid":0,"created":"tok"}`,
+		`{"pid":-5,"created":"tok"}`,
+		`{"pid":424242}`,
+		`{"pid":424242,"created":""}`,
+		`{"pid":424242,"created":null}`,
+		`{"pid":424242,"created":"tok"} trailing`,
+	} {
+		wName := "mal-pre-sup-worker-" + itoaTest(i)
+		wDir := createInterruptedWorkerFixture(t, wName, tStart, true)
+		_ = os.Remove(filepath.Join(wDir, "result.json"))
+		if err := os.WriteFile(filepath.Join(wDir, "supervisor.json"), []byte(badSup), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		oName := "mal-pre-sup-orch-" + itoaTest(i)
+		specText := strings.Replace(orchestratorExample, "name: release-train", "name: "+oName, 1)
+		if _, err := ApplyOrchestrator(specText, false); err != nil {
+			t.Fatal(err)
+		}
+		oDir := OrchestratorDir(oName)
+		oSt, _ := orchestratorState(oName)
+		oSt.Start, oSt.Rounds, oSt.State = tStart, 1, "running"
+		_ = WriteJSON(filepath.Join(oDir, "state.json"), oSt)
+		if err := os.WriteFile(filepath.Join(oDir, "supervisor.json"), []byte(badSup), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 2. Post-upgrade items WITH valid Active lease AND malformed process records (live-unknown: supervisor.json, harness.json, admission.json).
+	malLiveSupWorker := createInterruptedWorkerFixture(t, "mal-leased-sup-worker", tStart, false)
+	_ = os.WriteFile(filepath.Join(malLiveSupWorker, "supervisor.json"), []byte("{"), 0600)
+
+	malLiveHarWorker := createInterruptedWorkerFixture(t, "mal-leased-har-worker", tStart, false)
+	_ = os.WriteFile(filepath.Join(malLiveHarWorker, "harness.json"), []byte("{"), 0600)
+
+	malLiveAdmWorker := createInterruptedWorkerFixture(t, "mal-leased-adm-worker", tStart, false)
+	_ = os.WriteFile(filepath.Join(malLiveAdmWorker, "admission.json"), []byte("{"), 0600)
+
+	malLiveSupOrch := createInterruptedOrchestratorFixture(t, "mal-leased-sup-orch", tStart, 61001)
+	_ = os.WriteFile(filepath.Join(malLiveSupOrch, "supervisor.json"), []byte("{"), 0600)
+
+	malLiveHarOrch := createInterruptedOrchestratorFixture(t, "mal-leased-har-orch", tStart, 61002)
+	_ = os.WriteFile(filepath.Join(malLiveHarOrch, "harness.json"), []byte("{"), 0600)
+
+	// 3. Malformed recovery.json, result.json, meta.json, state.json, schedule.json, until-met.json, swarm.json, climb.json.
+	malRecWorker := createInterruptedWorkerFixture(t, "mal-rec-worker", tStart, true)
+	_ = os.WriteFile(filepath.Join(malRecWorker, "recovery.json"), []byte("{"), 0600)
+
+	malRecOrch := createInterruptedOrchestratorFixture(t, "mal-rec-orch", tStart, 61003)
+	_ = os.WriteFile(filepath.Join(malRecOrch, "recovery.json"), []byte("{"), 0600)
+
+	malResWorker := createInterruptedWorkerFixture(t, "mal-result-worker", tStart, false)
+	_ = os.WriteFile(filepath.Join(malResWorker, "result.json"), []byte("{"), 0600)
+
+	emptyResWorker := createInterruptedWorkerFixture(t, "empty-result-worker", tStart, false)
+	_ = os.WriteFile(filepath.Join(emptyResWorker, "result.json"), []byte("{}"), 0600)
+
+	emptyMetaWorker := createInterruptedWorkerFixture(t, "empty-meta-worker", tStart, false)
+	_ = os.WriteFile(filepath.Join(emptyMetaWorker, "meta.json"), []byte("{}"), 0600)
+
+	emptyStateOrch := createInterruptedOrchestratorFixture(t, "empty-state-orch", tStart, 61004)
+	_ = os.WriteFile(filepath.Join(emptyStateOrch, "state.json"), []byte("{}"), 0600)
+
+	malSchedWorker := createInterruptedWorkerFixture(t, "mal-sched-worker", tStart, false)
+	var repM Meta
+	_ = readJSON(filepath.Join(malSchedWorker, "meta.json"), &repM)
+	repM.Every, repM.MaxLifetime, repM.Until = "30m", "2h", "goal"
+	_ = WriteJSON(filepath.Join(malSchedWorker, "meta.json"), repM)
+	_ = os.WriteFile(filepath.Join(malSchedWorker, "schedule.json"), []byte("{"), 0600)
+
+	malUntilWorker := createInterruptedWorkerFixture(t, "mal-until-worker", tStart, false)
+	_ = WriteJSON(filepath.Join(malUntilWorker, "meta.json"), repM)
+	_ = os.WriteFile(filepath.Join(malUntilWorker, "until-met.json"), []byte("{"), 0600)
+
+	malSwarmOrch := createInterruptedOrchestratorFixture(t, "mal-swarm-orch", tStart, 61005)
+	_ = os.WriteFile(filepath.Join(malSwarmOrch, "swarm.json"), []byte("{"), 0600)
+
+	malClimbOrch := createInterruptedOrchestratorFixture(t, "mal-climb-orch", tStart, 61006)
+	_ = os.WriteFile(filepath.Join(malClimbOrch, "climb.json"), []byte("{"), 0600)
+
+	// 4. Stale attempt leases (Active.Interrupted and LastEnded.ChildSignaled from Attempt 1 must NOT revive Attempt 2!).
+	tNewAttempt := tStart.Add(time.Minute)
+	staleLeaseWorker := createInterruptedWorkerFixture(t, "stale-attempt-worker", tStart, false)
+	_ = os.Remove(filepath.Join(staleLeaseWorker, "supervisor.json"))
+	markRecoveryInterrupted(staleLeaseWorker, "run", "stale-attempt-worker", tStart, "1111111111111111", "terminated", "running", 0)
+	var staleWM Meta
+	_ = readJSON(filepath.Join(staleLeaseWorker, "meta.json"), &staleWM)
+	staleWM.Start = tNewAttempt
+	staleWM.SpanID = "2222222222222222"
+	_ = WriteJSON(filepath.Join(staleLeaseWorker, "meta.json"), staleWM)
+	_ = WriteJSON(filepath.Join(staleLeaseWorker, "result.json"), Result{
+		Start:    tNewAttempt,
+		End:      tNewAttempt.Add(30 * time.Second),
+		ExitCode: 2,
+		Error:    "ordinary attempt 2 failure",
+		Branch:   "d/stale-attempt-worker",
+		SpanID:   "2222222222222222",
+	})
+
+	staleOnceSpec := strings.Replace(strings.Replace(orchestratorExample, "name: release-train", "name: stale-attempt-orch", 1), "mode: loop\nevery: 20m\n", "mode: once\n", 1)
+	if _, err := ApplyOrchestrator(staleOnceSpec, false); err != nil {
+		t.Fatal(err)
+	}
+	staleOrchDir := OrchestratorDir("stale-attempt-orch")
+	recordRecoveryActive(staleOrchDir, "orch", "stale-attempt-orch", tStart, "", "running", 1)
+	markRecoveryInterrupted(staleOrchDir, "orch", "stale-attempt-orch", tStart, "", "terminated", "running", 1)
+	staleOSt, _ := orchestratorState("stale-attempt-orch")
+	staleOSt.Start = tNewAttempt // Re-applied lineage with new Start, dormant ready!
+	staleOSt.Rounds = 0
+	staleOSt.State = "ready"
+	_ = WriteJSON(filepath.Join(staleOrchDir, "state.json"), staleOSt)
+
+	staleRoundOrchSpec := strings.Replace(strings.Replace(orchestratorExample, "name: release-train", "name: stale-round-orch", 1), "mode: loop\nevery: 20m\n", "mode: once\n", 1)
+	if _, err := ApplyOrchestrator(staleRoundOrchSpec, false); err != nil {
+		t.Fatal(err)
+	}
+	staleRoundOrchDir := OrchestratorDir("stale-round-orch")
+	recordRecoveryActive(staleRoundOrchDir, "orch", "stale-round-orch", tStart, "", "running", 1)
+	markRecoveryInterrupted(staleRoundOrchDir, "orch", "stale-round-orch", tStart, "", "terminated", "running", 1)
+	staleRSt, _ := orchestratorState("stale-round-orch")
+	staleRSt.Start = tStart
+	staleRSt.Rounds = 2
+	staleRSt.State = "failed"
+	staleRSt.Error = "round 2 ordinary failure"
+	_ = WriteJSON(filepath.Join(staleRoundOrchDir, "state.json"), staleRSt)
+
+	// 5. Positive contrast: pre-upgrade worker and orchestrator with structurally valid dead supervisor.json.
+	validPreWorker := createInterruptedWorkerFixture(t, "valid-pre-sup-worker", tStart, true)
+	_ = os.Remove(filepath.Join(validPreWorker, "result.json"))
+
+	validPreOrchSpec := strings.Replace(orchestratorExample, "name: release-train", "name: valid-pre-sup-orch", 1)
+	if _, err := ApplyOrchestrator(validPreOrchSpec, false); err != nil {
+		t.Fatal(err)
+	}
+	validPreOrchDir := OrchestratorDir("valid-pre-sup-orch")
+	validOSt, _ := orchestratorState("valid-pre-sup-orch")
+	validOSt.Start, validOSt.Rounds, validOSt.State = tStart, 1, "running"
+	_ = WriteJSON(filepath.Join(validPreOrchDir, "state.json"), validOSt)
+	writeDeadSupervisorRecord(t, validPreOrchDir, 699991)
+
+	setBoot("boot-mal-2")
+	var launchedWorkers, launchedOrchs []string
+	runLauncher = func(d, name string) error {
+		launchedWorkers = append(launchedWorkers, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		launchedOrchs = append(launchedOrchs, name)
+		return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+	}
+
+	rep, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Recovered != 2 ||
+		strings.Join(launchedWorkers, ",") != "valid-pre-sup-worker" ||
+		strings.Join(launchedOrchs, ",") != "valid-pre-sup-orch" {
+		t.Fatalf("expected ONLY structurally valid pre-upgrade items to recover, got rep=%+v workers=%v orchs=%v",
+			rep, launchedWorkers, launchedOrchs)
+	}
+
+	// Verify malformed harness.json and malformed recovery.json were preserved untouched (never unlinked or clobbered).
+	for _, h := range []string{filepath.Join(malLiveHarWorker, "harness.json"), filepath.Join(malLiveHarOrch, "harness.json")} {
+		if b, rerr := os.ReadFile(h); rerr != nil || string(b) != "{" {
+			t.Fatalf("malformed harness.json %s was removed or altered: %q %v", h, string(b), rerr)
+		}
+	}
+	for _, rpath := range []string{filepath.Join(malRecWorker, "recovery.json"), filepath.Join(malRecOrch, "recovery.json")} {
+		if b, rerr := os.ReadFile(rpath); rerr != nil || string(b) != "{" {
+			t.Fatalf("malformed recovery.json %s was overwritten instead of failing closed: %q %v", rpath, string(b), rerr)
+		}
+	}
+}

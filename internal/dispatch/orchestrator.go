@@ -847,6 +847,7 @@ func runOrchestratorCandidates(ctx context.Context, s OrchestratorSpec, round st
 			return fmt.Errorf("orchestrator stopped")
 		}
 		if i > 0 {
+			clearRecoveryChildSignaled(dir)
 			state := store.LoadState()
 			_, pending := store.ActiveHalt()
 			if pending || (state.Halted && state.HaltedAt != nil && !state.HaltedAt.Before(started)) {
@@ -893,14 +894,17 @@ func runOrchestratorCandidates(ctx context.Context, s OrchestratorSpec, round st
 			return err
 		}
 		if failure == nil {
+			clearRecoveryChildSignaled(dir)
 			return nil
 		}
 	}
 	if failure != nil && ctx.Err() == nil && !exists(filepath.Join(dir, "stop")) && !orchestratorHalted(dir, st.Start) {
 		if childSig, ok := childTerminatedByShutdownSignal(failure); ok {
 			markRecoveryChildSignaled(dir, "orch", s.Name, st.Start, "", childSig, "running", st.Rounds)
+			return failure
 		}
 	}
+	clearRecoveryChildSignaled(dir)
 	return failure
 }
 

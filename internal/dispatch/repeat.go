@@ -121,6 +121,7 @@ func repeatRoundsNotify(dir string, m Meta, signals <-chan os.Signal, now func()
 		if err := WriteJSON(filepath.Join(dir, "result.json"), r); err != nil {
 			return err
 		}
+		clearRecoveryInterrupted(dir)
 		finishRecoveryActive(dir)
 		noticeRepeatEnd(dir, m, r, reason)
 		if err := followHandoff(dir, m, reason); err != nil {
@@ -628,13 +629,17 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 		recordRecoveryActive(dir, "orch", name, st.Start, "", "running", st.Rounds+1)
 		err = RunOrchestratorRound(roundCtx, s, &st, d)
 		cancel()
-		if sigInterrupted.Load() && !exists(filepath.Join(dir, "stop")) {
-			return nil
-		}
 		if errors.Is(err, ErrSourceDeferred) {
 			err = nil // Deferral keeps state waiting and the cursor in place.
 		}
+		if err == nil {
+			clearRecoveryInterrupted(dir)
+		}
+		if err != nil && sigInterrupted.Load() && !exists(filepath.Join(dir, "stop")) {
+			return nil
+		}
 		if exists(filepath.Join(dir, "stop")) {
+			clearRecoveryInterrupted(dir)
 			notice("stopped", "stopped")
 			st.State = "stopped"
 			st.Next = time.Time{}
@@ -657,11 +662,15 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 				st.State = "complete"
 			}
 			if st.State == "complete" {
+				clearRecoveryInterrupted(dir)
 				notice("goal met (complete)", "complete")
 			}
 			st.Next = time.Time{}
 			if e := persist(); e != nil {
 				return e
+			}
+			if st.State != "complete" && sigInterrupted.Load() && !exists(filepath.Join(dir, "stop")) {
+				markRecoveryInterrupted(dir, "orch", name, st.Start, "", "terminated", st.State, st.Rounds)
 			}
 			return err
 		}
@@ -669,6 +678,10 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 		st.Next = nextRound(now, d.Now(), every)
 		if e := persist(); e != nil {
 			return e
+		}
+		if sigInterrupted.Load() && !exists(filepath.Join(dir, "stop")) {
+			markRecoveryInterrupted(dir, "orch", name, st.Start, "", "terminated", st.State, st.Rounds)
+			return nil
 		}
 		recordRecoveryActive(dir, "orch", name, st.Start, "", st.State, st.Rounds)
 	}

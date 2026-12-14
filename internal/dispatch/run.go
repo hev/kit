@@ -447,6 +447,10 @@ func superviseRound(name string) (superviseErr error) {
 		}
 		attempt := m
 		attempt.Harness, attempt.Model, attempt.Effort = target.Harness, target.Model, target.Effort
+		if i > 0 {
+			r.Signal = ""
+			clearRecoveryChildSignaled(dir)
+		}
 		r.Harness, r.Model, r.Error, r.Session, r.ExitCode = target.Harness, target.Model, "", "", 1
 		setupErr := workerAttempt(dir, wt, resultPath, attempt, &r, log, signals)
 		if setupErr != nil && !r.Interrupted {
@@ -507,6 +511,9 @@ func superviseRound(name string) (superviseErr error) {
 			r.Error = "invalid validator verdict: " + err.Error()
 			r.Verdict = nil
 		}
+	}
+	if !r.Interrupted && (r.ExitCode == 0 || r.Stopped || r.Timeout || r.Halted || r.HaltEscalated || (len(r.Attempts) > 0 && r.Attempts[len(r.Attempts)-1].Status == "succeeded")) {
+		clearRecoveryInterrupted(dir)
 	}
 	if e = WriteJSON(resultPath, r); e != nil {
 		return e
@@ -920,6 +927,7 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 					r.Signal = sig.String()
 					if exists(filepath.Join(dir, "stop")) || isOperatorInterruptSignal(sig) {
 						r.Stopped = true
+						clearRecoveryInterrupted(dir)
 					} else {
 						r.Interrupted = true
 						markRecoveryInterrupted(dir, "run", m.Name, r.Start, m.SpanID, sig.String(), "running", loadSchedule(dir).Rounds)
@@ -928,7 +936,11 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 					if !exists(filepath.Join(dir, "stop")) {
 						if childSig, ok := childTerminatedByShutdownSignal(e); ok {
 							markRecoveryChildSignaled(dir, "run", m.Name, r.Start, m.SpanID, childSig, "running", loadSchedule(dir).Rounds)
+						} else {
+							clearRecoveryChildSignaled(dir)
 						}
+					} else {
+						clearRecoveryInterrupted(dir)
 					}
 				}
 				finished = true
@@ -942,6 +954,7 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 				}
 				if _, err := os.Stat(filepath.Join(dir, "stop")); err == nil {
 					r.Stopped = true
+					clearRecoveryInterrupted(dir)
 					kill()
 					e = <-done
 					finished = true
@@ -949,6 +962,7 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 					// A halt that has not ended its turn in time becomes a
 					// hard stop, and the result says so.
 					r.HaltEscalated = true
+					clearRecoveryInterrupted(dir)
 					kill()
 					e = <-done
 					finished = true
@@ -957,6 +971,7 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 				r.Signal = sig.String()
 				if exists(filepath.Join(dir, "stop")) || isOperatorInterruptSignal(sig) {
 					r.Stopped = true
+					clearRecoveryInterrupted(dir)
 				} else {
 					r.Interrupted = true
 					markRecoveryInterrupted(dir, "run", m.Name, r.Start, m.SpanID, sig.String(), "running", loadSchedule(dir).Rounds)
@@ -966,6 +981,7 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 				finished = true
 			case <-deadline.C:
 				r.Timeout = true
+				clearRecoveryChildSignaled(dir)
 				kill()
 				e = <-done
 				finished = true
