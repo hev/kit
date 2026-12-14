@@ -33,7 +33,17 @@ type pidRecord struct {
 var created = processCreated
 var launch = launchSupervisor
 
+var errWindowsProcessExited = errors.New("process exited")
+
+func isWindowsProcessGoneError(err error) bool {
+	return errors.Is(err, windows.ERROR_INVALID_PARAMETER) ||
+		errors.Is(err, errWindowsProcessExited)
+}
+
 func processCreated(pid int) (uint64, error) {
+	if !validProcessPID(pid) {
+		return 0, fmt.Errorf("out-of-range Windows PID %d", pid)
+	}
 	h, e := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if e != nil {
 		return 0, e
@@ -44,14 +54,18 @@ func processCreated(pid int) (uint64, error) {
 		return 0, e
 	}
 	if exit != 259 {
-		return 0, fmt.Errorf("process exited")
+		return 0, errWindowsProcessExited
 	}
 	var a, b, c, d windows.Filetime
 	e = windows.GetProcessTimes(h, &a, &b, &c, &d)
 	if e != nil {
 		return 0, e
 	}
-	return uint64(a.HighDateTime)<<32 | uint64(a.LowDateTime), nil
+	ts := uint64(a.HighDateTime)<<32 | uint64(a.LowDateTime)
+	if ts == 0 {
+		return 0, fmt.Errorf("process creation time unavailable")
+	}
+	return ts, nil
 }
 func writeProcessRecord(path string, pid int) error {
 	t, e := created(pid)
@@ -67,11 +81,11 @@ func processRecordLiveContext(_ context.Context, path string) bool { return proc
 
 func processRecordLive(path string) bool {
 	var p pidRecord
-	if readJSON(path, &p) != nil {
+	if readJSON(path, &p) != nil || !validProcessPID(p.PID) || p.Created == 0 {
 		return false
 	}
 	t, e := created(p.PID)
-	return e == nil && t == p.Created
+	return e == nil && t > 0 && t == p.Created
 }
 func terminationSignals() []os.Signal { return []os.Signal{os.Interrupt, syscall.SIGTERM} }
 func recordHarness(dir string, c *exec.Cmd) error {
@@ -83,7 +97,9 @@ func stopHarness(dir string) error {
 		return nil
 	}
 	var p pidRecord
-	_ = readJSON(path, &p)
+	if readJSON(path, &p) != nil || !validProcessPID(p.PID) {
+		return nil
+	}
 	return helperExec("taskkill", "/PID", strconv.Itoa(p.PID), "/T", "/F").Run()
 }
 func liveNames() (map[string]bool, error) {
@@ -250,21 +266,48 @@ func notificationSessionExists(name string) bool { return false }
 // as when Windows has reused the PID for a service.
 func processRecordMayBeLive(path string) bool {
 	var p pidRecord
-	if readJSON(path, &p) != nil {
+	if readJSON(path, &p) != nil || !validProcessPID(p.PID) || p.Created == 0 {
 		return false
 	}
 	t, e := created(p.PID)
 	if e == nil {
-		return t == p.Created
+		return t > 0 && t == p.Created
+	}
+	if isWindowsProcessGoneError(e) {
+		return false
 	}
 	if !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
-		return false
+		return true
 	}
 	image, e := processImage(p.PID)
 	if errors.Is(e, os.ErrNotExist) {
 		return false
 	}
 	return e != nil || hevImage(image)
+}
+
+// processPIDMayBeLive reports whether pid is a valid positive 32-bit PID whose
+// process is currently running or cannot be proven exited on Windows. It never
+// grants termination authority.
+func processPIDMayBeLive(pid int) bool {
+	if !validProcessPID(pid) {
+		return false
+	}
+	_, e := created(pid)
+	if e == nil {
+		return true
+	}
+	if isWindowsProcessGoneError(e) {
+		return false
+	}
+	if !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
+		return true
+	}
+	image, ie := processImage(pid)
+	if errors.Is(ie, os.ErrNotExist) {
+		return false
+	}
+	return ie != nil || hevImage(image)
 }
 
 // processImage is replaced in tests, which must not read the process table.
@@ -297,4 +340,59 @@ func hevImage(image string) bool {
 	}
 	self, err := os.Executable()
 	return err == nil && strings.EqualFold(image, filepath.Base(self))
+}
+
+func currentProcessIdentity() (int, string, error) {
+	pid := os.Getpid()
+	t, err := created(pid)
+	if err != nil || t == 0 {
+		return 0, "", fmt.Errorf("current process identity unavailable: %w", err)
+	}
+	return pid, strconv.FormatUint(t, 10), nil
+}
+
+func inspectProcessIdentity(pid int, createdToken string) processRecordState {
+	want, ok := parseDecimalProcessCreatedToken(createdToken)
+	if !validProcessPID(pid) || !ok {
+		return processRecordMalformed
+	}
+	t, e := created(pid)
+	if e == nil {
+		if t == 0 {
+			return processRecordAmbiguous
+		}
+		if t == want {
+			return processRecordLiveNow
+		}
+		return processRecordDead
+	}
+	if isWindowsProcessGoneError(e) {
+		return processRecordDead
+	}
+	if !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
+		return processRecordAmbiguous
+	}
+	image, ie := processImage(pid)
+	if errors.Is(ie, os.ErrNotExist) {
+		return processRecordDead
+	}
+	if ie != nil || hevImage(image) {
+		return processRecordAmbiguous
+	}
+	return processRecordDead
+}
+
+func childTerminatedByShutdownSignal(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	ee, ok := err.(*exec.ExitError)
+	if !ok {
+		return "", false
+	}
+	switch uint32(ee.ExitCode()) {
+	case 0x40010004:
+		return "windows-shutdown", true
+	}
+	return "", false
 }

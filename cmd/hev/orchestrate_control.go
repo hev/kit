@@ -345,6 +345,9 @@ func remoteOrchestrateControl(cmd *cobra.Command, t orchestratorTarget, name, ve
 		if s := r.Files["steer.json"]; s != "" && s != "[]" && s != "null" {
 			fmt.Fprint(out, steerReceiptTable(s))
 		}
+		if recSummary := recoverySummaryFromJSON(r.Files["recovery.json"]); recSummary != "" {
+			fmt.Fprintf(out, "Recovery: %s\n", scrubShown(recSummary))
+		}
 	case "logs":
 		fmt.Fprint(out, r.Log)
 	case "adopt":
@@ -416,6 +419,11 @@ func showLocalOrchestrator(w io.Writer, name, dir string, last int) error {
 			for _, sig := range st.Signals {
 				fmt.Fprintf(w, "  %s %s event=%s run=%s %s\n", sig.At.Format(time.RFC3339), sig.Kind, sig.Event, sig.Run, sig.Error)
 			}
+		}
+	}
+	if rb, re := os.ReadFile(filepath.Join(dir, "recovery.json")); re == nil {
+		if recSummary := recoverySummaryFromJSON(string(rb)); recSummary != "" {
+			fmt.Fprintln(w, "Recovery: "+scrubShown(recSummary))
 		}
 	}
 	return nil

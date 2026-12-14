@@ -31,6 +31,9 @@ func HandleAs(q Request, sender string) (Response, error) {
 	if q.Action == "update" || q.Action == "update-hold" {
 		return Response{}, fmt.Errorf("permission denied: updating a host is an owner action; %s is a member here", sender)
 	}
+	if q.Action == "recover" || q.Action == "recover-status" || q.Action == "recover-hold" || q.Action == "recover-control" {
+		return Response{}, fmt.Errorf("permission denied: host recovery is an owner action; %s is a member here", sender)
+	}
 	if err := authorizeSender(&q, sender); err != nil {
 		return Response{}, err
 	}

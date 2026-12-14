@@ -75,8 +75,19 @@ func sweepDiedRun(ctx context.Context, dir string, cutoff, now time.Time, send f
 	if readJSON(path, &r) != nil || !diedNoticeEligible(r, cutoff, now) ||
 		readJSON(filepath.Join(dir, "meta.json"), &m) != nil || m.Imported || m.Forward != nil ||
 		exists(filepath.Join(dir, "stop")) ||
+		exists(queuePath(filepath.Base(dir))) ||
 		processRecordLiveContext(ctx, filepath.Join(dir, "admission.json")) ||
-		processRecordLiveContext(ctx, filepath.Join(dir, "supervisor.json")) {
+		processRecordLiveContext(ctx, filepath.Join(dir, "supervisor.json")) ||
+		processRecordLiveContext(ctx, filepath.Join(dir, "harness.json")) ||
+		processRecordMayBeLive(filepath.Join(dir, "admission.json")) ||
+		processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) ||
+		processRecordMayBeLive(filepath.Join(dir, "harness.json")) ||
+		processRecordBlocksLaunch(filepath.Join(dir, "admission.json")) ||
+		processRecordBlocksLaunch(filepath.Join(dir, "supervisor.json")) ||
+		processRecordBlocksLaunch(filepath.Join(dir, "harness.json")) ||
+		processRecordUnknownOrMalformed(filepath.Join(dir, "harness.json")) ||
+		recoveryRecordBlocksLaunch(dir) ||
+		recoveryPending(dir, r) {
 		unlock()
 		return nil
 	}
@@ -125,7 +136,12 @@ func sweepDiedRun(ctx context.Context, dir string, cutoff, now time.Time, send f
 	}
 	defer unlock()
 	var latest Result
-	if readJSON(path, &latest) != nil || !latest.Start.Equal(r.Start) || latest.NotifyError != r.NotifyError {
+	if readJSON(path, &latest) != nil || !latest.Start.Equal(r.Start) || latest.NotifyError != r.NotifyError ||
+		processRecordBlocksLaunch(filepath.Join(dir, "admission.json")) ||
+		processRecordBlocksLaunch(filepath.Join(dir, "supervisor.json")) ||
+		processRecordBlocksLaunch(filepath.Join(dir, "harness.json")) ||
+		recoveryRecordBlocksLaunch(dir) ||
+		recoveryPending(dir, latest) {
 		return nil
 	}
 	var owner Meta

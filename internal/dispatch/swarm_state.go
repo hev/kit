@@ -226,7 +226,7 @@ func SwarmUp(text string, dry bool) (SwarmPlan, error) {
 		return plan, fmt.Errorf("orchestrator %s exists and is not a swarm", name)
 	}
 	dir := OrchestratorDir(name)
-	if processRecordLive(filepath.Join(dir, "supervisor.json")) {
+	if orchestratorOccupiesSupervisor(dir) {
 		cur, _ := os.ReadFile(filepath.Join(OrchestratorConfigDir(), name+".md"))
 		if string(cur) != plan.OrchSpec {
 			return plan, fmt.Errorf("swarm %s is running and its orchestrator fields changed; run hev swarm down %s, then up", name, name)

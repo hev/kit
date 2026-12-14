@@ -167,12 +167,17 @@ func sweepQueue(exclude string) error {
 		}
 		for _, d := range dirs {
 			dir := filepath.Join(Root(), d.Name())
-			if d.IsDir() && ValidName(d.Name()) && !supervisorLive(dir) && !processRecordLive(filepath.Join(dir, "admission.json")) {
-				if err := stopHarness(dir); err != nil {
+			if d.IsDir() && ValidName(d.Name()) && d.Name() != exclude &&
+				!processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) &&
+				!processRecordMayBeLive(filepath.Join(dir, "admission.json")) &&
+				!processRecordBlocksLaunch(filepath.Join(dir, "supervisor.json")) &&
+				!processRecordBlocksLaunch(filepath.Join(dir, "admission.json")) &&
+				!processRecordUnknownOrMalformed(filepath.Join(dir, "harness.json")) &&
+				!recoveryRecordBlocksLaunch(dir) {
+				if err := queueReapOrUnlinkHarness(dir); err != nil {
 					unlock()
 					return err
 				}
-				_ = os.Remove(filepath.Join(dir, "harness.json"))
 			}
 		}
 		entries, err := queueEntries()
@@ -181,8 +186,9 @@ func sweepQueue(exclude string) error {
 			// entry. Preserve that run for inspection and advance the FIFO once
 			// its admission owner is gone; never launch the same name twice.
 			dir := filepath.Join(Root(), entries[0].Request.Name)
-			if exists(dir) && !processRecordLive(filepath.Join(dir, "admission.json")) {
-				if !supervisorLive(dir) {
+			admPath := filepath.Join(dir, "admission.json")
+			if exists(dir) && !processRecordMayBeLive(admPath) && !processRecordBlocksLaunch(admPath) {
+				if !queueDirBlocksAdmissionOverwrite(dir) {
 					var m Meta
 					if readJSON(filepath.Join(dir, "meta.json"), &m) != nil {
 						if err = WriteJSON(filepath.Join(dir, "meta.json"), entries[0].Request.Meta); err != nil {
@@ -233,9 +239,19 @@ func sweepQueue(exclude string) error {
 			}
 			if exists(queuePath(q.Name)) {
 				dir := filepath.Join(Root(), q.Name)
-				if processRecordLive(filepath.Join(dir, "admission.json")) || supervisorLive(dir) {
+				admPath := filepath.Join(dir, "admission.json")
+				supPath := filepath.Join(dir, "supervisor.json")
+				if processRecordMayBeLive(admPath) || processRecordBlocksLaunch(admPath) || supervisorLive(dir) || processRecordMayBeLive(supPath) || processRecordBlocksLaunch(supPath) {
 					unlock()
 					return nil
+				}
+				if exists(dir) && queueDirBlocksAdmissionOverwrite(dir) {
+					if e := os.Remove(queuePath(q.Name)); e != nil {
+						unlock()
+						return e
+					}
+					unlock()
+					continue
 				}
 				if e := os.MkdirAll(dir, 0700); e != nil {
 					unlock()

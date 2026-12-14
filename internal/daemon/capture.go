@@ -183,6 +183,14 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 	cycle := captureCycle{state: index.LoadState()}
 	cycle.options.FilterTurns = primaryFilterTurns(cfg.workspaces)
 	run := func() {
+		recoveryCtx, cancelRecovery := context.WithTimeout(ctx, 2*time.Minute)
+		recoveryReport, recoveryErr := dispatch.SweepRecoveryBackstop(recoveryCtx)
+		cancelRecovery()
+		if recoveryErr != nil {
+			logger.Warn("dispatch recovery sweep", "error", captureError("sweep dispatch recovery", recoveryErr))
+		} else if recoveryReport.Recovered > 0 || recoveryReport.Exhausted > 0 {
+			logger.Info("dispatch recovery sweep", "recovered", recoveryReport.Recovered, "deferred", recoveryReport.Deferred, "exhausted", recoveryReport.Exhausted)
+		}
 		if err := dispatch.SweepQueueBackstop(); err != nil {
 			logger.Warn("dispatch queue sweep", "error", captureError("sweep dispatch queue", err))
 		}
@@ -192,9 +200,14 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 		if err != nil {
 			logger.Warn("dispatch died-run sweep", "error", captureError("sweep died dispatches", err))
 		}
+		var attachRecovery *dispatch.RecoveryReport
+		if recoveryReport.Recovered > 0 || recoveryReport.Deferred > 0 || recoveryReport.Exhausted > 0 || recoveryReport.Failed > 0 || recoveryReport.Hold != nil || !recoveryReport.Enabled {
+			repCopy := recoveryReport
+			attachRecovery = &repCopy
+		}
 		if primaryErr != nil {
 			logger.Error("capture target failed", "target", primaryTarget, "error", primaryErr.Error())
-			status.publish(0, primaryStatus, Status{LastRun: time.Now().UTC(), LastError: primaryErr.Error()})
+			status.publish(0, primaryStatus, Status{LastRun: time.Now().UTC(), LastError: primaryErr.Error(), Recovery: attachRecovery})
 			return
 		}
 		primaryStatus.Storage = primary.Mode
@@ -204,6 +217,7 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 		scanCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		result := cycle.run(scanCtx, primary, logger.With("target", primaryTarget))
+		result.Recovery = attachRecovery
 		if drainer != nil {
 			if finishScan != nil {
 				finishScan()

@@ -159,11 +159,19 @@ func TestAccountBudgetPartitionRejoin(t *testing.T) {
 	if e := f.services[2].Join(f.services[0].Status().Bound); e != nil {
 		t.Fatal(e)
 	}
-	for i, c := range f.caches {
-		f.selectHost(t, i)
-		c.PublishCluster()
+	lastPublish := time.Time{}
+	publishAll := func() {
+		for i, c := range f.caches {
+			f.selectHost(t, i)
+			c.PublishCluster()
+		}
+		lastPublish = time.Now()
 	}
+	publishAll()
 	waitUsage(t, "rejoin converges", func() bool {
+		if time.Since(lastPublish) >= time.Second {
+			publishAll()
+		}
 		for _, b := range f.bridges {
 			a := b.Usage("op", time.Now())
 			if !a.Visible || a.UsedDay != 8 {

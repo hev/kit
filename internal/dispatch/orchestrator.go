@@ -54,6 +54,8 @@ type OrchestratorState struct {
 	// lifetime; attention subjects use FirstStart so an unchanged open
 	// decision stays one notice across it. Empty until the first reapply.
 	FirstStart string `json:"first_start,omitempty"`
+	// Recovery summarizes host-local recovery status when non-empty.
+	Recovery string `json:"recovery,omitempty"`
 }
 type OrchestratorPacket struct {
 	Source     SourceBatch            `json:"source"`
@@ -144,6 +146,9 @@ func orchestratorSession(ctx context.Context, s OrchestratorSpec, dir string, p 
 	}
 	if p.Rotate {
 		prompt += " This is a rotation round: write a short summary checkpoint that replaces the previous lineage."
+	}
+	if rec, ok := LoadRecoveryRecord(OrchestratorDir(s.Name)); ok && rec.Attempts > 0 {
+		prompt += fmt.Sprintf(" This orchestrator supervisor was automatically recovered after a host or process interruption (recovery #%d) from its last durable checkpoint. Inspect packet.checkpoint, packet.evidence, and open PR/run states before repeating external actions.", rec.Attempts)
 	}
 	descriptor, ok := harness.DispatchFor(s.Harness)
 	if !ok {
@@ -261,6 +266,8 @@ func ListOrchestrators() ([]OrchestratorState, error) {
 				s.RunsToday = b.Runs
 			}
 		}
+		rec, hasRec := LoadRecoveryRecord(OrchestratorDir(n))
+		s.Recovery = RecoverySummary(rec, hasRec)
 		out = append(out, s)
 	}
 	return out, nil
@@ -417,6 +424,7 @@ func applyOrchestrator(text string, dry bool, owner *Host) (OrchestratorSpec, er
 		}
 		// Apply only queues; the launched supervisor delivers.
 		_ = orchestratorLifecycle(s, st, "started/applied", "applied")
+		resetRecoveryForOperatorRestart(dir, "orch", s.Name, true)
 	}
 	return s, nil
 }
@@ -432,6 +440,9 @@ func orchestratorBusy(name string) error {
 		if processRecordMayBeLive(filepath.Join(dir, record)) {
 			return fmt.Errorf("stop orchestrator before applying changes: %s names a process that may still be running; run hev orchestrate stop %s first", record, name)
 		}
+	}
+	if activeRecoveryLeaseOccupies(dir) {
+		return fmt.Errorf("stop orchestrator before applying changes: recovery.json names a leased supervisor process that may still be running; run hev orchestrate stop %s first", name)
 	}
 	return nil
 }
@@ -466,6 +477,9 @@ func LaunchOrchestrator(name string) error {
 		var p pidRecord
 		_ = readJSON(record, &p)
 		return fmt.Errorf("not starting a second supervisor: %s names process %d, which may still be running but cannot be queried from this session; run hev orchestrate stop %s, or delete %s if that process is not a hev supervisor", record, p.PID, name, record)
+	}
+	if activeRecoveryLeaseOccupies(dir) {
+		return fmt.Errorf("not starting a second supervisor: recovery.json names a leased supervisor process for %s that may still be running; run hev orchestrate stop %s first", name, name)
 	}
 	exe, e := os.Executable()
 	if e != nil {
@@ -514,7 +528,7 @@ func OrchestratorControl(name, action, to string) error {
 	if (action == "stop" || action == "handoff" || action == "retire") && !processRecordMayBeLive(filepath.Join(OrchestratorDir(name), "supervisor.json")) {
 		clearOrchestratorLaunch(name)
 	}
-	if !processRecordLive(filepath.Join(OrchestratorDir(name), "supervisor.json")) {
+	if !processRecordLive(filepath.Join(OrchestratorDir(name), "supervisor.json")) && !processRecordMayBeLive(filepath.Join(OrchestratorDir(name), "supervisor.json")) {
 		flushOrchestratorNotices(spec, orchestratorNoticeSender)
 		if action == "stop" {
 			dir := OrchestratorDir(name)
@@ -559,6 +573,7 @@ func orchestratorControl(spec OrchestratorSpec, action, to string) error {
 		if e := os.WriteFile(filepath.Join(dir, action), []byte("stop"), 0600); e != nil {
 			return e
 		}
+		clearRecoveryEvidenceForTerminalAction(dir, "explicit stop file present")
 		if e := stopHarness(dir); e != nil {
 			return e
 		}
@@ -582,6 +597,9 @@ func orchestratorControl(spec OrchestratorSpec, action, to string) error {
 		if e := os.WriteFile(filepath.Join(dir, "wake"), []byte("resume"), 0600); e != nil {
 			return e
 		}
+		if !processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) {
+			resetRecoveryForOperatorRestart(dir, "orch", name, false)
+		}
 		_ = orchestratorLifecycle(spec, st, "resumed", "resumed:"+time.Now().UTC().Format(time.RFC3339Nano))
 		return nil
 	case "retire":
@@ -589,7 +607,11 @@ func orchestratorControl(spec OrchestratorSpec, action, to string) error {
 			return fmt.Errorf("retire requires --to SESSION")
 		}
 		// The on-disk name stays handoff.json and the state handed-off.
-		return WriteJSON(filepath.Join(dir, "handoff.json"), map[string]string{"to": to})
+		if e := WriteJSON(filepath.Join(dir, "handoff.json"), map[string]string{"to": to}); e != nil {
+			return e
+		}
+		clearRecoveryEvidenceForTerminalAction(dir, "handed-off")
+		return nil
 	}
 	return fmt.Errorf("unknown control %s", action)
 }
@@ -834,6 +856,7 @@ func runOrchestratorCandidates(ctx context.Context, s OrchestratorSpec, round st
 			return fmt.Errorf("orchestrator stopped")
 		}
 		if i > 0 {
+			clearRecoveryChildSignaled(dir)
 			state := store.LoadState()
 			_, pending := store.ActiveHalt()
 			if pending || (state.Halted && state.HaltedAt != nil && !state.HaltedAt.Before(started)) {
@@ -880,9 +903,17 @@ func runOrchestratorCandidates(ctx context.Context, s OrchestratorSpec, round st
 			return err
 		}
 		if failure == nil {
+			clearRecoveryChildSignaled(dir)
 			return nil
 		}
 	}
+	if failure != nil && ctx.Err() == nil && !exists(filepath.Join(dir, "stop")) && !orchestratorHalted(dir, st.Start) {
+		if childSig, ok := childTerminatedByShutdownSignal(failure); ok {
+			markRecoveryChildSignaled(dir, "orch", s.Name, st.Start, "", childSig, "running", st.Rounds)
+			return failure
+		}
+	}
+	clearRecoveryChildSignaled(dir)
 	return failure
 }
 
@@ -1074,7 +1105,7 @@ func addOrchestratorRows(r *Response) error {
 		if exists(filepath.Join(OrchestratorDir(st.Name), "order.md")) {
 			until = "all followed runs merged or abandoned"
 		}
-		r.Rows = append(r.Rows, Row{Kind: "orch", Meta: Meta{WorkspaceName: spec.WorkspaceName, Order: Order{Name: "o-" + st.Name, Host: st.Host, Reply: spec.Reply, Until: until}, Start: st.Start}, State: st.State, Schedule: Schedule{Rounds: st.Rounds, Next: st.Next, Reason: st.StallReason}, Error: st.Error, Steer: steerCounts(OrchestratorDir(st.Name)), Attention: attentionStatus(OrchestratorDir(st.Name))})
+		r.Rows = append(r.Rows, Row{Kind: "orch", Meta: Meta{WorkspaceName: spec.WorkspaceName, Order: Order{Name: "o-" + st.Name, Host: st.Host, Reply: spec.Reply, Until: until}, Start: st.Start}, State: st.State, Schedule: Schedule{Rounds: st.Rounds, Next: st.Next, Reason: st.StallReason}, Error: st.Error, Steer: steerCounts(OrchestratorDir(st.Name)), Attention: attentionStatus(OrchestratorDir(st.Name)), Recovery: st.Recovery})
 	}
 	return nil
 }

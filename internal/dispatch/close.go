@@ -77,7 +77,7 @@ func closeRun(dir string, q Request) (Response, error) {
 	if err := checkCheckoutIdle(dir); err != nil {
 		return r, err
 	}
-	if supervisorLive(dir) || processRecordLive(filepath.Join(dir, "admission.json")) {
+	if workerOccupiesSlot(dir) || supervisorLive(dir) || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordLive(filepath.Join(dir, "admission.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) || activeRecoveryLeaseOccupies(dir) {
 		return r, fmt.Errorf("stop running order before close")
 	}
 	resultPath := filepath.Join(dir, "result.json")
@@ -129,6 +129,7 @@ func closeRun(dir string, q Request) (Response, error) {
 	if err := WriteJSON(resultPath, result); err != nil {
 		return r, err
 	}
+	clearRecoveryEvidenceForTerminalAction(dir, "closed")
 	r.Message = "closed " + q.Name
 	if reason != "" {
 		r.Message += ": " + reason

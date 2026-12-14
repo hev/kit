@@ -90,10 +90,12 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	var signalReceived atomic.Value
 	go func() {
 		select {
 		case <-ctx.Done():
-		case <-signals:
+		case sig := <-signals:
+			signalReceived.Store(sig.String())
 			cancel()
 		}
 	}()
@@ -235,7 +237,19 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	}
 	if e != nil {
 		r.Timeout = sandboxTimedOut(ctx, e, idleExpired.Load())
-		r.Stopped = !r.Timeout && ctx.Err() != nil
+		if !r.Timeout && ctx.Err() != nil {
+			sig, _ := signalReceived.Load().(string)
+			if sig != "" {
+				r.Signal = sig
+			}
+			if sig != "" && sig != "interrupt" && !exists(filepath.Join(dir, "stop")) {
+				r.Interrupted = true
+				r.ExitCode = 143
+				markRecoveryInterrupted(dir, "run", m.Name, r.Start, m.SpanID, sig, "running", loadSchedule(dir).Rounds)
+			} else {
+				r.Stopped = true
+			}
+		}
 		return e
 	}
 	if e := v.Close(); e != nil {

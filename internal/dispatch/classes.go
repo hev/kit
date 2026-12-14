@@ -145,10 +145,7 @@ func reserveClassSlot(q Request) (Response, error) {
 	if exists(filepath.Join(Root(), q.Name)) {
 		return r, fmt.Errorf("%w: %s", errRunExists, q.Name)
 	}
-	live, e := liveNames()
-	if e == nil {
-		e = addReservations(live)
-	}
+	occupied, e := occupiedRuns()
 	if e != nil {
 		return r, e
 	}
@@ -156,7 +153,7 @@ func reserveClassSlot(q Request) (Response, error) {
 	if e != nil {
 		return r, fmt.Errorf("target admission config: %w", e)
 	}
-	if e = admitClass(policy.Classes, o.Class, q.Name, live); e != nil {
+	if e = admitClass(policy.Classes, o.Class, q.Name, occupied); e != nil {
 		return r, e
 	}
 	if e = os.MkdirAll(classReservationDir(), 0700); e != nil {

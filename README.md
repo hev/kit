@@ -116,7 +116,8 @@ hosts with `hev dispatch`.
 - **Durable orchestration (`hev orchestrate`):** Hand off review, rework, and
   merge-on-green loops with `hev orchestrate follow`, or run gated
   order-of-magnitude scale ladders with `hev orchestrate climb` — surviving
-  laptop sleep.
+  laptop sleep and host reboots with automatic host-local recovery
+  (`hev dispatch recover`; [`docs/recovery.md`](docs/recovery.md)).
 - **Reviews & host-owned admission:** Run and track structured reviews with
   `hev review` (`run`, `put`, `add`, `resolve`, `search`). Each receiving host
   enforces its own capacity (`cap`) and `[admission] repos` policy so senders

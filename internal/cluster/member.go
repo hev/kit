@@ -438,6 +438,11 @@ func (n *Node) join(addr string, automatic bool) error {
 	n.Counters.mu.Lock()
 	n.ready = true
 	n.Counters.mu.Unlock()
+	if paused {
+		if snap := n.snapshot(); len(snap) <= maxWire {
+			n.broadcastState(snap)
+		}
+	}
 	n.mu.Lock()
 	return nil
 }

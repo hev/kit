@@ -193,7 +193,15 @@ func TestR167ReaperKillsStalePIDGroup(t *testing.T) {
 	go func() { done <- other.Wait() }()
 	dir := filepath.Join(Root(), "crashed")
 	_ = os.MkdirAll(dir, 0700)
-	_ = WriteJSON(filepath.Join(dir, "harness.json"), pidRecord{PID: other.Process.Pid, Created: "stale-identity"})
+	otherIdentity, err := processIdentity(other.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleToken := testDeadBootToken()
+	if processCreatedTokensEqual(staleToken, otherIdentity) {
+		staleToken = testAltDeadBootToken()
+	}
+	_ = WriteJSON(filepath.Join(dir, "harness.json"), pidRecord{PID: other.Process.Pid, Created: staleToken})
 	if err := SweepQueue(); err != nil {
 		t.Fatal(err)
 	}
