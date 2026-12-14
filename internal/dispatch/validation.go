@@ -146,6 +146,30 @@ func validateFrom(ctx context.Context, c Config, name, target string, allow bool
 // validateAs launches a validation run. A caller makes it an explicit ask,
 // recorded on the source run; without one it is the run's own follow-through.
 func validateAs(ctx context.Context, c Config, name, target string, allow bool, source string, caller *Caller) (Response, error) {
+	return validateAsMode(ctx, c, name, target, allow, source, caller, false)
+}
+
+// CheckValidation runs every validator precondition for SOURCE/NAME (hosts,
+// model independence, orchestrator scope) and launches nothing: no reservation,
+// no start, no record. A nil error means validate would be admitted by these checks.
+func CheckValidation(ctx context.Context, c Config, address, target string, allow bool) (Response, error) {
+	source, name, err := SplitRunAddress(address)
+	if err != nil {
+		return Response{}, err
+	}
+	return validateAsMode(ctx, c, name, target, allow, source, nil, true)
+}
+
+// CheckValidationLegacy is the read-only twin of Validate: --host means the
+// source inside an orchestrator and the validator target outside one.
+func CheckValidationLegacy(ctx context.Context, c Config, name, host string, allow bool) (Response, error) {
+	if currentOrchestratorIdentity() != "" {
+		return validateAsMode(ctx, c, name, "", allow, host, nil, true)
+	}
+	return validateAsMode(ctx, c, name, host, allow, "", nil, true)
+}
+
+func validateAsMode(ctx context.Context, c Config, name, target string, allow bool, source string, caller *Caller, dry bool) (Response, error) {
 	var empty Response
 	label, run, err := SplitRunAddress(name)
 	if err != nil {
@@ -159,26 +183,18 @@ func validateAs(ctx context.Context, c Config, name, target string, allow bool, 
 	}
 	if target == "" {
 		target = c.Validation.Host
-		if target == "" {
-			return empty, fmt.Errorf("no validation host configured; set [validation].host or use SOURCE/NAME --validator-host TARGET")
-		}
 	}
-	if err := c.SelectedWorkspace.RequireHost(target); err != nil {
-		return empty, err
+	// Source may still be unknown here; it is checked again once resolved.
+	if issue := preflightHosts(c, "", target); issue != nil {
+		return empty, issue
 	}
 	if source != "" {
-		if err := c.SelectedWorkspace.RequireHost(source); err != nil {
-			return empty, err
+		if issue := preflightHosts(c, source, target); issue != nil && issue.Code != PreflightSameHost {
+			return empty, issue
 		}
 	}
 	ctx = WorkspaceContext(ctx, c.SelectedWorkspace)
-	h, ok := c.Hosts[target]
-	if !ok {
-		return empty, fmt.Errorf("unknown validation host %s", target)
-	}
-	if h.OS == "windows" {
-		return empty, fmt.Errorf("Windows validation hosts are unsupported")
-	}
+	h := c.Hosts[target]
 	if source == "" {
 		for n, r := range Inventory(c, "") {
 			for _, row := range r.Rows {
@@ -199,12 +215,12 @@ func validateAs(ctx context.Context, c Config, name, target string, allow bool, 
 		return empty, fmt.Errorf("unknown parent host %s", source)
 	}
 	sameHost := source == target || (parent.Local && h.Local) || (parent.SSH != "" && parent.SSH == h.SSH)
-	if sameHost && !c.Validation.AllowSameHost {
-		return empty, fmt.Errorf("validation requires a separate host")
+	if issue := preflightHosts(c, source, target); issue != nil {
+		return empty, issue
 	}
 	show, err := RPC(ctx, parent, Request{Action: "show", Name: name})
 	if err != nil {
-		return empty, err
+		return empty, preflightAdmission(err, name)
 	}
 	var m Meta
 	var result Result
@@ -226,8 +242,11 @@ func validateAs(ctx context.Context, c Config, name, target string, allow bool, 
 	if result.Harness != "" {
 		m.Harness, m.Model = result.Harness, result.Model
 	}
-	if err = CheckValidator(m.Order, c.Validation, allow); err != nil {
-		return empty, err
+	if issue := preflightRun(c, m.Order, target, allow); issue != nil {
+		return empty, issue
+	}
+	if dry {
+		return Response{Message: fmt.Sprintf("validator ok: %s/%s on %s may validate %s (nothing launched)", c.Validation.Harness, c.Validation.Model, target, name)}, nil
 	}
 	reservation, err := RPC(ctx, parent, Request{Action: "validation-reserve", Name: name, Meta: Meta{Revision: result.Head}, Caller: caller, Note: "Validate " + name + " against its Acceptance items."})
 	if err != nil {

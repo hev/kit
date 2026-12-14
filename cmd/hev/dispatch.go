@@ -131,7 +131,7 @@ func newDispatchCommand() *cobra.Command {
 	d.AddCommand(newDispatchNoticesCommand(func() (dispatch.Config, error) { return loadWorkspaceDispatch(dispatch.ConfigPath(configPath)) }, &host))
 	for _, action := range []string{"say", "attach", "ls", "hosts", "show", "logs", "stop", "amend", "rework", "retry", "clean", "validate", "adopt", "reindex"} {
 		action := action
-		var live, compact, active, brief bool
+		var live, compact, active, brief, checkOnly bool
 		var repo, match, states, sections string
 		var tail int
 		var legacyHosts, validatorHosts []string
@@ -213,7 +213,14 @@ func newDispatchCommand() *cobra.Command {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
 				defer cancel()
 				var r dispatch.Response
-				if target != "" {
+				if checkOnly {
+					// Read-only: reports whether validate would be admitted; launches nothing.
+					if target != "" {
+						r, err = dispatch.CheckValidation(ctx, cfg, args[0], target, allowSame)
+					} else {
+						r, err = dispatch.CheckValidationLegacy(ctx, cfg, args[0], host, allowSame)
+					}
+				} else if target != "" {
 					r, err = dispatch.ValidateOn(ctx, cfg, args[0], target, allowSame)
 				} else {
 					r, err = dispatch.Validate(ctx, cfg, args[0], host, allowSame)
@@ -488,11 +495,12 @@ func newDispatchCommand() *cobra.Command {
 		if action == "validate" {
 			c.Use = "validate [SOURCE/]NAME"
 			c.Short = "Validate a completed dispatch order"
-			c.Long = "Validate SOURCE/NAME on [validation].host or use SOURCE/NAME --validator-host TARGET to select a separate validator. Both hosts must be in scope. Do not combine --host and --validator-host."
+			c.Long = "Validate SOURCE/NAME on [validation].host or use SOURCE/NAME --validator-host TARGET to select a separate validator. Both hosts must be in scope. Do not combine --host and --validator-host. Use --check to test that the validator is usable (hosts, model independence, orchestrator scope) without launching anything."
 			// Shadow the inherited flag so repeated selectors cannot silently overwrite each other.
 			c.Flags().StringArrayVar(&legacyHosts, "host", nil, "With NAME, select the validator `HOST` (in an orchestrator, select the source)")
 			c.Flags().StringArrayVar(&validatorHosts, "validator-host", nil, "Validator `TARGET` for SOURCE/NAME, overriding [validation].host")
 			c.Flags().BoolVar(&allowSame, "allow-same-model", false, "Allow the implementer's harness and model")
+			c.Flags().BoolVar(&checkOnly, "check", false, "Only check that the validator is usable (hosts, model independence, orchestrator scope); launch nothing")
 		}
 		if action == "rework" {
 			c.Flags().BoolVar(&fromValidation, "from-validation", false, "Use latest failed browser verdict")
