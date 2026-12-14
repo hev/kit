@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package testenv
 
@@ -48,7 +48,12 @@ func LiveSupervisor(t *testing.T, dir string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		created = strings.TrimSpace(string(b))
+		raw := strings.TrimSpace(string(b))
+		ts, err := time.ParseInLocation(time.ANSIC, raw, time.UTC)
+		if err != nil {
+			t.Fatalf("parse UTC ps lstart %q: %v", raw, err)
+		}
+		created = "utc:" + ts.UTC().Format("2006-01-02T15:04:05Z")
 	}
 	body, err := json.Marshal(struct {
 		PID     int    `json:"pid"`

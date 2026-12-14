@@ -1863,57 +1863,64 @@ func TestSubprocessQueueDiedRecoveryChainSafetyAcrossOpenHeldDisabled(t *testing
 }
 
 func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
-	t.Run("psLstartIdentityContext_is_invariant_across_TZ_and_locale_env", func(t *testing.T) {
+	rawLegacyPS := func(t *testing.T, pid int, tz string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "ps", "-p", itoaTest(pid), "-o", "lstart=")
+		env := make([]string, 0, len(os.Environ())+3)
+		for _, e := range os.Environ() {
+			k, _, _ := strings.Cut(e, "=")
+			if !strings.EqualFold(k, "TZ") && !strings.EqualFold(k, "LC_ALL") && !strings.EqualFold(k, "LC_TIME") && !strings.EqualFold(k, "LANG") {
+				env = append(env, e)
+			}
+		}
+		cmd.Env = append(env, "LC_ALL=C", "LANG=C", "TZ="+tz)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("raw ps under TZ=%s failed: %v", tz, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	t.Run("psTaggedUTCIdentityContext_is_invariant_across_POSIX_TZ_offsets_and_locale_env", func(t *testing.T) {
 		t.Setenv("TZ", "UTC")
 		t.Setenv("LC_ALL", "C")
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		baseTok, err := psLstartIdentityContext(ctx, os.Getpid())
+		baseTok, err := psTaggedUTCIdentityContext(ctx, os.Getpid())
 		if err != nil {
 			t.Fatal(err)
 		}
-		tUTC, canon, ok := parseCanonicalLstartProcessCreatedToken(baseTok)
-		if !ok || canon != baseTok {
-			t.Fatalf("psLstartIdentityContext returned noncanonical token %q", baseTok)
+		parsedBase := parseDarwinProcessCreatedToken(baseTok)
+		if parsedBase.kind != darwinTokenTaggedUTC || parsedBase.hasSubsec {
+			t.Fatalf("psTaggedUTCIdentityContext returned unexpected token %q (%+v)", baseTok, parsedBase)
 		}
 
-		for _, tz := range []string{"UTC", "America/Denver", "Asia/Kathmandu", "Pacific/Kiritimati", "Etc/GMT+12"} {
+		for _, tz := range []string{"UTC", "America/Denver", "Asia/Kathmandu", "Pacific/Kiritimati", "Etc/GMT+12", "XST5:20", "FOO3:17:49"} {
 			t.Setenv("TZ", tz)
 			t.Setenv("LC_ALL", "en_US.UTF-8")
 			t.Setenv("LANG", "en_US.UTF-8")
-			got, err := psLstartIdentityContext(ctx, os.Getpid())
+			got, err := psTaggedUTCIdentityContext(ctx, os.Getpid())
 			if err != nil {
-				t.Fatalf("TZ=%s psLstartIdentityContext failed: %v", tz, err)
+				t.Fatalf("TZ=%s psTaggedUTCIdentityContext failed: %v", tz, err)
 			}
 			if got != baseTok {
-				t.Fatalf("TZ=%s psLstartIdentityContext=%q, want invariant UTC %q", tz, got, baseTok)
+				t.Fatalf("TZ=%s psTaggedUTCIdentityContext=%q, want invariant tagged UTC %q", tz, got, baseTok)
 			}
 		}
 
-		// Verify raw local-TZ ps output for America/Denver and Asia/Kathmandu classifies as ambiguous legacy TZ offset on darwin.
-		for _, tz := range []string{"America/Denver", "Asia/Kathmandu"} {
-			cmd := exec.CommandContext(ctx, "ps", "-p", itoaTest(os.Getpid()), "-o", "lstart=")
-			env := make([]string, 0, len(os.Environ())+3)
-			for _, e := range os.Environ() {
-				k, _, _ := strings.Cut(e, "=")
-				if !strings.EqualFold(k, "TZ") && !strings.EqualFold(k, "LC_ALL") && !strings.EqualFold(k, "LC_TIME") && !strings.EqualFold(k, "LANG") {
-					env = append(env, e)
-				}
-			}
-			cmd.Env = append(env, "LC_ALL=C", "LANG=C", "TZ="+tz)
-			out, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("raw ps under TZ=%s failed: %v", tz, err)
-			}
-			localTok := strings.TrimSpace(string(out))
-			if localTok != baseTok && !ambiguousLegacyProcessCreatedOffsetForGOOS("darwin", baseTok, localTok) {
-				t.Fatalf("raw ps token %q under TZ=%s was not recognized as legacy TZ offset of UTC %q (tUTC=%v)",
-					localTok, tz, baseTok, tUTC)
+		// Verify raw legacy ps outputs across arbitrary POSIX offsets (including seconds) classify as ambiguous on present PIDs.
+		for _, tz := range []string{"UTC", "America/Denver", "Asia/Kathmandu", "XST5:20", "FOO3:17:49"} {
+			localTok := rawLegacyPS(t, os.Getpid(), tz)
+			if classifyObservedProcessIdentityForGOOS("darwin", baseTok, localTok) != processRecordAmbiguous {
+				t.Fatalf("raw legacy ps token %q under TZ=%s must classify as processRecordAmbiguous against %q",
+					localTok, tz, baseTok)
 			}
 		}
 	})
 
-	t.Run("darwin_12_live_variants_over_Denver_UTC_Kathmandu_plus_bare_and_no_signal", func(t *testing.T) {
+	t.Run("darwin_live_legacy_POSIX_and_tagged_UTC_variants_lifecycle_queue_and_no_signal", func(t *testing.T) {
 		prevGOOS := processIdentityGOOS
 		if processIdentityGOOS == "linux" {
 			processIdentityGOOS = "darwin"
@@ -1927,60 +1934,71 @@ func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
 		setNow(now)
 
 		t.Setenv("TZ", "UTC")
-		// Spawn a real private process-group sleeper so any unsafe signal (stopHarness / interruptHarness / queue reap)
-		// would immediately terminate it and fail the test without touching the test runner itself!
+		// Spawn real private process-group sleepers so any unsafe signal (stopHarness / interruptHarness / queue reap)
+		// immediately terminates them and fails the test without touching the test runner itself!
 		liveSup := spawnDetachedSleeper(t, filepath.Join(t.TempDir(), "live-sup.json"))
 		livePID := liveSup.cmd.Process.Pid
-		utcTok, err := processIdentity(livePID)
+		taggedSupTok, err := processIdentity(livePID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		tUTC, _, ok := parseCanonicalLstartProcessCreatedToken(utcTok)
-		if !ok {
-			t.Fatalf("unexpected noncanonical UTC token %q", utcTok)
+		parsedSup := parseDarwinProcessCreatedToken(taggedSupTok)
+		if parsedSup.kind != darwinTokenTaggedUTC {
+			t.Fatalf("expected tagged UTC supervisor token, got %q", taggedSupTok)
 		}
-		denverTok := tUTC.Add(-7 * time.Hour).Format(time.ANSIC)
-		kathmanduTok := tUTC.Add(5*time.Hour + 45*time.Minute).Format(time.ANSIC)
 
 		liveHar := spawnDetachedSleeper(t, filepath.Join(t.TempDir(), "live-har.json"))
 		harPID := liveHar.cmd.Process.Pid
-		harUTCTok, err := processIdentity(harPID)
+		taggedHarTok, err := processIdentity(harPID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		tHarUTC, _, ok := parseCanonicalLstartProcessCreatedToken(harUTCTok)
-		if !ok {
-			t.Fatalf("unexpected noncanonical harness UTC token %q", harUTCTok)
+		if parseDarwinProcessCreatedToken(taggedHarTok).kind != darwinTokenTaggedUTC {
+			t.Fatalf("expected tagged UTC harness token, got %q", taggedHarTok)
 		}
-		harDenverTok := tHarUTC.Add(-7 * time.Hour).Format(time.ANSIC)
-		harKathmanduTok := tHarUTC.Add(5*time.Hour + 45*time.Minute).Format(time.ANSIC)
+
+		supXSTTok := rawLegacyPS(t, livePID, "XST5:20")
+		harXSTTok := rawLegacyPS(t, harPID, "XST5:20")
+		supSecTok := rawLegacyPS(t, livePID, "FOO3:17:49")
+		harSecTok := rawLegacyPS(t, harPID, "FOO3:17:49")
+		supDenverTok := rawLegacyPS(t, livePID, "America/Denver")
+		harDenverTok := rawLegacyPS(t, harPID, "America/Denver")
+		supKathmanduTok := rawLegacyPS(t, livePID, "Asia/Kathmandu")
+		harKathmanduTok := rawLegacyPS(t, harPID, "Asia/Kathmandu")
+		supUntaggedUTCTok := rawLegacyPS(t, livePID, "UTC")
+		harUntaggedUTCTok := rawLegacyPS(t, harPID, "UTC")
 
 		deadPID := 999991
-		for deadPID == livePID || deadPID == harPID || deadPID == os.Getpid() || inspectProcessIdentity(deadPID, utcTok) != processRecordDead {
+		for deadPID == livePID || deadPID == harPID || deadPID == os.Getpid() || inspectProcessIdentity(deadPID, taggedSupTok) != processRecordDead {
 			deadPID++
 		}
-		reusedNonTZTok := tUTC.Add(-37*time.Minute - 13*time.Second).Format(time.ANSIC)
+		var reusedTaggedTok string
+		if parsedSup.hasSubsec {
+			reusedTaggedTok, _ = formatTaggedUTCProcessIdentityMicro(parsedSup.instant.Add(-37*time.Minute-13*time.Second).Unix(), parsedSup.usec)
+		} else {
+			reusedTaggedTok, _ = formatTaggedUTCProcessIdentitySec(parsedSup.instant.Add(-37*time.Minute - 13*time.Second))
+		}
 
 		type tzCase struct {
 			tag    string
+			tagged bool
 			supTok string
 			harTok string
 		}
 		tzCases := []tzCase{
-			{"denver", denverTok, harDenverTok},
-			{"utc", utcTok, harUTCTok},
-			{"kathmandu", kathmanduTok, harKathmanduTok},
+			{"taggedutc", true, taggedSupTok, taggedHarTok},
+			{"xst520", false, supXSTTok, harXSTTok},
+			{"foo31749", false, supSecTok, harSecTok},
+			{"denver", false, supDenverTok, harDenverTok},
+			{"untaggedutc", false, supUntaggedUTCTok, harUntaggedUTCTok},
+			{"kathmandu", false, supKathmanduTok, harKathmanduTok},
 		}
 
 		// Create all orchestrators FIRST (before writing any harness.json) so ApplyOrchestrator sees clean state.
 		type variantDirs struct {
-			wEnrolledSup   string
 			oEnrolledSup   string
-			wEnrolledNoSup string
 			oEnrolledNoSup string
-			wBareSup       string
 			oBareSup       string
-			wBareHarOnly   string
 			oBareHarOnly   string
 		}
 		variants := make([]variantDirs, len(tzCases))
@@ -1990,8 +2008,9 @@ func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
 			variants[i].oBareSup = createInterruptedOrchestratorFixture(t, "ltz-baresup-o-"+tc.tag, start, deadPID+i*10+3)
 			variants[i].oBareHarOnly = createInterruptedOrchestratorFixture(t, "ltz-barehar-o-"+tc.tag, start, deadPID+i*10+4)
 		}
-		deadLegacyOrch := createInterruptedOrchestratorFixture(t, "ltz-pos-dead-denver-o", start, deadPID+100)
-		reuseOrch := createInterruptedOrchestratorFixture(t, "ltz-pos-reuse-o", start, deadPID+101)
+		deadXSTOrch := createInterruptedOrchestratorFixture(t, "ltz-pos-dead-xst-o", start, deadPID+100)
+		deadSecOrch := createInterruptedOrchestratorFixture(t, "ltz-pos-dead-sec-o", start, deadPID+101)
+		reuseOrch := createInterruptedOrchestratorFixture(t, "ltz-pos-reuse-o", start, deadPID+102)
 
 		var protectedFiles []string
 		var checkNoSignalDirs []string
@@ -2009,7 +2028,6 @@ func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
 					AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
 				},
 			})
-			variants[i].wEnrolledSup = w1
 			protectedFiles = append(protectedFiles, filepath.Join(w1, "supervisor.json"), filepath.Join(w1, "harness.json"), filepath.Join(w1, "recovery.json"))
 
 			o1 := variants[i].oEnrolledSup
@@ -2036,7 +2054,6 @@ func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
 					AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
 				},
 			})
-			variants[i].wEnrolledNoSup = w2
 			protectedFiles = append(protectedFiles, filepath.Join(w2, "harness.json"), filepath.Join(w2, "recovery.json"))
 
 			o2 := variants[i].oEnrolledNoSup
@@ -2051,13 +2068,12 @@ func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
 			})
 			protectedFiles = append(protectedFiles, filepath.Join(o2, "harness.json"), filepath.Join(o2, "recovery.json"))
 
-			// 3. Bare legacy records BEFORE enrollment (no recovery.json! supervisor.json + harness.json)
+			// 3. Bare records BEFORE enrollment (no recovery.json! supervisor.json + harness.json)
 			w3 := createInterruptedWorkerFixture(t, "ltz-baresup-w-"+tc.tag, start, true)
 			_ = os.Remove(filepath.Join(w3, "result.json"))
 			_ = os.Remove(filepath.Join(w3, "recovery.json"))
 			writeDeadProcessFileWithToken(t, filepath.Join(w3, "supervisor.json"), livePID, tc.supTok)
 			writeDeadProcessFileWithToken(t, filepath.Join(w3, "harness.json"), harPID, tc.harTok)
-			variants[i].wBareSup = w3
 			protectedFiles = append(protectedFiles, filepath.Join(w3, "supervisor.json"), filepath.Join(w3, "harness.json"))
 
 			o3 := variants[i].oBareSup
@@ -2066,19 +2082,19 @@ func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
 			writeDeadProcessFileWithToken(t, filepath.Join(o3, "harness.json"), harPID, tc.harTok)
 			protectedFiles = append(protectedFiles, filepath.Join(o3, "supervisor.json"), filepath.Join(o3, "harness.json"))
 
-			// 4. Bare legacy harness.json-only BEFORE enrollment (no recovery.json, no supervisor.json) for non-UTC ambiguous offsets:
+			// 4. Bare harness.json-only BEFORE enrollment (no recovery.json, no supervisor.json) for ALL untagged legacy tokens:
 			w4 := createInterruptedWorkerFixture(t, "ltz-barehar-w-"+tc.tag, start, true)
 			_ = os.Remove(filepath.Join(w4, "result.json"))
 			_ = os.Remove(filepath.Join(w4, "recovery.json"))
 			_ = os.Remove(filepath.Join(w4, "supervisor.json"))
 			writeDeadProcessFileWithToken(t, filepath.Join(w4, "harness.json"), harPID, tc.harTok)
-			variants[i].wBareHarOnly = w4
-			if tc.tag != "utc" {
-				// Ambiguous legacy local-TZ harness.json MUST remain protected and never be signalled or unlinked!
+			if !tc.tagged {
+				// Every unzoned legacy harness.json (including 0s UTC, XST5:20, FOO3:17:49, Denver, Kathmandu)
+				// MUST remain protected and never be signalled or unlinked!
 				protectedFiles = append(protectedFiles, filepath.Join(w4, "harness.json"))
 				checkNoSignalDirs = append(checkNoSignalDirs, w4)
 			} else {
-				// For UTC exact live harness without supervisor.json or recovery.json, remove w4 so SweepQueue's legacy-orphan reaper does not target shared harPID.
+				// For authoritative tagged UTC live harness without supervisor.json or recovery.json, remove w4 so SweepQueue's legacy-orphan reaper does not target shared harPID.
 				_ = os.RemoveAll(w4)
 			}
 
@@ -2086,63 +2102,138 @@ func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
 			_ = os.Remove(filepath.Join(o4, "recovery.json"))
 			_ = os.Remove(filepath.Join(o4, "supervisor.json"))
 			writeDeadProcessFileWithToken(t, filepath.Join(o4, "harness.json"), harPID, tc.harTok)
-			if tc.tag != "utc" {
+			if !tc.tagged {
 				protectedFiles = append(protectedFiles, filepath.Join(o4, "harness.json"))
 				checkNoSignalDirs = append(checkNoSignalDirs, o4)
 			} else {
-				_ = os.RemoveAll(filepath.Join(OrchestratorConfigDir(), "ltz-barehar-o-utc.md"))
+				_ = os.RemoveAll(filepath.Join(OrchestratorConfigDir(), "ltz-barehar-o-taggedutc.md"))
 				_ = os.RemoveAll(o4)
 			}
 		}
 
-		// Directly verify stopHarness and interruptHarness refuse to signal ambiguous legacy TZ harness.json!
+		// Verify lifecycle guards on bare live untagged XST5:20 records:
+		// close, rework, clean, orchestratorBusy, and LaunchOrchestrator all refuse to overwrite/duplicate!
+		if _, err := Handle(Request{Action: "close", Name: "ltz-baresup-w-xst520", Note: "test"}); err == nil || !strings.Contains(err.Error(), "stop running order before close") {
+			t.Fatalf("expected close to refuse live legacy XST5:20 worker, got %v", err)
+		}
+		if _, err := Handle(Request{Action: "rework", Name: "ltz-baresup-w-xst520", Note: "test"}); err == nil || !strings.Contains(err.Error(), "stop running order before rework") {
+			t.Fatalf("expected rework to refuse live legacy XST5:20 worker, got %v", err)
+		}
+		if _, err := Handle(Request{Action: "clean", Name: "ltz-baresup-w-xst520"}); err == nil || !strings.Contains(err.Error(), "stop running order before clean") {
+			t.Fatalf("expected clean to refuse live legacy XST5:20 worker, got %v", err)
+		}
+		if err := orchestratorBusy("ltz-baresup-o-xst520"); err == nil {
+			t.Fatal("expected orchestratorBusy to refuse live legacy XST5:20 orchestrator")
+		}
+		if err := LaunchOrchestrator("ltz-baresup-o-xst520"); err == nil {
+			t.Fatal("expected LaunchOrchestrator to refuse second supervisor on live legacy XST5:20 orchestrator")
+		}
+
+		// Verify writePID refreshes a same-PID untagged legacy supervisor.json in place to an authoritative tagged UTC identity!
+		refreshDir := t.TempDir()
+		selfLegacyXST := rawLegacyPS(t, os.Getpid(), "XST5:20")
+		writeDeadProcessFileWithToken(t, filepath.Join(refreshDir, "supervisor.json"), os.Getpid(), selfLegacyXST)
+		if supervisorLive(refreshDir) {
+			t.Fatal("untagged legacy supervisor.json must not report authoritative supervisorLive before writePID refresh")
+		}
+		if err := writePID(refreshDir); err != nil {
+			t.Fatalf("writePID refresh failed: %v", err)
+		}
+		if !supervisorLive(refreshDir) {
+			t.Fatal("writePID failed to upgrade supervisor.json to authoritative tagged UTC identity")
+		}
+
+		// Directly verify stopHarness and interruptHarness refuse to signal EVERY untagged legacy TZ harness.json
+		// AND out-of-range 64-bit wrapping PIDs (1<<32, (1<<32)+harPID)!
+		if ^uint(0)>>63 == 1 {
+			shift32 := 32
+			for _, wrapPID := range []int{1 << shift32, (1 << shift32) + harPID} {
+				wrapDir := t.TempDir()
+				writeDeadProcessFileWithToken(t, filepath.Join(wrapDir, "harness.json"), wrapPID, taggedHarTok)
+				if err := stopHarness(wrapDir); err != nil {
+					t.Fatalf("stopHarness returned error on out-of-range wrapped PID %d: %v", wrapPID, err)
+				}
+				if err := interruptHarness(wrapDir); err == nil {
+					t.Fatalf("interruptHarness must refuse out-of-range wrapped PID %d", wrapPID)
+				}
+				if err := syscall.Kill(harPID, 0); err != nil {
+					t.Fatalf("live harness PID %d was killed by wrapped PID %d!", harPID, wrapPID)
+				}
+			}
+		}
 		for _, ambigDir := range checkNoSignalDirs {
 			if err := stopHarness(ambigDir); err != nil {
-				t.Fatalf("stopHarness returned error on ambiguous legacy TZ record %s: %v", filepath.Base(ambigDir), err)
+				t.Fatalf("stopHarness returned error on untagged legacy TZ record %s: %v", filepath.Base(ambigDir), err)
 			}
 			if err := interruptHarness(ambigDir); err == nil {
-				t.Fatalf("interruptHarness must refuse ambiguous legacy TZ record %s", filepath.Base(ambigDir))
+				t.Fatalf("interruptHarness must refuse untagged legacy TZ record %s", filepath.Base(ambigDir))
 			}
 			if err := syscall.Kill(harPID, 0); err != nil {
 				t.Fatalf("live harness PID %d was killed by stopHarness/interruptHarness!", harPID)
 			}
 		}
 
+		// Legacy non-recovery directory with stale tagged-UTC PID-reused harness.json on live harPID:
+		// SweepQueue MUST unlink harness.json without harming harPID!
+		staleTaggedHarDir := filepath.Join(Root(), "ltz-legacy-tagged-reuse-har")
+		if err := os.MkdirAll(staleTaggedHarDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeDeadProcessFileWithToken(t, filepath.Join(staleTaggedHarDir, "harness.json"), harPID, reusedTaggedTok)
+
 		// Positive controls:
-		// (a) Genuinely dead PID carrying legacy Denver timestamp across boot -> recovers once!
-		deadLegacyW := createInterruptedWorkerFixture(t, "ltz-pos-dead-denver-w", start, false)
-		writeDeadProcessFileWithToken(t, filepath.Join(deadLegacyW, "supervisor.json"), deadPID+99, denverTok)
-		_ = saveRecoveryRecord(deadLegacyW, &RecoveryRecord{
-			Version: 1, Kind: "run", Name: "ltz-pos-dead-denver-w", Status: "active", FirstSeenAt: start,
+		// (a) Genuinely dead PIDs (ESRCH) carrying legacy XST5:20 and FOO3:17:49 timestamps across boot -> recover once!
+		deadXSTW := createInterruptedWorkerFixture(t, "ltz-pos-dead-xst-w", start, false)
+		writeDeadProcessFileWithToken(t, filepath.Join(deadXSTW, "supervisor.json"), deadPID+98, supXSTTok)
+		_ = saveRecoveryRecord(deadXSTW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "ltz-pos-dead-xst-w", Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: "boot-legtz-0", PID: deadPID + 99, Created: denverTok, EnrolledLegacy: true,
+				BootID: "boot-legtz-0", PID: deadPID + 98, Created: supXSTTok, EnrolledLegacy: true,
 				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
 			},
 		})
-		writeDeadProcessFileWithToken(t, filepath.Join(deadLegacyOrch, "supervisor.json"), deadPID+100, denverTok)
-		_ = saveRecoveryRecord(deadLegacyOrch, &RecoveryRecord{
-			Version: 1, Kind: "orch", Name: "ltz-pos-dead-denver-o", Status: "active", FirstSeenAt: start,
+		writeDeadProcessFileWithToken(t, filepath.Join(deadXSTOrch, "supervisor.json"), deadPID+100, supXSTTok)
+		_ = saveRecoveryRecord(deadXSTOrch, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "ltz-pos-dead-xst-o", Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: "boot-legtz-0", PID: deadPID + 100, Created: denverTok, EnrolledLegacy: true,
+				BootID: "boot-legtz-0", PID: deadPID + 100, Created: supXSTTok, EnrolledLegacy: true,
 				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
 			},
 		})
 
-		// (b) Proven PID reuse on livePID (non-TZ timestamp offset -37m13s) across boot -> recovers once without signalling livePID!
-		reuseW := createInterruptedWorkerFixture(t, "ltz-pos-reuse-w", start, false)
-		writeDeadProcessFileWithToken(t, filepath.Join(reuseW, "supervisor.json"), livePID, reusedNonTZTok)
-		_ = saveRecoveryRecord(reuseW, &RecoveryRecord{
-			Version: 1, Kind: "run", Name: "ltz-pos-reuse-w", Status: "active", FirstSeenAt: start,
+		deadSecW := createInterruptedWorkerFixture(t, "ltz-pos-dead-sec-w", start, false)
+		writeDeadProcessFileWithToken(t, filepath.Join(deadSecW, "supervisor.json"), deadPID+99, supSecTok)
+		_ = saveRecoveryRecord(deadSecW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "ltz-pos-dead-sec-w", Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: "boot-legtz-0", PID: livePID, Created: reusedNonTZTok,
+				BootID: "boot-legtz-0", PID: deadPID + 99, Created: supSecTok, EnrolledLegacy: true,
 				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
 			},
 		})
-		writeDeadProcessFileWithToken(t, filepath.Join(reuseOrch, "supervisor.json"), livePID, reusedNonTZTok)
+		writeDeadProcessFileWithToken(t, filepath.Join(deadSecOrch, "supervisor.json"), deadPID+101, supSecTok)
+		_ = saveRecoveryRecord(deadSecOrch, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "ltz-pos-dead-sec-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-legtz-0", PID: deadPID + 101, Created: supSecTok, EnrolledLegacy: true,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// (b) Proven PID reuse on livePID via distinct tagged UTC identities across boot -> recovers once without signalling livePID!
+		reuseW := createInterruptedWorkerFixture(t, "ltz-pos-reuse-w", start, false)
+		writeDeadProcessFileWithToken(t, filepath.Join(reuseW, "supervisor.json"), livePID, reusedTaggedTok)
+		_ = saveRecoveryRecord(reuseW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "ltz-pos-reuse-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-legtz-0", PID: livePID, Created: reusedTaggedTok,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		writeDeadProcessFileWithToken(t, filepath.Join(reuseOrch, "supervisor.json"), livePID, reusedTaggedTok)
 		_ = saveRecoveryRecord(reuseOrch, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "ltz-pos-reuse-o", Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: "boot-legtz-0", PID: livePID, Created: reusedNonTZTok,
+				BootID: "boot-legtz-0", PID: livePID, Created: reusedTaggedTok,
 				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
 			},
 		})
@@ -2162,12 +2253,12 @@ func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
 			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
 		}
 
-		// Sweep across America/Denver -> UTC -> Asia/Kathmandu through SweepRecovery -> SweepQueue -> SweepDiedRuns -> SweepRecovery!
+		// Sweep across XST5:20 -> FOO3:17:49 -> America/Denver -> UTC -> Asia/Kathmandu through SweepRecovery -> SweepQueue -> SweepDiedRuns!
 		if err := sweepDiedRuns(context.Background(), start.Add(-time.Minute), func(context.Context, []string, Meta, Result) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 		var diedNotices []string
-		for step, tz := range []string{"America/Denver", "UTC", "Asia/Kathmandu"} {
+		for step, tz := range []string{"XST5:20", "FOO3:17:49", "America/Denver", "UTC", "Asia/Kathmandu"} {
 			t.Setenv("TZ", tz)
 			stepTime := now.Add(time.Duration(step) * time.Minute)
 			setNow(stepTime)
@@ -2185,11 +2276,14 @@ func TestSubprocessDarwinLiveTZAndLegacyTimezoneSwitch12Variants(t *testing.T) {
 			}
 		}
 
-		// ONLY the 4 positive controls (genuinely dead legacy Denver + proven non-TZ PID reuse) must have launched once!
-		wantW := "ltz-pos-dead-denver-w,ltz-pos-reuse-w"
-		wantO := "ltz-pos-dead-denver-o,ltz-pos-reuse-o"
+		// ONLY the 6 positive controls (genuinely dead legacy XST5:20 + FOO3:17:49 + proven tagged-UTC PID reuse) must have launched once!
+		wantW := "ltz-pos-dead-sec-w,ltz-pos-dead-xst-w,ltz-pos-reuse-w"
+		wantO := "ltz-pos-dead-sec-o,ltz-pos-dead-xst-o,ltz-pos-reuse-o"
 		if strings.Join(workerLaunches, ",") != wantW || strings.Join(orchLaunches, ",") != wantO {
 			t.Fatalf("expected ONLY positive controls (%s / %s), got w=%v o=%v", wantW, wantO, workerLaunches, orchLaunches)
+		}
+		if exists(filepath.Join(staleTaggedHarDir, "harness.json")) {
+			t.Fatal("SweepQueue failed to unlink proven dead tagged-UTC PID-reused harness.json")
 		}
 		if len(diedNotices) != 0 {
 			t.Fatalf("unexpected died notices emitted: %v", diedNotices)

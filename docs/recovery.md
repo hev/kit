@@ -23,9 +23,12 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      confirmed supervisor startup carrying a non-empty kernel boot session ID
      (`boot_id`), positive process ID (`pid > 0`), platform-valid kernel
      creation token (`created`: canonical positive 64-bit unsigned integer clock
-     ticks / FILETIME on Linux and Windows, or an exact 24-character UTC POSIX
-     `time.ANSIC` `ps -o lstart=` timestamp queried under explicit `TZ=UTC` and
-     `LC_ALL=C` on macOS/BSD compared via parsed canonical timestamps), non-zero
+     ticks / FILETIME on Linux and Windows; on macOS, an unambiguously tagged
+     microsecond-precision absolute UTC kernel start timestamp
+     `utc:YYYY-MM-DDTHH:MM:SS.UUUUUUZ` read directly from `sysctl`
+     `kern.proc.pid` `p_starttime`; or on non-Darwin BSD, a tagged whole-second
+     absolute UTC timestamp `utc:YYYY-MM-DDTHH:MM:SSZ` queried under sanitized
+     `TZ=UTC` and `LC_ALL=C`), non-zero
      `attempt_start`, exact `span_id` (for workers; empty for orchestrators), `round`, and `phase` (`starting`, `running`, `asleep`,
      `waiting`, `idle`, `stalled`). Normal completion, explicit `stop`, `halt`,
      or non-interrupted startup/runtime failure retires `active` before
@@ -74,9 +77,15 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      from earlier on a prior boot remain permanently terminal across later reboots.
 3. **Upgrade safety, conservative pre-move handling, and bound evidence**:
    - Live workers and orchestrators running when `hevd` upgrades are enrolled into
-     `recovery.json` on the first sweep (`enrolled_legacy = true`) — including while
-     a pre-start host rollout hold is active — without interrupting or duplicating
-     them.
+     `recovery.json` on the first sweep (`enrolled_legacy = true`) whenever their
+     `supervisor.json` carries an authoritative kernel creation identity (Linux
+     `/proc/<pid>/stat` clock ticks, Windows `FILETIME`, or a tagged `utc:...`
+     macOS/BSD timestamp) — including while a pre-start host rollout hold is active
+     — without interrupting or duplicating them. Pre-upgrade macOS/BSD supervisors
+     whose `supervisor.json` still carries an unzoned legacy `ps -o lstart=` civil
+     timestamp remain protected fail-closed as `ambiguous` while their PID is
+     present (no duplicate launch, no orphan kill, no false died alert, and no
+     enrollment of an unverified unzoned PID).
    - Pre-upgrade worker supervisors still running the older `run.go` binary set
      `result.stopped = true` with an OS termination signal (`terminated` or `hangup`)
      when the host performs an orderly OS shutdown (`SIGTERM` / `SIGHUP` without
@@ -126,25 +135,30 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      `SweepDiedRuns` notification, or orphan reaping) and again under lock at
      launch recheck. Absence from `hev peers` never implies death.
    - When kernel liveness for any process file or lease is live, ambiguous (`EPERM`,
-     a pre-upgrade macOS/BSD civil local-timezone `lstart` offset in `[-12h, +14h]`
-     on a 15-minute boundary against a live PID's UTC start time, Windows
-     `ERROR_ACCESS_DENIED` on a `hev` image, or any unexpected kernel /
-     Win32 process-query failure that does not positively establish process exit),
-     or malformed (including noncanonical spacing, mismatched calendar weekday,
-     uncertain/noncanonical time zones, or any token outside the host OS's native
-     creation-token format), recovery fails closed and refuses to launch, clear
-     `recovery.json`, or reap `harness.json` — and never grants signal authority
-     (`stopHarness` / `interruptHarness`) against an ambiguous PID. `SweepQueue` and `SweepDiedRuns`
-     enforce the same guards: `SweepQueue` unlinks only proven dead `harness.json`
-     records, respects recovery holds and per-item/policy disablement, never kills
-     unexplained live harnesses on recovery-tracked items, and preserves normal
-     legacy orphan cleanup and FIFO `.queue` progress.
+     any unzoned legacy `ps -o lstart=` civil-time token on a still-present
+     macOS/BSD PID regardless of apparent offset, POSIX `TZ` seconds, weekday, or
+     timezone, a mixed whole-second vs microsecond tagged `utc:...` comparison in
+     the same UTC second, Windows `ERROR_ACCESS_DENIED` on a `hev` image, or any
+     unexpected kernel / Win32 process-query failure that does not positively
+     establish process exit), or malformed (including malformed `utc:...` tags,
+     noncanonical spacing, mismatched calendar weekday, localized/12-hour/zoned
+     untagged strings, or any token outside the host OS's accepted format),
+     recovery fails closed and refuses to launch, clear `recovery.json`, or reap
+     `harness.json` — and never grants signal authority (`stopHarness` /
+     `interruptHarness`) against an ambiguous or unzoned PID. `SweepQueue` and
+     `SweepDiedRuns` enforce the same guards: `SweepQueue` unlinks only proven dead
+     `harness.json` records (either `ESRCH`/exited PIDs or distinct authoritative
+     tagged `utc:...` / numeric tokens), respects recovery holds and
+     per-item/policy disablement, never kills unexplained live harnesses on
+     recovery-tracked items, and preserves normal legacy orphan cleanup and FIFO
+     `.queue` progress.
      Kernel `(pid, created)` verification runs unconditionally even when a lease or
      bound evidence carries a different `boot_id` and `supervisor.json` is absent:
      an exact `(pid, created)` collision with a live or ambiguous process blocks
-     launch rather than trusting a contradictory `boot_id`, whereas genuine new-boot
-     PID reuse with a verifiably different valid `created` token is recognized as
-     dead and allowed to recover once.
+     launch rather than trusting a contradictory `boot_id`, whereas genuine
+     `ESRCH`/exited legacy PIDs and proven PID reuse across distinct authoritative
+     creation tokens (including subsecond reuse within the same second on macOS)
+     are recognized as dead and allowed to recover once.
    - When a leased mid-round supervisor is confirmed dead in **both** kernel lease
      inspection and matching dead `supervisor.json`, and its child `harness.json` is
      still live, live recovery reaps the orphaned harness process tree and waits for
@@ -333,3 +347,15 @@ exhaustion.
   back to the host only when a sandbox bundle returns; uncommitted in-VM state
   lost to host power loss restarts from the admitted worktree `HEAD` on the
   run's branch.
+- **macOS/BSD legacy unzoned `supervisor.json` records and daemon co-upgrade**:
+  Pre-upgrade macOS/BSD builds recorded unzoned local civil `ps -o lstart=` strings
+  in `supervisor.json` and `harness.json`, whereas upgraded builds write tagged
+  absolute UTC identities (`utc:YYYY-MM-DDTHH:MM:SS.UUUUUUZ` via `sysctl`
+  `kern.proc.pid` on macOS, `utc:YYYY-MM-DDTHH:MM:SSZ` on other BSDs). Always
+  upgrade and restart `hev` and `hevd` together (`hev update` restarts `hevd`
+  automatically) so an un-restarted pre-upgrade `hevd` does not compare new
+  `utc:...` records against raw `ps` output. Any pre-upgrade macOS/BSD worker or
+  orchestrator still running from before the upgrade remains protected fail-closed
+  (`ambiguous`) while its PID is present — never duplicated, reaped, or falsely
+  reported as died — and gains automatic recovery enrollment once started or
+  restarted under the upgraded binary.

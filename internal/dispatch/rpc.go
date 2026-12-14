@@ -1018,7 +1018,7 @@ func Handle(q Request) (r Response, handleErr error) {
 		if e = addReservations(live); e != nil {
 			return r, e
 		}
-		if q.Action == "rework" && live[q.Name] {
+		if q.Action == "rework" && (live[q.Name] || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json"))) {
 			return r, fmt.Errorf("stop running order before rework")
 		}
 		policy, err := targetPolicy()
@@ -1528,7 +1528,7 @@ func Handle(q Request) (r Response, handleErr error) {
 		}
 		e = os.WriteFile(filepath.Join(dir, "stop"), nil, 0600)
 		clearRecoveryEvidenceForTerminalAction(dir, "explicit stop file present")
-		if !supervisorLive(dir) {
+		if !supervisorLive(dir) && !processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) {
 			clearRunLaunch(dir)
 			e = stopHarness(dir)
 			if e == nil {
@@ -1572,7 +1572,7 @@ func Handle(q Request) (r Response, handleErr error) {
 		if q.APILocalOnly && checkRunWorkspace(q.WorkspaceName, m) != nil {
 			return r, fmt.Errorf("order not found")
 		}
-		if live[q.Name] {
+		if live[q.Name] || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
 			return r, fmt.Errorf("stop running order before clean")
 		}
 		var result Result

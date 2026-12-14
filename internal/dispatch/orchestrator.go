@@ -522,7 +522,7 @@ func OrchestratorControl(name, action, to string) error {
 	if (action == "stop" || action == "handoff" || action == "retire") && !processRecordMayBeLive(filepath.Join(OrchestratorDir(name), "supervisor.json")) {
 		clearOrchestratorLaunch(name)
 	}
-	if !processRecordLive(filepath.Join(OrchestratorDir(name), "supervisor.json")) {
+	if !processRecordLive(filepath.Join(OrchestratorDir(name), "supervisor.json")) && !processRecordMayBeLive(filepath.Join(OrchestratorDir(name), "supervisor.json")) {
 		flushOrchestratorNotices(spec, orchestratorNoticeSender)
 		if action == "stop" {
 			dir := OrchestratorDir(name)

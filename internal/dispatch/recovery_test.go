@@ -97,14 +97,14 @@ func testDeadBootToken() string {
 	if processIdentityGOOS == "linux" || processIdentityGOOS == "windows" {
 		return "18446744073709551001"
 	}
-	return "Fri Jan  2 00:00:01 1970"
+	return "utc:1970-01-02T00:00:01.000001Z"
 }
 
 func testAltDeadBootToken() string {
 	if processIdentityGOOS == "linux" || processIdentityGOOS == "windows" {
 		return "18446744073709551002"
 	}
-	return "Fri Jan  2 00:00:02 1970"
+	return "utc:1970-01-02T00:00:02.000002Z"
 }
 
 func writeDeadProcessFileWithToken(t *testing.T, path string, pid int, token string) {
@@ -5241,39 +5241,65 @@ func TestLiveIdentityConflictMalformedTokenAndCrossBootPIDReuse(t *testing.T) {
 			}
 		}
 
-		// Linux & Windows require positive canonical uint64 decimal tokens and reject macOS lstart strings.
+		// Linux & Windows require positive canonical uint64 decimal tokens and reject Darwin tagged UTC and legacy lstart strings.
 		for _, goos := range []string{"linux", "windows"} {
 			for _, good := range []string{"1", "17", "3733531", "134101920000000000", "18446744073709551615"} {
-				if !validProcessCreatedTokenForGOOS(goos, good) {
-					t.Fatalf("expected goos=%s to accept valid uint64 token %q", goos, good)
+				if !validProcessCreatedTokenForGOOS(goos, good) || !isAuthoritativeProcessCreatedTokenForGOOS(goos, good) {
+					t.Fatalf("expected goos=%s to accept authoritative uint64 token %q", goos, good)
 				}
 			}
 			for _, wrongOS := range []string{
+				"utc:2026-12-14T13:23:56.482917Z",
+				"utc:2026-12-14T13:23:56Z",
 				"Mon Dec 14 13:23:56 2026",
 				"Fri Dec  4 09:05:06 2026",
 				"Fri Jan  2 00:00:01 1970",
 			} {
-				if validProcessCreatedTokenForGOOS(goos, wrongOS) {
-					t.Fatalf("expected goos=%s to reject darwin lstart token %q", goos, wrongOS)
+				if validProcessCreatedTokenForGOOS(goos, wrongOS) || isAuthoritativeProcessCreatedTokenForGOOS(goos, wrongOS) {
+					t.Fatalf("expected goos=%s to reject darwin token %q", goos, wrongOS)
 				}
 			}
 		}
 
-		// Darwin / non-Linux Unix requires canonical 24-char POSIX time.ANSIC ps lstart timestamps
-		// (matching weekday, exact ctime spacing, no ambiguous/noncanonical time zones or 12-hour AM/PM)
-		// and compares parsed canonical timestamps.
-		for _, good := range []string{
+		// Darwin / non-Linux Unix distinguishes:
+		// 1) Authoritative tagged absolute UTC tokens (utc:YYYY-MM-DDTHH:MM:SS.UUUUUUZ and utc:YYYY-MM-DDTHH:MM:SSZ).
+		// 2) Non-authoritative canonical 24-char time.ANSIC untagged legacy civil-time tokens.
+		// 3) Malformed tokens (rejected everywhere).
+		for _, tagged := range []string{
+			"utc:2026-12-14T13:23:56.482917Z",
+			"utc:2026-12-14T13:23:56.000000Z",
+			"utc:2026-12-14T13:23:56Z",
+			"utc:1970-01-02T00:00:01.000001Z",
+			"utc:1970-01-01T00:00:01Z",
+		} {
+			if !validProcessCreatedTokenForGOOS("darwin", tagged) || !isAuthoritativeProcessCreatedTokenForGOOS("darwin", tagged) {
+				t.Fatalf("expected goos=darwin to accept authoritative tagged UTC token %q", tagged)
+			}
+			if !processCreatedTokensEqualForGOOS("darwin", tagged, tagged) {
+				t.Fatalf("expected tagged darwin token %q to equal itself", tagged)
+			}
+		}
+		for _, legacy := range []string{
 			"Mon Dec 14 13:23:56 2026",
 			"Fri Dec  4 09:05:06 2026",
 			"Fri Jan  2 00:00:01 1970",
 			"Thu Jan  1 00:00:01 1970",
 		} {
-			if !validProcessCreatedTokenForGOOS("darwin", good) {
-				t.Fatalf("expected goos=darwin to accept canonical lstart token %q", good)
+			if !validProcessCreatedTokenForGOOS("darwin", legacy) {
+				t.Fatalf("expected goos=darwin to accept structural legacy lstart token %q", legacy)
 			}
-			if !processCreatedTokensEqualForGOOS("darwin", good, good) {
-				t.Fatalf("expected canonical darwin token %q to equal itself", good)
+			if isAuthoritativeProcessCreatedTokenForGOOS("darwin", legacy) {
+				t.Fatalf("expected goos=darwin to withhold authoritative provenance from untagged legacy token %q", legacy)
 			}
+			if !processCreatedTokensEqualForGOOS("darwin", legacy, legacy) {
+				t.Fatalf("expected legacy darwin token %q to equal itself", legacy)
+			}
+		}
+		if processCreatedTokensEqualForGOOS("darwin", "utc:2026-12-14T13:23:56Z", "Mon Dec 14 13:23:56 2026") {
+			t.Fatal("tagged UTC token must never compare equal to untagged legacy token")
+		}
+		if processCreatedTokensEqualForGOOS("darwin", "utc:2026-12-14T13:23:56.000000Z", "utc:2026-12-14T13:23:56Z") {
+			t.Fatal("microsecond and whole-second tagged UTC tokens must not compare strictly equal")
 		}
 		if processCreatedTokensEqualForGOOS("darwin", "Mon Dec 14 13:23:56 2026", "Fri Jan  2 00:00:01 1970") {
 			t.Fatal("distinct darwin timestamps must not compare equal")
@@ -5282,6 +5308,19 @@ func TestLiveIdentityConflictMalformedTokenAndCrossBootPIDReuse(t *testing.T) {
 			"1",
 			"3733531",
 			"134101920000000000",
+			"utc:",
+			"utc:!",
+			"UTC:2026-12-14T13:23:56Z",
+			"UTC:2026-12-14T13:23:56.482917Z",
+			"utc:2026-12-14 13:23:56Z",
+			"utc:2026-12-14T13:23:56.12Z",
+			"utc:2026-12-14T13:23:56.1234567Z",
+			"utc:2026-12-14T13:23:56+00:00",
+			"utc:2026-12-14T13:23:56-07:00",
+			"utc:2026-12-14T25:00:00Z",
+			"utc:1969-12-31T23:59:59Z",
+			"utc:1970-01-01T00:00:00Z",
+			"stale-utc:2026-12-14T13:23:56.482917Z",
 			"stale-Mon Dec 14 13:23:56 2026",
 			"Mon Dec 14 13:23:56 2026!",
 			"Mon Foo 14 13:23:56 2026",
@@ -5303,16 +5342,30 @@ func TestLiveIdentityConflictMalformedTokenAndCrossBootPIDReuse(t *testing.T) {
 			"Mon Dec 14 13:23:56 MST 2026",
 			"Mon 14 Dec 13:23:56 2026",
 		} {
-			if validProcessCreatedTokenForGOOS("darwin", badDarwin) {
+			if validProcessCreatedTokenForGOOS("darwin", badDarwin) || isAuthoritativeProcessCreatedTokenForGOOS("darwin", badDarwin) {
 				t.Fatalf("expected goos=darwin to reject noncanonical/malformed token %q", badDarwin)
 			}
-			if processCreatedTokensEqualForGOOS("darwin", "Mon Dec 14 13:23:56 2026", badDarwin) {
+			if processCreatedTokensEqualForGOOS("darwin", "utc:2026-12-14T13:23:56.482917Z", badDarwin) ||
+				processCreatedTokensEqualForGOOS("darwin", "Mon Dec 14 13:23:56 2026", badDarwin) {
 				t.Fatalf("expected processCreatedTokensEqualForGOOS to reject noncanonical token %q", badDarwin)
 			}
 		}
 
 		if inspectProcessIdentity(selfPID, "!") != processRecordMalformed {
 			t.Fatal("inspectProcessIdentity must classify '!' as processRecordMalformed, never processRecordDead")
+		}
+		badPIDs := []int{0, -1, -selfPID}
+		if ^uint(0)>>63 == 1 {
+			shift31, shift32 := 31, 32
+			badPIDs = append(badPIDs, 1<<shift31, 1<<shift32, (1<<shift32)+selfPID)
+		}
+		for _, badPID := range badPIDs {
+			if validProcessPID(badPID) {
+				t.Fatalf("expected validProcessPID(%d) == false", badPID)
+			}
+			if got := inspectProcessIdentity(badPID, selfCreated); got != processRecordMalformed {
+				t.Fatalf("expected out-of-range PID %d to classify as Malformed, got %v", badPID, got)
+			}
 		}
 	})
 
@@ -6132,73 +6185,131 @@ func TestWindowsRecoveryEquivalentCreationTimeAndQueueDiedChain(t *testing.T) {
 	})
 }
 
-func TestWindowsRecoveryLegacyTimezoneOffsetAndReviewLiveTZ(t *testing.T) {
-	t.Run("legacy_civil_tz_offset_classification_and_pid_reuse_distinction", func(t *testing.T) {
-		utcBase := time.Date(2026, 12, 14, 14, 26, 20, 0, time.UTC)
-		utcTok := utcBase.Format(time.ANSIC)
-
-		// Exact match is live, never ambiguous.
-		if ambiguousLegacyProcessCreatedOffsetForGOOS("darwin", utcTok, utcTok) {
-			t.Fatal("exact UTC match must not classify as ambiguous legacy TZ offset")
+// TestWindowsRecoveryTaggedUTCProvenanceAndLegacyPOSIXRules verifies the general
+// process-identity provenance rules across Darwin/BSD, Linux, and Windows:
+//  1. Unzoned legacy civil-time tokens on a present Darwin/BSD PID NEVER infer
+//     death (processRecordDead) and NEVER grant live/kill authority
+//     (processRecordLiveNow), regardless of apparent offset (including arbitrary
+//     POSIX hour/minute/second offsets like TZ=XST5:20 or TZ=FOO3:17:49,
+//     midnight/weekday crossings, or multi-day deltas).
+//  2. Tagged absolute UTC identities on Darwin/BSD confirm live ownership on
+//     exact match, prove PID reuse across distinct timestamps (including
+//     same-second distinct microseconds), and classify same-second
+//     mixed-precision (whole-second UTC vs microsecond UTC) conservatively as
+//     ambiguous.
+//  3. Malformed or noncanonical data fails closed as processRecordMalformed on
+//     every OS.
+//  4. Genuinely dead (ESRCH) PIDs carrying valid tagged or legacy tokens
+//     classify as processRecordDead and recover once.
+func TestWindowsRecoveryTaggedUTCProvenanceAndLegacyPOSIXRules(t *testing.T) {
+	t.Run("provenance_rule_for_arbitrary_POSIX_offsets_same_second_reuse_and_malformed_data", func(t *testing.T) {
+		utcBase := time.Date(2026, 12, 14, 15, 45, 30, 482917000, time.UTC)
+		actualMicro, ok := formatTaggedUTCProcessIdentityMicro(utcBase.Unix(), int64(utcBase.Nanosecond()/1000))
+		if !ok {
+			t.Fatal("formatTaggedUTCProcessIdentityMicro failed")
+		}
+		actualSec, ok := formatTaggedUTCProcessIdentitySec(utcBase)
+		if !ok {
+			t.Fatal("formatTaggedUTCProcessIdentitySec failed")
 		}
 
-		// All civil timezone offsets in [-12h, +14h] on 15-minute steps (including midnight and year crossings)
-		// must fail closed as ambiguous on Darwin/BSD, and return false on Linux/Windows.
-		for _, tc := range []struct {
-			name   string
-			actual time.Time
-			offset time.Duration
+		// Rule 1: ANY unzoned legacy civil-time token on a present Darwin/BSD PID
+		// MUST classify as processRecordAmbiguous (never Dead, never LiveNow),
+		// regardless of apparent delta (0s, 15m, 5h20m, 3h17m49s, date crossings, or years).
+		for _, off := range []struct {
+			name  string
+			delta time.Duration
 		}{
-			{"Denver_MST", utcBase, -7 * time.Hour},
-			{"Denver_MDT", utcBase, -6 * time.Hour},
-			{"LA_PST", utcBase, -8 * time.Hour},
-			{"StJohns_NST", utcBase, -3*time.Hour - 30*time.Minute},
-			{"Berlin_CET", utcBase, 1 * time.Hour},
-			{"Kolkata_IST", utcBase, 5*time.Hour + 30*time.Minute},
-			{"Kathmandu_NPT", utcBase, 5*time.Hour + 45*time.Minute},
-			{"Tokyo_JST", utcBase, 9 * time.Hour},
-			{"Chatham_NZAST", utcBase, 12*time.Hour + 45*time.Minute},
-			{"Chatham_NZADT", utcBase, 13*time.Hour + 45*time.Minute},
-			{"Min_UTC_Minus_12", utcBase, -12 * time.Hour},
-			{"Max_UTC_Plus_14", utcBase, 14 * time.Hour},
-			{"Midnight_Crossing_Denver", time.Date(2026, 12, 15, 2, 10, 5, 0, time.UTC), -7 * time.Hour},
-			{"NewYear_Crossing_Kathmandu", time.Date(2026, 12, 31, 20, 30, 9, 0, time.UTC), 5*time.Hour + 45*time.Minute},
+			{"UTC_Zero_Offset", 0},
+			{"Posix_XST5_20", -5*time.Hour - 20*time.Minute},
+			{"Posix_FOO3_17_49_With_Seconds", -3*time.Hour - 17*time.Minute - 49*time.Second},
+			{"Posix_LMT_0_19_32_Seconds", -19*time.Minute - 32*time.Second},
+			{"Posix_East_13_47_29_Next_Weekday", 13*time.Hour + 47*time.Minute + 29*time.Second},
+			{"Posix_West_23_59_59_Prev_Weekday", -23*time.Hour - 59*time.Minute - 59*time.Second},
+			{"Denver_MST", -7 * time.Hour},
+			{"Kathmandu_NPT", 5*time.Hour + 45*time.Minute},
+			{"Arbitrary_37m_13s", -37*time.Minute - 13*time.Second},
+			{"Arbitrary_MultiYear_1970", time.Date(1970, 1, 2, 0, 0, 1, 0, time.UTC).Sub(utcBase.Truncate(time.Second))},
 		} {
-			actualStr := tc.actual.Format(time.ANSIC)
-			storedStr := tc.actual.Add(tc.offset).Format(time.ANSIC)
-			if !ambiguousLegacyProcessCreatedOffsetForGOOS("darwin", actualStr, storedStr) {
-				t.Fatalf("%s (%s vs %s) must classify as ambiguous legacy TZ offset on darwin", tc.name, actualStr, storedStr)
-			}
-			for _, otherOS := range []string{"linux", "windows"} {
-				if ambiguousLegacyProcessCreatedOffsetForGOOS(otherOS, "100000", "200000") {
-					t.Fatalf("%s must never treat distinct numeric tokens as TZ offset", otherOS)
+			legacyTok := utcBase.Truncate(time.Second).Add(off.delta).Format(time.ANSIC)
+			for _, actual := range []string{actualMicro, actualSec} {
+				got := classifyObservedProcessIdentityForGOOS("darwin", actual, legacyTok)
+				if got != processRecordAmbiguous {
+					t.Fatalf("legacy offset %s (%q vs %q): got %v, want processRecordAmbiguous (never Dead or LiveNow)",
+						off.name, legacyTok, actual, got)
 				}
 			}
 		}
 
-		// Proven PID reuse (different seconds, non-15m offsets, >14h/<-12h, or malformed tokens) must NOT classify as TZ offset.
-		for _, nonTZ := range []string{
-			utcBase.Add(-time.Second).Format(time.ANSIC),
-			utcBase.Add(time.Second).Format(time.ANSIC),
-			utcBase.Add(-2 * time.Minute).Format(time.ANSIC),
-			utcBase.Add(-14 * time.Minute).Format(time.ANSIC),
-			utcBase.Add(-37*time.Minute - 13*time.Second).Format(time.ANSIC),
-			utcBase.Add(-7*time.Hour - time.Second).Format(time.ANSIC),
-			utcBase.Add(-12*time.Hour - 15*time.Minute).Format(time.ANSIC),
-			utcBase.Add(14*time.Hour + 15*time.Minute).Format(time.ANSIC),
-			utcBase.Add(-25 * time.Hour).Format(time.ANSIC),
-			"Fri Jan  2 00:00:01 1970",
-			"Mon  Dec 14 07:26:20 2026",
+		// Rule 2: Tagged UTC identities prove exact liveness, proven PID reuse
+		// (including subsecond reuse within the same second), and conservative
+		// ambiguity when whole-second and microsecond tokens share the same second.
+		if got := classifyObservedProcessIdentityForGOOS("darwin", actualMicro, actualMicro); got != processRecordLiveNow {
+			t.Fatalf("exact microsecond tagged UTC match: got %v, want LiveNow", got)
+		}
+		if got := classifyObservedProcessIdentityForGOOS("darwin", actualSec, actualSec); got != processRecordLiveNow {
+			t.Fatalf("exact whole-second tagged UTC match: got %v, want LiveNow", got)
+		}
+		// Same-second distinct microsecond -> proven PID reuse (Dead).
+		sameSecEarlierMicro, _ := formatTaggedUTCProcessIdentityMicro(utcBase.Unix(), 100000)
+		if got := classifyObservedProcessIdentityForGOOS("darwin", actualMicro, sameSecEarlierMicro); got != processRecordDead {
+			t.Fatalf("same-second distinct microsecond tagged UTC (%q vs %q): got %v, want Dead",
+				sameSecEarlierMicro, actualMicro, got)
+		}
+		// Different-second tagged UTC -> proven PID reuse (Dead) across both micro and whole-second formats.
+		prevSecMicro, _ := formatTaggedUTCProcessIdentityMicro(utcBase.Unix()-1, int64(utcBase.Nanosecond()/1000))
+		prevSecWhole, _ := formatTaggedUTCProcessIdentitySec(utcBase.Add(-time.Second))
+		for _, oldTagged := range []string{prevSecMicro, prevSecWhole} {
+			for _, curTagged := range []string{actualMicro, actualSec} {
+				if got := classifyObservedProcessIdentityForGOOS("darwin", curTagged, oldTagged); got != processRecordDead {
+					t.Fatalf("distinct-second tagged UTC (%q vs %q): got %v, want Dead", oldTagged, curTagged, got)
+				}
+			}
+		}
+		// Same-second mixed precision (whole-second vs microsecond in the same UTC second) -> conservative Ambiguous!
+		if got := classifyObservedProcessIdentityForGOOS("darwin", actualMicro, actualSec); got != processRecordAmbiguous {
+			t.Fatalf("same-second mixed precision (actual micro vs stored sec): got %v, want Ambiguous", got)
+		}
+		if got := classifyObservedProcessIdentityForGOOS("darwin", actualSec, actualMicro); got != processRecordAmbiguous {
+			t.Fatalf("same-second mixed precision (actual sec vs stored micro): got %v, want Ambiguous", got)
+		}
+
+		// Rule 3: Malformed / noncanonical / localized / zoned untagged strings classify as Malformed (never Dead or LiveNow).
+		for _, mal := range []string{
+			"",
 			"!",
+			"0",
+			"3733531",
+			"utc:bad",
+			"UTC:2026-12-14T15:45:30Z",
+			"utc:2026-12-14T15:45:30.12Z",
+			"Mon  Dec 14 10:25:30 2026",
+			"Tue Dec 14 10:25:30 2026",
+			"Lun 14 déc 10:25:30 2026",
+			"Mon Dec 14 10:25:30 EST 2026",
+			"Mon Dec 14 10:25:30 PM 2026",
 		} {
-			if ambiguousLegacyProcessCreatedOffsetForGOOS("darwin", utcTok, nonTZ) {
-				t.Fatalf("expected non-TZ token %q against %q to NOT classify as legacy TZ offset", nonTZ, utcTok)
+			if got := classifyObservedProcessIdentityForGOOS("darwin", actualMicro, mal); got != processRecordMalformed {
+				t.Fatalf("malformed darwin token %q: got %v, want Malformed", mal, got)
+			}
+		}
+
+		// Linux & Windows keep exact uint64 equality vs proven reuse vs malformed behavior.
+		for _, goos := range []string{"linux", "windows"} {
+			if got := classifyObservedProcessIdentityForGOOS(goos, "100000", "100000"); got != processRecordLiveNow {
+				t.Fatalf("%s equal uint64: got %v, want LiveNow", goos, got)
+			}
+			if got := classifyObservedProcessIdentityForGOOS(goos, "100000", "200000"); got != processRecordDead {
+				t.Fatalf("%s distinct uint64: got %v, want Dead", goos, got)
+			}
+			if got := classifyObservedProcessIdentityForGOOS(goos, "100000", "!"); got != processRecordMalformed {
+				t.Fatalf("%s malformed token: got %v, want Malformed", goos, got)
 			}
 		}
 	})
 
-	t.Run("exact_TestReviewLiveTZ_UTC_then_Denver_and_Kathmandu", func(t *testing.T) {
-		setNow, setBoot := setupRecoveryEnv(t, "cap = 16\n")
+	t.Run("exact_TestReviewLiveTZ_and_TestReviewLegacyPOSIX_across_UTC_Denver_Kathmandu_XST520_and_seconds", func(t *testing.T) {
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 32\n")
 		setBoot("boot-livetz-1")
 		start := time.Date(2026, 12, 14, 14, 20, 0, 0, time.UTC)
 		now := start.Add(6 * time.Minute)
@@ -6213,8 +6324,12 @@ func TestWindowsRecoveryLegacyTimezoneOffsetAndReviewLiveTZ(t *testing.T) {
 		for deadPID == selfPID || inspectProcessIdentity(deadPID, selfCreated) != processRecordDead {
 			deadPID++
 		}
+		reusedTaggedTok := testAltDeadBootToken()
+		if processCreatedTokensEqual(reusedTaggedTok, selfCreated) {
+			reusedTaggedTok = testDeadBootToken()
+		}
 
-		// Same-boot live worker + orchestrator with lease AND supervisor.json recorded under TZ=UTC.
+		// Same-boot live worker + orchestrator with authoritative creation identity recorded under TZ=UTC.
 		liveW := createInterruptedWorkerFixture(t, "tz-live-w", start, true)
 		_ = os.Remove(filepath.Join(liveW, "result.json"))
 		if err := writeProcessRecord(filepath.Join(liveW, "supervisor.json"), selfPID); err != nil {
@@ -6240,7 +6355,7 @@ func TestWindowsRecoveryLegacyTimezoneOffsetAndReviewLiveTZ(t *testing.T) {
 			},
 		})
 
-		// 2 valid dead controls (worker + orchestrator).
+		// 2 valid dead controls + 2 proven PID-reuse controls on live selfPID.
 		deadW := createInterruptedWorkerFixture(t, "tz-dead-w", start, false)
 		writeDeadProcessFileWithToken(t, filepath.Join(deadW, "supervisor.json"), deadPID+1, selfCreated)
 		_ = saveRecoveryRecord(deadW, &RecoveryRecord{
@@ -6261,6 +6376,26 @@ func TestWindowsRecoveryLegacyTimezoneOffsetAndReviewLiveTZ(t *testing.T) {
 			},
 		})
 
+		reuseW := createInterruptedWorkerFixture(t, "tz-reuse-w", start, false)
+		writeDeadProcessFileWithToken(t, filepath.Join(reuseW, "supervisor.json"), selfPID, reusedTaggedTok)
+		_ = saveRecoveryRecord(reuseW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "tz-reuse-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-livetz-0", PID: selfPID, Created: reusedTaggedTok,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+
+		reuseO := createInterruptedOrchestratorFixture(t, "tz-reuse-o", start, deadPID+3)
+		writeDeadProcessFileWithToken(t, filepath.Join(reuseO, "supervisor.json"), selfPID, reusedTaggedTok)
+		_ = saveRecoveryRecord(reuseO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "tz-reuse-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-livetz-0", PID: selfPID, Created: reusedTaggedTok,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
 		var workerLaunches, orchLaunches []string
 		runLauncher = func(d, name string) error {
 			workerLaunches = append(workerLaunches, name)
@@ -6271,19 +6406,19 @@ func TestWindowsRecoveryLegacyTimezoneOffsetAndReviewLiveTZ(t *testing.T) {
 			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
 		}
 
-		// Sweep 1 under TZ=UTC -> recovers ONLY the 2 dead controls!
+		// Sweep 1 under TZ=UTC -> recovers ONLY the 4 dead / proven-reuse controls!
 		repUTC, err := SweepRecovery(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if repUTC.Recovered != 2 ||
-			strings.Join(workerLaunches, ",") != "tz-dead-w" ||
-			strings.Join(orchLaunches, ",") != "tz-dead-o" {
-			t.Fatalf("UTC sweep expected only tz-dead-w and tz-dead-o, got rep=%+v w=%v o=%v", repUTC, workerLaunches, orchLaunches)
+		if repUTC.Recovered != 4 ||
+			strings.Join(workerLaunches, ",") != "tz-dead-w,tz-reuse-w" ||
+			strings.Join(orchLaunches, ",") != "tz-dead-o,tz-reuse-o" {
+			t.Fatalf("UTC sweep expected only dead and proven-reuse controls, got rep=%+v w=%v o=%v", repUTC, workerLaunches, orchLaunches)
 		}
 
-		// Switch TZ to America/Denver twice, then Asia/Kathmandu -> MUST observe 0 additional launches!
-		for i, tz := range []string{"America/Denver", "America/Denver", "Asia/Kathmandu"} {
+		// Switch TZ across America/Denver, Asia/Kathmandu, XST5:20, and FOO3:17:49 -> MUST observe 0 additional launches!
+		for i, tz := range []string{"America/Denver", "America/Denver", "Asia/Kathmandu", "XST5:20", "FOO3:17:49"} {
 			t.Setenv("TZ", tz)
 			if gotPID, gotCreated, idErr := currentProcessIdentity(); idErr != nil || gotPID != selfPID || gotCreated != selfCreated {
 				t.Fatalf("TZ=%s changed currentProcessIdentity: got (%d, %q, %v), want (%d, %q)",
@@ -6297,7 +6432,7 @@ func TestWindowsRecoveryLegacyTimezoneOffsetAndReviewLiveTZ(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rep.Recovered != 0 || len(workerLaunches) != 1 || len(orchLaunches) != 1 {
+			if rep.Recovered != 0 || len(workerLaunches) != 2 || len(orchLaunches) != 2 {
 				t.Fatalf("TZ=%s sweep #%d fired launcher for live process: rep=%+v w=%v o=%v",
 					tz, i+1, rep, workerLaunches, orchLaunches)
 			}

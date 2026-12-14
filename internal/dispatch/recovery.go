@@ -242,6 +242,120 @@ func readJSONObjectStrict(path string, v any) error {
 	return nil
 }
 
+const (
+	taggedUTCProcessPrefix = "utc:"
+	taggedUTCLayoutMicro   = "2006-01-02T15:04:05.000000Z"
+	taggedUTCLayoutSec     = "2006-01-02T15:04:05Z"
+)
+
+type darwinProcessTokenKind int
+
+const (
+	darwinTokenInvalid darwinProcessTokenKind = iota
+	darwinTokenTaggedUTC
+	darwinTokenLegacyUntagged
+)
+
+type parsedDarwinProcessToken struct {
+	kind      darwinProcessTokenKind
+	instant   time.Time
+	sec       int64
+	usec      int64
+	hasSubsec bool
+	canonical string
+}
+
+func formatTaggedUTCProcessIdentityMicro(sec, usec int64) (string, bool) {
+	if sec <= 0 || usec < 0 || usec >= 1000000 {
+		return "", false
+	}
+	t := time.Unix(sec, usec*1000).UTC()
+	if t.Year() < 1970 || t.Year() > 9999 {
+		return "", false
+	}
+	return taggedUTCProcessPrefix + t.Format(taggedUTCLayoutMicro), true
+}
+
+func formatTaggedUTCProcessIdentitySec(t time.Time) (string, bool) {
+	u := t.UTC().Truncate(time.Second)
+	if u.Unix() <= 0 || u.Year() < 1970 || u.Year() > 9999 {
+		return "", false
+	}
+	return taggedUTCProcessPrefix + u.Format(taggedUTCLayoutSec), true
+}
+
+func parseDarwinProcessCreatedToken(created string) parsedDarwinProcessToken {
+	if len(created) == 0 || created != strings.TrimSpace(created) {
+		return parsedDarwinProcessToken{}
+	}
+	if strings.HasPrefix(strings.ToLower(created), taggedUTCProcessPrefix) {
+		if !strings.HasPrefix(created, taggedUTCProcessPrefix) {
+			return parsedDarwinProcessToken{}
+		}
+		body := created[len(taggedUTCProcessPrefix):]
+		switch len(body) {
+		case len(taggedUTCLayoutMicro):
+			for i := 0; i < len(body); i++ {
+				ch := body[i]
+				if !((ch >= '0' && ch <= '9') || ch == '-' || ch == 'T' || ch == ':' || ch == '.' || ch == 'Z') {
+					return parsedDarwinProcessToken{}
+				}
+			}
+			t, err := time.ParseInLocation(taggedUTCLayoutMicro, body, time.UTC)
+			if err != nil || t.Unix() <= 0 || t.Year() < 1970 || t.Year() > 9999 || t.UTC().Format(taggedUTCLayoutMicro) != body {
+				return parsedDarwinProcessToken{}
+			}
+			return parsedDarwinProcessToken{
+				kind:      darwinTokenTaggedUTC,
+				instant:   t.UTC(),
+				sec:       t.Unix(),
+				usec:      int64(t.Nanosecond() / 1000),
+				hasSubsec: true,
+				canonical: created,
+			}
+		case len(taggedUTCLayoutSec):
+			for i := 0; i < len(body); i++ {
+				ch := body[i]
+				if !((ch >= '0' && ch <= '9') || ch == '-' || ch == 'T' || ch == ':' || ch == 'Z') {
+					return parsedDarwinProcessToken{}
+				}
+			}
+			t, err := time.ParseInLocation(taggedUTCLayoutSec, body, time.UTC)
+			if err != nil || t.Unix() <= 0 || t.Year() < 1970 || t.Year() > 9999 || t.UTC().Format(taggedUTCLayoutSec) != body {
+				return parsedDarwinProcessToken{}
+			}
+			return parsedDarwinProcessToken{
+				kind:      darwinTokenTaggedUTC,
+				instant:   t.UTC(),
+				sec:       t.Unix(),
+				usec:      0,
+				hasSubsec: false,
+				canonical: created,
+			}
+		default:
+			return parsedDarwinProcessToken{}
+		}
+	}
+	t, canon, ok := parseCanonicalLstartProcessCreatedToken(created)
+	if !ok {
+		return parsedDarwinProcessToken{}
+	}
+	return parsedDarwinProcessToken{
+		kind:      darwinTokenLegacyUntagged,
+		instant:   t,
+		sec:       t.Unix(),
+		canonical: canon,
+	}
+}
+
+// validProcessPID bounds process identifiers to positive 32-bit signed pid_t
+// values (1 <= pid <= math.MaxInt32) so 64-bit integer truncation in OS signal
+// or process-query syscalls can never wrap an out-of-range PID onto 0, 1, or
+// another live process.
+func validProcessPID(pid int) bool {
+	return pid > 0 && uint64(pid) <= uint64(^uint32(0)>>1)
+}
+
 func validProcessCreatedToken(created string) bool {
 	return validProcessCreatedTokenForGOOS(processIdentityGOOS, created)
 }
@@ -249,6 +363,24 @@ func validProcessCreatedToken(created string) bool {
 func validProcessCreatedTokenForGOOS(goos, created string) bool {
 	_, ok := canonicalProcessCreatedTokenForGOOS(goos, created)
 	return ok
+}
+
+// isAuthoritativeProcessCreatedToken reports whether created carries provenance
+// sufficient to confirm live ownership or grant signal authority (canonical
+// uint64 kernel clock ticks / FILETIME on Linux and Windows; unambiguously
+// tagged absolute UTC identity on Darwin/BSD, excluding unzoned legacy civil
+// timestamps).
+func isAuthoritativeProcessCreatedToken(created string) bool {
+	return isAuthoritativeProcessCreatedTokenForGOOS(processIdentityGOOS, created)
+}
+
+func isAuthoritativeProcessCreatedTokenForGOOS(goos, created string) bool {
+	switch goos {
+	case "linux", "windows":
+		return validDecimalProcessCreatedToken(created)
+	default:
+		return parseDarwinProcessCreatedToken(created).kind == darwinTokenTaggedUTC
+	}
 }
 
 func canonicalProcessCreatedToken(created string) (string, bool) {
@@ -264,8 +396,11 @@ func canonicalProcessCreatedTokenForGOOS(goos, created string) (string, bool) {
 		}
 		return strconv.FormatUint(v, 10), true
 	default:
-		_, canon, ok := parseCanonicalLstartProcessCreatedToken(created)
-		return canon, ok
+		p := parseDarwinProcessCreatedToken(created)
+		if p.kind == darwinTokenInvalid {
+			return "", false
+		}
+		return p.canonical, true
 	}
 }
 
@@ -280,42 +415,68 @@ func processCreatedTokensEqualForGOOS(goos, a, b string) bool {
 		vb, okB := parseDecimalProcessCreatedToken(b)
 		return okA && okB && va == vb
 	default:
-		ta, _, okA := parseCanonicalLstartProcessCreatedToken(a)
-		tb, _, okB := parseCanonicalLstartProcessCreatedToken(b)
-		return okA && okB && ta.Equal(tb)
+		pa := parseDarwinProcessCreatedToken(a)
+		pb := parseDarwinProcessCreatedToken(b)
+		if pa.kind == darwinTokenInvalid || pb.kind == darwinTokenInvalid || pa.kind != pb.kind {
+			return false
+		}
+		if pa.kind == darwinTokenTaggedUTC {
+			return pa.hasSubsec == pb.hasSubsec && pa.sec == pb.sec && pa.usec == pb.usec
+		}
+		return pa.canonical == pb.canonical
 	}
 }
 
-const (
-	minLegacyCivilTZOffset = -12 * time.Hour
-	maxLegacyCivilTZOffset = 14 * time.Hour
-	legacyCivilTZStep      = 15 * time.Minute
-)
-
-func ambiguousLegacyProcessCreatedOffset(actualToken, storedToken string) bool {
-	return ambiguousLegacyProcessCreatedOffsetForGOOS(processIdentityGOOS, actualToken, storedToken)
+func classifyObservedProcessIdentity(actualKernelToken, storedToken string) processRecordState {
+	return classifyObservedProcessIdentityForGOOS(processIdentityGOOS, actualKernelToken, storedToken)
 }
 
-// ambiguousLegacyProcessCreatedOffsetForGOOS identifies pre-upgrade macOS/BSD
-// ps lstart tokens recorded under a non-UTC civil timezone offset ([-12h, +14h]
-// on 15-minute boundaries) relative to a live process's canonical UTC start
-// timestamp. Such offsets cannot prove PID reuse and must fail closed as
-// ambiguous without granting signal authority.
-func ambiguousLegacyProcessCreatedOffsetForGOOS(goos, actualToken, storedToken string) bool {
+// classifyObservedProcessIdentityForGOOS compares a currently present process's
+// kernel creation identity against a stored record token by provenance:
+//   - Linux/Windows compare canonical positive uint64 tokens.
+//   - Darwin/BSD compare unambiguously tagged absolute UTC tokens (handling
+//     mixed subsecond vs whole-second precision in the same UTC second
+//     conservatively as ambiguous).
+//   - Any unzoned legacy civil-time token on a present Darwin/BSD PID always
+//     classifies as ambiguous regardless of apparent offset, weekday, or
+//     timezone, never inferring death and never granting signal authority.
+func classifyObservedProcessIdentityForGOOS(goos, actualKernelToken, storedToken string) processRecordState {
 	switch goos {
 	case "linux", "windows":
-		return false
+		want, okWant := parseDecimalProcessCreatedToken(storedToken)
+		if !okWant {
+			return processRecordMalformed
+		}
+		got, okGot := parseDecimalProcessCreatedToken(actualKernelToken)
+		if !okGot {
+			return processRecordAmbiguous
+		}
+		if got != want {
+			return processRecordDead
+		}
+		return processRecordLiveNow
 	default:
-		tActual, _, okActual := parseCanonicalLstartProcessCreatedToken(actualToken)
-		tStored, _, okStored := parseCanonicalLstartProcessCreatedToken(storedToken)
-		if !okActual || !okStored || tActual.Equal(tStored) {
-			return false
+		stored := parseDarwinProcessCreatedToken(storedToken)
+		if stored.kind == darwinTokenInvalid {
+			return processRecordMalformed
 		}
-		delta := tStored.Sub(tActual)
-		if delta < minLegacyCivilTZOffset || delta > maxLegacyCivilTZOffset {
-			return false
+		actual := parseDarwinProcessCreatedToken(actualKernelToken)
+		if actual.kind != darwinTokenTaggedUTC {
+			return processRecordAmbiguous
 		}
-		return delta%legacyCivilTZStep == 0
+		if stored.kind == darwinTokenLegacyUntagged {
+			return processRecordAmbiguous
+		}
+		if actual.hasSubsec != stored.hasSubsec {
+			if actual.sec == stored.sec {
+				return processRecordAmbiguous
+			}
+			return processRecordDead
+		}
+		if actual.sec != stored.sec || actual.usec != stored.usec {
+			return processRecordDead
+		}
+		return processRecordLiveNow
 	}
 }
 
@@ -402,7 +563,7 @@ func inspectProcessRecord(path string) (processRecordState, int, string) {
 		return processRecordMalformed, 0, ""
 	}
 	createdStr := fmt.Sprint(p.Created)
-	if p.PID <= 0 || !validProcessCreatedToken(createdStr) {
+	if !validProcessPID(p.PID) || !validProcessCreatedToken(createdStr) {
 		return processRecordMalformed, 0, ""
 	}
 	return inspectProcessIdentity(p.PID, createdStr), p.PID, createdStr
@@ -419,7 +580,7 @@ func processRecordUnknownOrMalformed(path string) bool {
 }
 
 func validRecoveryLeaseStruct(l *RecoveryLease) bool {
-	if l == nil || l.PID <= 0 || l.Round < 0 {
+	if l == nil || !validProcessPID(l.PID) || l.Round < 0 {
 		return false
 	}
 	if !validProcessCreatedToken(l.Created) {
@@ -448,7 +609,7 @@ func validRecoveryEvidenceStruct(b *RecoveryEvidence) bool {
 	if b == nil || b.Source == "" || b.InterruptionKey == "" || b.MetaStart.IsZero() || b.AttemptStart.IsZero() {
 		return false
 	}
-	if b.LeasePID <= 0 || !validProcessCreatedToken(b.LeaseCreated) || strings.TrimSpace(b.LeaseBootID) == "" {
+	if !validProcessPID(b.LeasePID) || !validProcessCreatedToken(b.LeaseCreated) || strings.TrimSpace(b.LeaseBootID) == "" {
 		return false
 	}
 	if b.SupervisorPID < 0 || b.Round < 0 || b.RecoveredGen < 0 {
@@ -460,7 +621,7 @@ func validRecoveryEvidenceStruct(b *RecoveryEvidence) bool {
 		return false
 	}
 	if b.SupervisorPresent {
-		if b.SupervisorPID <= 0 || !validProcessCreatedToken(b.SupervisorCreated) {
+		if !validProcessPID(b.SupervisorPID) || !validProcessCreatedToken(b.SupervisorCreated) {
 			return false
 		}
 		if b.SupervisorPID != b.LeasePID || !processCreatedTokensEqual(b.SupervisorCreated, b.LeaseCreated) {
@@ -730,7 +891,7 @@ func enrollLiveSupervisorRecovery(dir, kind, name string, start time.Time, spanI
 		}
 		pid, created := readSupervisorFileIdentity(dir)
 		boot := strings.TrimSpace(hostBootID())
-		if pid <= 0 || !validProcessCreatedToken(created) || boot == "" || start.IsZero() {
+		if pid <= 0 || !isAuthoritativeProcessCreatedToken(created) || boot == "" || start.IsZero() {
 			return false
 		}
 		now := recoveryNow()
@@ -2556,7 +2717,7 @@ func ControlItemRecovery(target string, disable, reset bool, reason string) (Rec
 				rec.Status = "skipped"
 				rec.Reason = scrubRecoveryReason(ctl.terminalReason, dir)
 			} else {
-				if rec.Active == nil && ctl.supLive && ctl.supPID > 0 && validProcessCreatedToken(ctl.supCreated) && strings.TrimSpace(boot) != "" && canEnrollPreUpgradeRecord(rec, hasRec) {
+				if rec.Active == nil && ctl.supLive && ctl.supPID > 0 && isAuthoritativeProcessCreatedToken(ctl.supCreated) && strings.TrimSpace(boot) != "" && canEnrollPreUpgradeRecord(rec, hasRec) {
 					rec.Active = &RecoveryLease{
 						BootID:         strings.TrimSpace(boot),
 						PID:            ctl.supPID,

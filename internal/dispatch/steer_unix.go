@@ -14,7 +14,7 @@ import (
 func interruptHarness(dir string) error {
 	path := filepath.Join(dir, "harness.json")
 	var p pidRecord
-	if !processRecordLive(path) || readJSON(path, &p) != nil {
+	if !processRecordLive(path) || readJSON(path, &p) != nil || !validProcessPID(p.PID) {
 		return fmt.Errorf("no live harness process recorded")
 	}
 	return syscall.Kill(p.PID, syscall.SIGINT)

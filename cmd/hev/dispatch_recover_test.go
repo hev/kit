@@ -42,7 +42,7 @@ func TestDispatchRecoverCLIOperatorControlsAndViews(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		supCreatedJSON = deadTok
 	} else if runtime.GOOS != "linux" {
-		deadTok = "Fri Jan  2 00:00:01 1970"
+		deadTok = "utc:1970-01-02T00:00:01.000001Z"
 		supCreatedJSON = `"` + deadTok + `"`
 	}
 	if err := os.WriteFile(filepath.Join(orchDir, "supervisor.json"), []byte(`{"pid":999993,"created":`+supCreatedJSON+`}`+"\n"), 0o600); err != nil {

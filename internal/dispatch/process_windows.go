@@ -43,8 +43,8 @@ func isWindowsProcessGoneError(err error) bool {
 }
 
 func processCreated(pid int) (uint64, error) {
-	if pid <= 0 {
-		return 0, windows.ERROR_INVALID_PARAMETER
+	if !validProcessPID(pid) {
+		return 0, fmt.Errorf("out-of-range Windows PID %d", pid)
 	}
 	h, e := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if e != nil {
@@ -83,7 +83,7 @@ func processRecordLiveContext(_ context.Context, path string) bool { return proc
 
 func processRecordLive(path string) bool {
 	var p pidRecord
-	if readJSON(path, &p) != nil || p.PID <= 0 || p.Created == 0 {
+	if readJSON(path, &p) != nil || !validProcessPID(p.PID) || p.Created == 0 {
 		return false
 	}
 	t, e := created(p.PID)
@@ -99,7 +99,9 @@ func stopHarness(dir string) error {
 		return nil
 	}
 	var p pidRecord
-	_ = readJSON(path, &p)
+	if readJSON(path, &p) != nil || !validProcessPID(p.PID) {
+		return nil
+	}
 	return helperExec("taskkill", "/PID", strconv.Itoa(p.PID), "/T", "/F").Run()
 }
 func liveNames() (map[string]bool, error) {
@@ -266,7 +268,7 @@ func notificationSessionExists(name string) bool { return false }
 // as when Windows has reused the PID for a service.
 func processRecordMayBeLive(path string) bool {
 	var p pidRecord
-	if readJSON(path, &p) != nil || p.PID <= 0 || p.Created == 0 {
+	if readJSON(path, &p) != nil || !validProcessPID(p.PID) || p.Created == 0 {
 		return false
 	}
 	t, e := created(p.PID)
@@ -329,7 +331,7 @@ func currentProcessIdentity() (int, string, error) {
 
 func inspectProcessIdentity(pid int, createdToken string) processRecordState {
 	want, ok := parseDecimalProcessCreatedToken(createdToken)
-	if pid <= 0 || !ok {
+	if !validProcessPID(pid) || !ok {
 		return processRecordMalformed
 	}
 	t, e := created(pid)

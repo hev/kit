@@ -77,7 +77,7 @@ func closeRun(dir string, q Request) (Response, error) {
 	if err := checkCheckoutIdle(dir); err != nil {
 		return r, err
 	}
-	if supervisorLive(dir) || processRecordLive(filepath.Join(dir, "admission.json")) {
+	if supervisorLive(dir) || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordLive(filepath.Join(dir, "admission.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
 		return r, fmt.Errorf("stop running order before close")
 	}
 	resultPath := filepath.Join(dir, "result.json")

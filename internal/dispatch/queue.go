@@ -237,7 +237,8 @@ func sweepQueue(exclude string) error {
 			if exists(queuePath(q.Name)) {
 				dir := filepath.Join(Root(), q.Name)
 				admPath := filepath.Join(dir, "admission.json")
-				if processRecordMayBeLive(admPath) || processRecordBlocksLaunch(admPath) || supervisorLive(dir) {
+				supPath := filepath.Join(dir, "supervisor.json")
+				if processRecordMayBeLive(admPath) || processRecordBlocksLaunch(admPath) || supervisorLive(dir) || processRecordMayBeLive(supPath) || processRecordBlocksLaunch(supPath) {
 					unlock()
 					return nil
 				}

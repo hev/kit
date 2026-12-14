@@ -9,12 +9,22 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 )
+
+var errProcessExited = errors.New("process exited")
+
+func isUnixProcessGoneError(err error) bool {
+	return errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, syscall.ESRCH) ||
+		errors.Is(err, errProcessExited) ||
+		(err != nil && err.Error() == "process exited")
+}
 
 func setupChild(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
 func killTree(c *exec.Cmd) {
@@ -51,32 +61,65 @@ func utcLocaleEnv(env []string) []string {
 	return append(out, "LC_ALL=C", "LANG=C", "TZ=UTC")
 }
 
-func psLstartIdentityContext(ctx context.Context, pid int) (string, error) {
+func psTaggedUTCIdentityContext(ctx context.Context, pid int) (string, error) {
 	cmd := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=")
 	cmd.Env = utcLocaleEnv(cmd.Env)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
-	identity := strings.TrimSpace(string(out))
-	if identity == "" {
-		return "", fmt.Errorf("process exited")
+	raw := strings.TrimSpace(string(out))
+	if raw == "" {
+		return "", errProcessExited
+	}
+	tUTC, _, ok := parseCanonicalLstartProcessCreatedToken(raw)
+	if !ok {
+		return "", fmt.Errorf("noncanonical UTC ps lstart %q", raw)
+	}
+	identity, ok := formatTaggedUTCProcessIdentitySec(tUTC)
+	if !ok {
+		return "", fmt.Errorf("invalid UTC ps lstart %q", raw)
 	}
 	return identity, nil
 }
 
 func processIdentityContext(ctx context.Context, pid int) (string, error) {
+	if !validProcessPID(pid) {
+		return "", fmt.Errorf("out-of-range PID %d", pid)
+	}
 	if processIdentityGOOS == "linux" {
 		identity, alive, err := linuxProcessStat(pid)
 		if err != nil {
 			return "", err
 		}
 		if !alive {
-			return "", fmt.Errorf("process exited")
+			return "", errProcessExited
 		}
 		return identity, nil
 	}
-	return psLstartIdentityContext(ctx, pid)
+	if darwinKernelNative && processIdentityGOOS == "darwin" {
+		identity, alive, err := darwinKernelProcessStat(pid)
+		if err != nil {
+			return "", err
+		}
+		if !alive {
+			return "", errProcessExited
+		}
+		return identity, nil
+	}
+	if runtime.GOOS == "linux" {
+		_, alive, err := linuxProcessStat(pid)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return "", errProcessExited
+			}
+			return "", err
+		}
+		if !alive {
+			return "", errProcessExited
+		}
+	}
+	return psTaggedUTCIdentityContext(ctx, pid)
 }
 
 func linuxProcessStat(pid int) (identity string, alive bool, err error) {
@@ -105,11 +148,11 @@ func liveProcessRecord(path string) (pidRecord, bool) {
 
 func liveProcessRecordContext(ctx context.Context, path string) (pidRecord, bool) {
 	var p pidRecord
-	if readJSON(path, &p) != nil || p.PID <= 0 || !validProcessCreatedToken(p.Created) {
+	if readJSON(path, &p) != nil || !validProcessPID(p.PID) || !isAuthoritativeProcessCreatedToken(p.Created) {
 		return p, false
 	}
 	identity, err := processIdentityContext(ctx, p.PID)
-	return p, err == nil && processCreatedTokensEqual(identity, p.Created) && syscall.Kill(p.PID, 0) == nil
+	return p, err == nil && isAuthoritativeProcessCreatedToken(identity) && processCreatedTokensEqual(identity, p.Created) && syscall.Kill(p.PID, 0) == nil
 }
 
 func processRecordLive(path string) bool {
@@ -149,12 +192,20 @@ func recordHarness(dir string, c *exec.Cmd) error {
 		}
 		return WriteJSON(filepath.Join(dir, "harness.json"), pidRecord{PID: pid, Created: identity})
 	}
+	if darwinKernelNative && processIdentityGOOS == "darwin" {
+		pid := c.Process.Pid
+		identity, _, err := darwinKernelProcessStat(pid)
+		if err != nil {
+			return err
+		}
+		return WriteJSON(filepath.Join(dir, "harness.json"), pidRecord{PID: pid, Created: identity})
+	}
 	return writeProcessRecord(filepath.Join(dir, "harness.json"), c.Process.Pid)
 }
 func stopHarness(dir string) error {
 	path := filepath.Join(dir, "harness.json")
 	p, live := liveProcessRecord(path)
-	if !live {
+	if !live || !validProcessPID(p.PID) {
 		return nil
 	}
 	err := syscall.Kill(-p.PID, syscall.SIGKILL)
@@ -329,32 +380,13 @@ func (h *groupHolder) release() {
 	h.reaped = true
 }
 
-// processRecordMayBeLive is processRecordLive, except a process that is
-// there but cannot be signalled (another user's) also counts: unknown is not
-// gone.
+// processRecordMayBeLive is processRecordLive, except any process whose
+// identity is ambiguous (another user's EPERM, unexpected query error,
+// same-second mixed-precision UTC, or an unzoned legacy civil-time token on a
+// still-present PID) also counts: unknown is not gone.
 func processRecordMayBeLive(path string) bool {
-	if processRecordLive(path) {
-		return true
-	}
-	var p pidRecord
-	if readJSON(path, &p) != nil || p.PID <= 0 || !validProcessCreatedToken(p.Created) {
-		return false
-	}
-	identity, err := processIdentity(p.PID)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) || err.Error() == "process exited" {
-			return false
-		}
-		return syscall.Kill(p.PID, 0) == syscall.EPERM
-	}
-	if processCreatedTokensEqual(identity, p.Created) {
-		return syscall.Kill(p.PID, 0) == syscall.EPERM
-	}
-	if ambiguousLegacyProcessCreatedOffset(identity, p.Created) {
-		kerr := syscall.Kill(p.PID, 0)
-		return !errors.Is(kerr, syscall.ESRCH)
-	}
-	return false
+	state, _, _ := inspectProcessRecord(path)
+	return state == processRecordLiveNow || state == processRecordAmbiguous
 }
 
 func currentProcessIdentity() (int, string, error) {
@@ -364,7 +396,7 @@ func currentProcessIdentity() (int, string, error) {
 		return 0, "", err
 	}
 	canon, ok := canonicalProcessCreatedToken(id)
-	if !ok {
+	if !ok || !isAuthoritativeProcessCreatedToken(canon) {
 		return 0, "", fmt.Errorf("noncanonical current process identity %q", id)
 	}
 	return pid, canon, nil
@@ -372,14 +404,14 @@ func currentProcessIdentity() (int, string, error) {
 
 func inspectProcessIdentity(pid int, createdToken string) processRecordState {
 	createdCanon, ok := canonicalProcessCreatedToken(createdToken)
-	if pid <= 0 || !ok {
+	if !validProcessPID(pid) || !ok {
 		return processRecordMalformed
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	identity, err := processIdentityContext(ctx, pid)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) || err.Error() == "process exited" {
+		if isUnixProcessGoneError(err) {
 			return processRecordDead
 		}
 		if kerr := syscall.Kill(pid, 0); errors.Is(kerr, syscall.ESRCH) {
@@ -387,27 +419,28 @@ func inspectProcessIdentity(pid int, createdToken string) processRecordState {
 		}
 		return processRecordAmbiguous
 	}
-	idCanon, idOK := canonicalProcessCreatedToken(identity)
-	if !idOK {
+	switch classifyObservedProcessIdentity(identity, createdCanon) {
+	case processRecordMalformed:
+		return processRecordMalformed
+	case processRecordDead:
+		return processRecordDead
+	case processRecordAmbiguous:
+		if kerr := syscall.Kill(pid, 0); errors.Is(kerr, syscall.ESRCH) {
+			return processRecordDead
+		}
+		return processRecordAmbiguous
+	case processRecordLiveNow:
+		kerr := syscall.Kill(pid, 0)
+		if kerr == nil {
+			return processRecordLiveNow
+		}
+		if errors.Is(kerr, syscall.ESRCH) {
+			return processRecordDead
+		}
+		return processRecordAmbiguous
+	default:
 		return processRecordAmbiguous
 	}
-	if !processCreatedTokensEqual(idCanon, createdCanon) {
-		if ambiguousLegacyProcessCreatedOffset(idCanon, createdCanon) {
-			if kerr := syscall.Kill(pid, 0); errors.Is(kerr, syscall.ESRCH) {
-				return processRecordDead
-			}
-			return processRecordAmbiguous
-		}
-		return processRecordDead
-	}
-	kerr := syscall.Kill(pid, 0)
-	if kerr == nil {
-		return processRecordLiveNow
-	}
-	if errors.Is(kerr, syscall.ESRCH) {
-		return processRecordDead
-	}
-	return processRecordAmbiguous
 }
 
 func childTerminatedByShutdownSignal(err error) (string, bool) {
