@@ -296,7 +296,7 @@ func amend(q Request) (Response, error) {
 			return r, fmt.Errorf("worktree was cleaned")
 		}
 	}
-	if restarting && !live[q.Name] && (workerOccupiesSlot(dir) || (!processRecordLive(filepath.Join(dir, "harness.json")) && processRecordMayBeLive(filepath.Join(dir, "harness.json")))) {
+	if restarting && !live[q.Name] && (workerNonHarnessOccupiesSlot(dir) || (workerHarnessOccupiesSlot(dir) && !processRecordLive(filepath.Join(dir, "harness.json")))) {
 		return r, fmt.Errorf("stop running order before amend")
 	}
 	if restarting && (live[q.Name] || processRecordLive(filepath.Join(dir, "harness.json"))) {

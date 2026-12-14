@@ -1073,4 +1073,131 @@ func TestDarwinOccupiedSlotReviewLegacyAndSysctlQueryAcrossAllCapacityPaths(t *t
 			t.Fatalf("subsecond reused PID wrongly occupied cap=1 slot: rep=%+v err=%v launches=%v", rep, err, launches)
 		}
 	})
+
+	for _, harVariant := range []struct {
+		name          string
+		legacyTZ      string
+		sysctlErr     error
+		malformedLive bool
+		disabledLease bool
+	}{
+		{name: "remaining_harness_only_tagged"},
+		{name: "remaining_harness_only_legacy_XST5_20_19", legacyTZ: "XST5:20:19"},
+		{name: "remaining_harness_only_sysctl_ESRCH", sysctlErr: unix.ESRCH},
+		{name: "remaining_harness_only_malformed_live_pid", malformedLive: true},
+		{name: "disabled_lease_dead_supervisor_live_harness", disabledLease: true},
+	} {
+		t.Run(harVariant.name, func(t *testing.T) {
+			setNow, setBoot := setupRecoveryEnv(t, "cap = 1\n[classes]\ngpu = 1\n[recovery]\nenabled = true\nmax_attempts = 3\n")
+			setBoot("boot-darwin-har-1")
+			start := time.Date(2026, 12, 14, 18, 5, 0, 0, time.UTC)
+			now := start.Add(2 * time.Minute)
+			setNow(now)
+
+			origSlice := darwinSysctlKinfoProcSlice
+			t.Cleanup(func() { darwinSysctlKinfoProcSlice = origSlice })
+
+			sleeperPID, reapSleeper := spawnDisposableSleeperPID(t)
+			taggedTok, err := processIdentity(sleeperPID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selfPID, selfTok, err := currentProcessIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			harTok := taggedTok
+			if harVariant.legacyTZ != "" {
+				harTok = realLegacyToken(t, sleeperPID, harVariant.legacyTZ)
+			}
+			if harVariant.malformedLive {
+				harTok = "!"
+			}
+
+			occDir := createInterruptedWorkerFixture(t, "a-darwin-har", start, false)
+			var occMeta Meta
+			_ = readJSON(filepath.Join(occDir, "meta.json"), &occMeta)
+			occMeta.Class = "gpu"
+			_ = WriteJSON(filepath.Join(occDir, "meta.json"), occMeta)
+			writeDeadProcessFileWithToken(t, filepath.Join(occDir, "harness.json"), sleeperPID, harTok)
+			if harVariant.disabledLease {
+				deadSupPID := 99991
+				for deadSupPID == selfPID || deadSupPID == sleeperPID || !errors.Is(syscall.Kill(deadSupPID, 0), syscall.ESRCH) {
+					deadSupPID--
+				}
+				deadTok := testDeadBootToken()
+				writeDeadProcessFileWithToken(t, filepath.Join(occDir, "supervisor.json"), deadSupPID, deadTok)
+				_ = saveRecoveryRecord(occDir, &RecoveryRecord{
+					Version: 1, Kind: "run", Name: "a-darwin-har", Status: "disabled", Disabled: true, DisabledReason: "hold", FirstSeenAt: start,
+					Active: &RecoveryLease{
+						BootID: "boot-darwin-har-1", PID: deadSupPID, Created: deadTok,
+						AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+					},
+				})
+			} else {
+				_ = os.Remove(filepath.Join(occDir, "supervisor.json"))
+				_ = os.Remove(filepath.Join(occDir, "recovery.json"))
+			}
+
+			waitDir := createInterruptedWorkerFixture(t, "b-darwin-wait", start, false)
+			var waitMeta Meta
+			_ = readJSON(filepath.Join(waitDir, "meta.json"), &waitMeta)
+			waitMeta.Class = "gpu"
+			_ = WriteJSON(filepath.Join(waitDir, "meta.json"), waitMeta)
+
+			if harVariant.sysctlErr != nil {
+				darwinSysctlKinfoProcSlice = func(name string, args ...int) ([]unix.KinfoProc, error) {
+					if len(args) > 0 && args[0] == sleeperPID {
+						return nil, harVariant.sysctlErr
+					}
+					return origSlice(name, args...)
+				}
+			}
+
+			var launches []string
+			runLauncher = func(d, name string) error {
+				launches = append(launches, name)
+				writeDeadProcessFileWithToken(t, filepath.Join(d, "supervisor.json"), selfPID, selfTok)
+				return nil
+			}
+
+			ls, err := Handle(Request{Action: "list"})
+			if err != nil || ls.Running != 1 || ls.Free != 0 {
+				t.Fatalf("expected Running=1 Free=0, got running=%d free=%d err=%v", ls.Running, ls.Free, err)
+			}
+			rep1, err := SweepRecovery(context.Background())
+			if err != nil || rep1.Recovered != 0 || rep1.Deferred != 1 || len(launches) != 0 {
+				t.Fatalf("sweep 1 launched b-darwin-wait over surviving harness: rep=%+v err=%v launches=%v", rep1, err, launches)
+			}
+			setNow(now.Add(time.Minute))
+			rep2, err := SweepRecovery(context.Background())
+			if err != nil || rep2.Recovered != 0 || rep2.Deferred != 1 || len(launches) != 0 {
+				t.Fatalf("sweep 2 launched b-darwin-wait over surviving harness: rep=%+v err=%v launches=%v", rep2, err, launches)
+			}
+			if err := syscall.Kill(sleeperPID, 0); err != nil {
+				t.Fatalf("surviving harness PID %d harmed: %v", sleeperPID, err)
+			}
+
+			if harVariant.disabledLease {
+				// Re-enable -> justified orphan cleanup reaps harness and recovers a-darwin-har once without self-blocking!
+				if _, err := ControlItemRecovery("a-darwin-har", false, false, "resume"); err != nil {
+					t.Fatal(err)
+				}
+				setNow(now.Add(2 * time.Minute))
+				rep3, err := SweepRecovery(context.Background())
+				if err != nil || rep3.Recovered != 1 || strings.Join(launches, ",") != "a-darwin-har" {
+					t.Fatalf("expected a-darwin-har to clean up orphan and recover once, got rep=%+v err=%v launches=%v", rep3, err, launches)
+				}
+				return
+			}
+
+			reapSleeper()
+			setNow(now.Add(2 * time.Minute))
+			rep3, err := SweepRecovery(context.Background())
+			if err != nil || rep3.Recovered != 1 || strings.Join(launches, ",") != "b-darwin-wait" {
+				t.Fatalf("expected b-darwin-wait to launch once after harness reaped, got rep=%+v err=%v launches=%v", rep3, err, launches)
+			}
+		})
+	}
 }

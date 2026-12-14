@@ -365,4 +365,35 @@ func TestWindowsOccupiedSlotAmbiguousAndLeaseCapacity(t *testing.T) {
 	if err != nil || rep2.Recovered != 1 || strings.Join(launches, ",") != "win-occ-wait" {
 		t.Fatalf("expected win-occ-wait to recover once after occPID exited, got rep=%+v err=%v launches=%v", rep2, err, launches)
 	}
+
+	// Surviving harness.json (only record remaining) also reserves the cap=1 slot until exited.
+	harAlive := true
+	const harPID = 61003
+	created = func(pid int) (uint64, error) {
+		if pid == occPID || pid == deadWaitPID {
+			return 0, windows.ERROR_INVALID_PARAMETER
+		}
+		if pid == harPID {
+			if harAlive {
+				return validTokNum, nil
+			}
+			return 0, windows.ERROR_INVALID_PARAMETER
+		}
+		return prevCreated(pid)
+	}
+	harOnlyDir := createInterruptedWorkerFixture(t, "win-har-only", start, true)
+	_ = os.Remove(filepath.Join(harOnlyDir, "supervisor.json"))
+	_ = os.Remove(filepath.Join(harOnlyDir, "recovery.json"))
+	_ = WriteJSON(filepath.Join(harOnlyDir, "harness.json"), pidRecord{PID: harPID, Created: validTokNum})
+	_ = os.Remove(filepath.Join(waitDir, "supervisor.json"))
+
+	lsHar, err := Handle(Request{Action: "list"})
+	if err != nil || lsHar.Running != 2 || lsHar.Free != 0 {
+		t.Fatalf("expected win-har-only + recovered win-occ-wait Running=2 Free=0, got running=%d free=%d err=%v", lsHar.Running, lsHar.Free, err)
+	}
+	harAlive = false
+	lsHarDead, err := Handle(Request{Action: "list"})
+	if err != nil || lsHarDead.Running != 1 {
+		t.Fatalf("expected exited win-har-only to release slot (Running=1), got running=%d err=%v", lsHarDead.Running, err)
+	}
 }

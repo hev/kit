@@ -417,6 +417,22 @@ func processRecordMayBeLive(path string) bool {
 	return state == processRecordLiveNow || state == processRecordAmbiguous
 }
 
+// processPIDMayBeLive reports whether pid is a valid positive 32-bit PID whose
+// process is currently present and non-zombie in the kernel. It never grants
+// signal authority.
+func processPIDMayBeLive(pid int) bool {
+	if !validProcessPID(pid) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := processIdentityContext(ctx, pid)
+	if err != nil {
+		return !isUnixProcessGoneError(err) && !errors.Is(probeProcessSignalZero(pid), syscall.ESRCH)
+	}
+	return !errors.Is(probeProcessSignalZero(pid), syscall.ESRCH)
+}
+
 func currentProcessIdentity() (int, string, error) {
 	pid := os.Getpid()
 	id, err := processIdentity(pid)

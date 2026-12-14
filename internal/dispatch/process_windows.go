@@ -286,6 +286,30 @@ func processRecordMayBeLive(path string) bool {
 	return e != nil || hevImage(image)
 }
 
+// processPIDMayBeLive reports whether pid is a valid positive 32-bit PID whose
+// process is currently running or cannot be proven exited on Windows. It never
+// grants termination authority.
+func processPIDMayBeLive(pid int) bool {
+	if !validProcessPID(pid) {
+		return false
+	}
+	_, e := created(pid)
+	if e == nil {
+		return true
+	}
+	if isWindowsProcessGoneError(e) {
+		return false
+	}
+	if !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
+		return true
+	}
+	image, ie := processImage(pid)
+	if errors.Is(ie, os.ErrNotExist) {
+		return false
+	}
+	return ie != nil || hevImage(image)
+}
+
 // processImage is replaced in tests, which must not read the process table.
 var processImage = snapshotProcessImage
 

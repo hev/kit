@@ -163,19 +163,24 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      `ESRCH`/exited legacy PIDs and proven PID reuse across distinct authoritative
      creation tokens (including subsecond reuse within the same second on macOS)
      are recognized as dead and allowed to recover once.
-   - **Conservative slot occupancy across shared capacity paths**: Ambiguously
-     potentially-live workers (`supervisor.json`, `admission.json`, or an active
-     `recovery.json` lease when `supervisor.json` is absent — such as a present
-     macOS/BSD PID holding an unzoned legacy `ps -o lstart=` token or encountering
-     a transient kernel process-query failure while `kill(pid, 0)` succeeds or
-     returns `EPERM`) retain their capacity reservation (counted at most once per
-     run, without granting signal authority) across host `cap`, `[classes]` caps,
+   - **Conservative slot occupancy across shared capacity paths**: Independent
+     live or potentially-live evidence in any of a worker's `harness.json`
+     (including orphaned, held, disabled, unexplained, or ambiguous harnesses),
+     `supervisor.json`, `admission.json`, or active `recovery.json` lease
+     (including present macOS/BSD PIDs holding an unzoned legacy `ps -o lstart=`
+     token, transient kernel process-query failures while `kill(pid, 0)` succeeds
+     or returns `EPERM`, and non-settled malformed-identity records carrying a
+     valid actually-live PID) reserves exactly one worker slot (counted at most
+     once per run, without conflating supervisor liveness with capacity or
+     granting signal authority, and keeping orchestrator state directories
+     separate from worker slots) across host `cap`, `[classes]` caps,
      managing-orchestrator `concurrent_runs`, normal admission, FIFO `.queue`
-     draining, `SweepRecovery` / `--dry-run`, and host capacity reports
-     (`Running`/`Free`, `LiveOrchestrators`, `LocalActivity`). Reaped/exited PIDs,
-     proven authoritative PID reuse, malformed records, and settled historical
-     terminal records release occupancy immediately so dead historical items never
-     wedge capacity.
+     draining, `SweepRecovery` / `--dry-run`, launch rechecks, and host capacity
+     reports (`Running`/`Free`, `LiveOrchestrators`, `LocalActivity`). Justified
+     orphan cleanup on an eligible owner or legacy `.queue` sweep never
+     self-blocks, while reaped/exited PIDs, proven authoritative PID reuse,
+     records without a valid live PID, and settled historical terminal records
+     release occupancy immediately so dead historical items never wedge capacity.
    - When a leased mid-round supervisor is confirmed dead in **both** kernel lease
      inspection and matching dead `supervisor.json`, and its child `harness.json` is
      still live, live recovery reaps the orphaned harness process tree and waits for

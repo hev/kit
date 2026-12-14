@@ -1531,7 +1531,7 @@ func Handle(q Request) (r Response, handleErr error) {
 		}
 		e = os.WriteFile(filepath.Join(dir, "stop"), nil, 0600)
 		clearRecoveryEvidenceForTerminalAction(dir, "explicit stop file present")
-		if !supervisorLive(dir) && !processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) {
+		if !supervisorLive(dir) && !processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) && !workerSupervisorMayOccupy(dir) {
 			clearRunLaunch(dir)
 			e = stopHarness(dir)
 			if e == nil {
