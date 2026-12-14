@@ -2,6 +2,8 @@ package metrics
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/hev/kit/internal/cluster"
 	"github.com/hev/kit/internal/dispatch"
 	"github.com/hev/kit/internal/secrets"
+	"github.com/hev/kit/internal/secrets/fakeop"
 )
 
 func TestHostMetricsDryRun(t *testing.T) {
@@ -74,5 +77,69 @@ func TestMetricsNoDuplicateMembersOrMissingObservations(t *testing.T) {
 	b := FormatPrometheus(Collect(t.Context(), Config{}, src))
 	if strings.Count(b, "hev_cluster_member_alive{") != 1 || strings.Count(b, "# TYPE ") != 2 {
 		t.Fatal(b)
+	}
+}
+
+// Exercise the provider decoder and disk cache as well as the final formatter.
+// A malformed reset must never be normalized into a missing reset.
+func TestProviderResetThroughExporter(t *testing.T) {
+	for _, tc := range []struct {
+		name, field  string
+		usage, reset bool
+	}{
+		{"absent", "", true, false},
+		{"seconds", `,"reset":3600`, true, true},
+		{"timestamp", `,"reset":"2099-12-01T23:15:00+01:00"`, true, true},
+		{"invalid offset", `,"reset":"2099-12-01T23:15:00+24:00"`, false, false},
+		{"invalid day", `,"reset":"2099-02-30T12:00:00Z"`, false, false},
+		{"free text", `,"reset":"private phrase"`, false, false},
+		{"unsafe text", `,"reset":"private@bad!"`, false, false},
+		{"empty", `,"reset":""`, false, false},
+		{"object", `,"reset":{"private":1}`, false, false},
+		{"null", `,"reset":null`, false, false},
+		{"zero", `,"reset":0`, false, false},
+		{"fractional", `,"reset":1.5`, false, false},
+		{"unbounded", `,"reset":999999999`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakeop.Install(t)
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("HEV_SECRETS_POLICY", filepath.Join(dir, "policy.json"))
+			t.Setenv("HEV_SECRETS_READ_LOG", filepath.Join(dir, "reads.log"))
+			t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "fake-test-token")
+			if err := os.WriteFile(os.Getenv("HEV_SECRETS_POLICY"), []byte(`{"meter_host":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			payload := `[{"type":"account","action":"read_write","limit":100,"used":20` + tc.field + `}]`
+			script := "#!/bin/sh\necho check >> \"$FAKE_OP_CALLS\"\necho '" + payload + "'\n"
+			if err := os.WriteFile(filepath.Join(f.Bin, "op"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			secrets.New().Status(t.Context())
+			cache := secrets.New()
+			cache.LocalStatus() // normal restart path, no forced refresh
+			src := Sources{Self: "node", SecretsStatus: cache.Metrics}
+			body := FormatPrometheus(Collect(t.Context(), Config{}, src))
+			if f.Count(t) != 1 {
+				t.Fatal("expected only the setup provider call")
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "meter.json"))
+			if err != nil || strings.Contains(string(data), "private") || strings.Contains(body, "private") {
+				t.Fatal("raw reset retained or cache unavailable")
+			}
+			for _, name := range []string{"sample_age_seconds", "used", "remaining", "limit", "used_pct", "reset_timestamp_seconds"} {
+				want := tc.usage
+				if name == "sample_age_seconds" {
+					want = true
+				}
+				if name == "reset_timestamp_seconds" {
+					want = tc.reset
+				}
+				if strings.Contains(body, "hev_secrets_op_account_"+name+"{") != want {
+					t.Errorf("%s presence, want %v", name, want)
+				}
+			}
+		})
 	}
 }

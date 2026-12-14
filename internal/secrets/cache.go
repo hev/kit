@@ -738,12 +738,13 @@ func (c *Cache) withQuota(s Status) Status {
 	return s
 }
 
-var safePhrase = regexp.MustCompile(`^[A-Za-z0-9 :./-]{1,40}$`)
+// time.Parse accepts some non-RFC3339 inputs such as a one-digit hour,
+// a decimal comma or a +24:00 offset. Check the shape before normalizing.
+var quotaTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
-// quotaRows keeps only rows whose type and action are known labels. A numeric
-// reset is read as seconds from now; an RFC3339 reset is kept; any other reset
-// is kept only as a short phrase made of safe characters ("N/A",
-// "23 hours from now").
+// quotaRows keeps known labels and numeric allowances. Preserve the difference
+// between a missing reset and an unusable one through the persisted cache,
+// without storing arbitrary provider text.
 func quotaRows(raw any, now time.Time) []QuotaRow {
 	list, ok := raw.([]any)
 	if !ok {
@@ -769,16 +770,17 @@ func quotaRows(raw any, now time.Time) []QuotaRow {
 			continue
 		}
 		r := QuotaRow{Type: typ, Action: act, Limit: num(m["limit"]), Used: num(m["used"]), Remaining: num(m["remaining"])}
-		switch v := m["reset"].(type) {
-		case float64:
-			if v > 0 && v <= 7*24*3600 {
-				r.Reset = now.Add(time.Duration(v) * time.Second).UTC().Format(time.RFC3339)
-			}
-		case string:
-			if t, err := time.Parse(time.RFC3339, v); err == nil {
-				r.Reset = t.UTC().Format(time.RFC3339)
-			} else if safePhrase.MatchString(v) {
-				r.Reset = v
+		if reset, present := m["reset"]; present {
+			r.Reset = "invalid"
+			switch v := reset.(type) {
+			case float64:
+				if v > 0 && v <= 7*24*3600 && v == float64(int64(v)) {
+					r.Reset = now.Add(time.Duration(v) * time.Second).UTC().Format(time.RFC3339)
+				}
+			case string:
+				if t, err := time.Parse(time.RFC3339, v); err == nil && quotaTimestamp.MatchString(v) {
+					r.Reset = t.UTC().Format(time.RFC3339)
+				}
 			}
 		}
 		rows = append(rows, r)
