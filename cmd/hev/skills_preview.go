@@ -38,7 +38,7 @@ func newSkillsPreviewCmd() *cobra.Command {
 			}
 			counts := make(map[string]coverage)
 			// Count the harnesses that have a native trace source; a registered
-			// trace root without an adapter (hev foh, Phase 1) has nothing to preview.
+			// trace root without an adapter (hev kit, Phase 1) has nothing to preview.
 			for _, src := range sources {
 				if _, name := trace.SourceInfo(src); name != "" {
 					counts[name] = coverage{}

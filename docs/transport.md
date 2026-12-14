@@ -305,16 +305,16 @@ ssh call; `say` to a `local:hev` run was refused ("not owned by laptop");
 
 ## tmux
 
-Back-of-house runs, orchestrators and supervisors do not use tmux on Unix
+Headless dispatch runs, orchestrators and supervisors do not use tmux on Unix
 (RFC 0020, #403). Liveness is the supervisor's process record
 (`supervisor.json`, PID and kernel start identity). Supervisors, orchestrators
 and workers start without `TMUX` or `TMUX_PANE`, so a worker's
 `tmux kill-server` cannot address the caller's server. No run owns a tmux
-server, so it cannot end another run either. Front-of-house sessions, the
+server, so it cannot end another run either. Interactive sessions, the
 picker and `hev peers` discovery of tmux panes are unchanged. Windows has never
-used tmux for back of house.
+used tmux for headless runs.
 
 A worker still inherits `TMUX_TMPDIR` and can reach the host's default tmux
-socket. That is deliberate for now: local `hev peers send` to a front-of-house
+socket. That is deliberate for now: local `hev peers send` to an interactive
 pane on the same host goes through tmux. A per-run socket directory is a
-follow-up once local front-of-house delivery goes only through inboxes.
+follow-up once local interactive delivery goes only through inboxes.

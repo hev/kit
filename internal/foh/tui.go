@@ -966,7 +966,7 @@ var slashCommands = []slashCmd{
 	{Name: "/baddog", Summary: "alias for /bad", TakesArg: true},
 	{Name: "/gooddog", Summary: "alias for /good", TakesArg: true},
 	{Name: "/dispatch", Summary: "plan & send a dispatch order (watched automatically)", TakesArg: true},
-	{Name: "/steer", Summary: "steer a BOH run or orchestrator (--urgent|--halt|--redirect)", TakesArg: true},
+	{Name: "/steer", Summary: "steer a dispatch run or orchestrator (--urgent|--halt|--redirect)", TakesArg: true},
 	{Name: "/peers", Summary: "list live peers, view exchanges, or /peers TARGET MSG", TakesArg: true},
 	{Name: "/resume", Summary: "resume a local session (hev, claude, codex, agy, pi)", TakesArg: true},
 	{Name: "/effort", Summary: "set reasoning effort or reset to the default", TakesArg: true},
@@ -1139,7 +1139,7 @@ func (m *TUI) command(text string) tea.Cmd {
 		if !strings.Contains(arg, " ") && !looksLikeSteerTarget(arg, m.watched) {
 			return m.openSteerOverlay(arg)
 		}
-		// Natural-language steer request: let the agent resolve the active BOH target and call hev_steer.
+		// Natural-language steer request: let the agent resolve the active target and call hev_steer.
 		prompt := fmt.Sprintf("Steer request (level=%s): %s\n\nFind the matching active run or orchestrator via hev_dispatch ls, send the steer via hev_steer send (report the receipt ID and delivery mode), and verify receipt.", level, arg)
 		return m.startTurn(prompt)
 	case "/peers":

@@ -1,4 +1,4 @@
-// Package foh is kit's optional native front-of-house harness: a lean,
+// Package foh is the native hev kit harness: a lean,
 // YOLO-by-default agent loop routed through OpenRouter, a Bubble Tea
 // meta-harness TUI and first-class hev toolchain tools. See RFC 0029.
 package foh

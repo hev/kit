@@ -6,7 +6,7 @@
 # patch) from releases/vX.Y.Z.md and the merge log since the last tag
 # (scripts/release-draft.py), shows it in the run summary, and targets the
 # draft at main's commit. It writes the draft on GitHub only when the
-# repository variable KIT_RELEASE_DRAFT is "on"; until FOH sets it, every run
+# repository variable KIT_RELEASE_DRAFT is "on"; until the coordinator sets it, every run
 # is a dry run and nothing on GitHub changes. Publishing the draft is Adam's
 # step and is never done here.
 name: release-draft

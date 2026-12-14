@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/hev/kit/internal/peers/compat"
 )
 
 // relayAlias uses the existing beacon snapshot schema. Local names win; cached
@@ -39,7 +41,8 @@ func (e *Engine) relayAlias(target string, local []Peer) (string, error) {
 			continue
 		}
 		for _, p := range snapshot.Panes {
-			if p.Address == target && (p.Role == "" || p.Role == "foh" || p.Role == "local" || p.Role == "boh") {
+			role := compat.WireRole(p.Role)
+			if p.Address == target && (role == "" || role == "foh" || role == "local" || role == "boh") {
 				hosts[snapshot.Host] = true
 			}
 		}

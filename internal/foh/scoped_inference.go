@@ -46,7 +46,7 @@ type scopedInference struct {
 // ignores process-level keys and generic inference endpoint overrides.
 func (c Config) ScopedInference() (Provider, error) {
 	if len(c.KeyScopes) == 0 || len(c.KeyScopes) > maxKeyScopes {
-		return nil, errors.New("configure between one and eight FOH key scopes")
+		return nil, errors.New("configure between one and eight hev kit key scopes")
 	}
 	names := make(map[string]bool)
 	pairs := make(map[[2]string]bool)
@@ -55,10 +55,10 @@ func (c Config) ScopedInference() (Provider, error) {
 		pair := [2]string{scope.Account, scope.Workspace}
 		validRef := secrets.ValidRef(scope.APIKeyRef) || secrets.ValidNeutral(scope.APIKeyRef)
 		if !scopeNamePattern.MatchString(scope.Name) || !validScopeID(scope.Account) || !validScopeID(scope.Workspace) || !validRef {
-			return nil, errors.New("invalid FOH key scope configuration")
+			return nil, errors.New("invalid hev kit key scope configuration")
 		}
 		if names[scope.Name] || pairs[pair] || refs[scope.APIKeyRef] {
-			return nil, errors.New("ambiguous FOH key scope configuration")
+			return nil, errors.New("ambiguous hev kit key scope configuration")
 		}
 		names[scope.Name], pairs[pair], refs[scope.APIKeyRef] = true, true, true
 	}

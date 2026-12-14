@@ -38,9 +38,9 @@ const Usage = `peers: see and talk to the other coding agents running in tmux.
   peers wait TARGET [--timeout S]  block until TARGET is no longer working
   peers chat new MEMBER... [--title T] [-m MESSAGE|-]
                                    a group chat; chat say/add/leave/ls/show (peers chat)
-  peers role [SESSION] [foh|local|boh|offline]  inspect/set participation
+  peers role [SESSION] [coordinator|local|worker|offline]  inspect/set participation
   peers inbox [--peek|--count|--json|--all|--pending] [--limit N] [--session S]
-                                   messages held for an inbox session (front of house);
+                                   messages held for an inbox session;
                                    --all inspects history; --current-all inspects current;
                                    --pending replays consumed-unacknowledged items;
                                    inbox bind-runtime PID delegates to a live owned launcher;

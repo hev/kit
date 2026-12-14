@@ -328,11 +328,11 @@ func (m *TUI) updateSteerOverlay(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *TUI) steerOverlayView(width, height int) string {
 	s := m.steerer
 	var b strings.Builder
-	status := fmt.Sprintf("  %d active BOH target(s)", len(s.filtered))
+	status := fmt.Sprintf("  %d active target(s)", len(s.filtered))
 	if s.loading {
 		status = "  loading active runs & orchestrators…"
 	}
-	b.WriteString(badge.Render("steer BOH") + dimStyle.Render(status) + "\n")
+	b.WriteString(badge.Render("steer") + dimStyle.Render(status) + "\n")
 	caret := "▏"
 	if m.opts.Color {
 		caret = selectStyle.Render(caret)

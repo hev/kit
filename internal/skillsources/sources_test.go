@@ -426,3 +426,25 @@ func TestBarePathSource(t *testing.T) {
 	apply(t, h, c, false)
 	content(t, filepath.Join(h, ".claude", "skills", "example", "SKILL.md"), "committed")
 }
+
+func TestHostPrefersWorkerBeforeMetadataFiltering(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	skill := filepath.Join(root, "split")
+	put(t, filepath.Join(skill, "SKILL.md"), "root")
+	put(t, filepath.Join(skill, "boh", "SKILL.md"), "legacy")
+	put(t, filepath.Join(skill, "worker", "SKILL.md"), "---\nmetadata:\n  machines: [build]\n---\nworker")
+	put(t, filepath.Join(skill, "worker", "bin", "execute"), "worker bin")
+	c := Config{Role: "host", Machine: "build", Sources: []Source{{Path: root}}}
+	installed := filepath.Join(home, ".claude", "skills", "split", "SKILL.md")
+	apply(t, home, c, true)
+	content(t, installed, "---\nmetadata:\n  machines: [build]\n---\nworker")
+	content(t, filepath.Join(home, ".local", "bin", "execute"), "worker bin")
+	c.Machine = "other"
+	apply(t, home, c, true)
+	if _, err := os.Stat(installed); !os.IsNotExist(err) {
+		t.Fatal("excluded worker fell back to legacy or root")
+	}
+	c.Role = "sender"
+	apply(t, home, c, true)
+	content(t, installed, "root")
+}

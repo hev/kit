@@ -28,7 +28,7 @@ For independent validation, `hev dispatch validate SOURCE/NAME` uses
 `[validation].host`. If `hev dispatch validate --help` lists `--validator-host`,
 use `hev dispatch validate SOURCE/NAME --validator-host TARGET` for a separate
 admitted validator. Never combine it with `--host`. With an unqualified name,
-legacy `--host` selects the validator at reception and the source in an
+legacy `--host` selects the validator in a coordinator session and the source in an
 orchestrator. Check the verdict against the current implementation head.
 
 Workers read the full ../order.md, check ../inbox.md between steps, keep ../status.md current, and write ../report.md with acceptance evidence and named failures. Workers also write ../review-notes.json beside report.md, kit's anchored dispatch notes format with `head`: a short changeset summary, one summary per changed file, and annotations only where rationale helps a reviewer, with `author` = run name and model and `source` = run name. A review run writes each finding as an annotation tagged `["finding","fail"]` or `["finding","note"]` with `confidence`, sets `head` to the SHA it reviewed, and keeps the `VERDICT:` first line of report.md. Missing notes never fail a run. Review a run with `hev review run NAME --host HOST`. Follow explicit order instructions about commits and publishing. Never rerun a failed test just to obtain green.

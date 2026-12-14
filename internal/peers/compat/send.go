@@ -154,7 +154,7 @@ func heldStatus(pane *Row) string {
 
 func (p *P) cmdChefNotify([]string) {
 	p.die("chef-notify retired with the factory CLI (EOL 2026-11-02). Workers report " +
-		"through their hev dispatch receipt, or `peers send` to their FOH.")
+		"through their hev dispatch receipt, or `peers send` to their coordinator.")
 }
 
 // relayAlias: a bare session name with no pane here resolves to the one machine

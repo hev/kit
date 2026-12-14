@@ -133,6 +133,7 @@ const (
 )
 
 type Engine struct {
+	Scope          compat.Scope
 	deliveryStatus *DeliveryStatus
 	State, Host    string
 	Transport      Transport
@@ -186,6 +187,8 @@ func (e *Engine) tmux(ctx context.Context, args ...string) (string, error) {
 }
 
 type Peer struct {
+	sessionWorkspace string
+
 	Headless bool   `json:"headless"`
 	PanePID  int    `json:"-"`
 	Address  string `json:"address"`
@@ -253,7 +256,7 @@ func engineHarness(cmd string) string {
 func (e *Engine) listPanes(ctx context.Context, all bool, sessions map[string]bool) ([]Peer, error) {
 	peers := []Peer{}
 	if runtime.GOOS != "windows" {
-		fields := []string{"#{session_name}", "#{pane_id}", "#{pane_pid}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}", "#{@peers-inbox}"}
+		fields := []string{"#{session_name}", "#{pane_id}", "#{pane_pid}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}", "#{@peers-inbox}", compat.SessionWorkspaceField}
 		panes, err := compat.ReadTmuxFields(fields, func(format string) (string, error) {
 			return e.tmux(ctx, "list-panes", "-a", "-F", format)
 		})
@@ -276,7 +279,7 @@ func (e *Engine) listPanes(ctx context.Context, all bool, sessions map[string]bo
 			procs = append(procs, proc{pid, ppid, strings.Join(f[2:], " ")})
 		}
 		for _, f := range panes {
-			if len(f) != 7 || (sessions != nil && !sessions[f[0]]) {
+			if len(f) != len(fields) || (sessions != nil && !sessions[f[0]]) {
 				continue
 			}
 			pid, _ := strconv.Atoi(f[2])
@@ -322,7 +325,7 @@ func (e *Engine) listPanes(ctx context.Context, all bool, sessions map[string]bo
 				}
 				state = e.paneState(ctx, f[1], agent, headless)
 			}
-			peers = append(peers, Peer{Address: e.Host + "/" + f[0], Session: f[0], Pane: f[1], Agent: agent, State: state, Cwd: f[4], Title: f[5], Inbox: inbox, Identity: id, PID: agentPID, PanePID: pid, Headless: headless})
+			peers = append(peers, Peer{Address: e.Host + "/" + f[0], Session: f[0], Pane: f[1], Agent: agent, State: state, Cwd: f[4], Title: f[5], sessionWorkspace: f[7], Inbox: inbox, Identity: id, PID: agentPID, PanePID: pid, Headless: headless})
 		}
 	}
 	return peers, nil
@@ -362,7 +365,21 @@ func (e *Engine) list(ctx context.Context, all bool) ([]Peer, error) {
 		peers = filtered
 		peers = append(peers, Peer{Pane: runPane, Address: e.Host + "/d-" + d.Name(), Session: d.Name(), Agent: m.Harness, State: "run", Cwd: filepath.Join(dispatch.Root(), d.Name(), "wt"), Inbox: true, Run: true, Identity: "dispatch:" + e.incarnation() + ":" + d.Name()})
 	}
-	return peers, nil
+	kept := peers[:0]
+	for _, peer := range peers {
+		if e.Scope.AllowsPane(e.Host, peer.scopeRow()) {
+			kept = append(kept, peer)
+		}
+	}
+	return kept, nil
+}
+
+func (p Peer) scopeRow() *compat.Row {
+	row := &compat.Row{Session: p.Session, Cwd: p.Cwd, SessionWorkspace: p.sessionWorkspace}
+	if p.Run {
+		row.Dispatch = p.Session
+	}
+	return row
 }
 
 func find(ps []Peer, target string) (Peer, error) {
@@ -859,7 +876,7 @@ func (e *Engine) OwnAddress(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if p.Run {
-		return "", fmt.Errorf("a follow-through orchestrator must start from an interactive front-of-house session")
+		return "", fmt.Errorf("a follow-through orchestrator must start from an interactive coordinator session")
 	}
 	return p.Address, nil
 }
