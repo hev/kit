@@ -48,6 +48,9 @@ func pinnedPeersArgs(argv []string) ([]string, bool) {
 // inbox-hook and runtime, which only this implementation provides.
 func newPeersCommand(pinned bool) *cobra.Command {
 	c := &cobra.Command{Use: "peers [ls|read|send|close|wait|chat|role|inbox|search|history-sync|managed|beacon|inbox-hook|runtime]", Short: "List, read and message local or SSH agent peers", DisableFlagParsing: true, SilenceUsage: true, SilenceErrors: true, Long: compat.Usage}
+	if pinned || os.Getenv("HEV_PEERS_BACKEND") == "" {
+		c.Long += "\nPicker sessions keep their workspace across directory changes via @session-workspace."
+	}
 	c.RunE = func(c *cobra.Command, args []string) error {
 		// Help never executes a backend; `peers chat --help` is the chat usage.
 		for _, arg := range args {
@@ -115,7 +118,9 @@ func newPeersCommand(pinned bool) *cobra.Command {
 			return child.Run()
 		}
 		if nativePeersEngine(args) && !(listing && scope.Enabled) {
-			return peers.New().Run(c.Context(), args, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr())
+			engine := peers.New()
+			engine.Scope = scope
+			return engine.Run(c.Context(), args, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr())
 		}
 		if len(args) > 0 && (args[0] == "list" || args[0] == "show") {
 			args = append([]string{map[string]string{"list": "ls", "show": "read"}[args[0]]}, args[1:]...)

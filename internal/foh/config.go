@@ -81,9 +81,9 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		var p toml.ParseError
 		if errors.As(err, &p) {
-			return Config{}, fmt.Errorf("invalid foh configuration at line %d", p.Position.Line)
+			return Config{}, fmt.Errorf("invalid hev kit configuration at line %d", p.Position.Line)
 		}
-		return Config{}, errors.New("could not read foh configuration")
+		return Config{}, errors.New("could not read hev kit configuration")
 	}
 	for _, key := range md.Undecoded() {
 		if len(key) > 2 && key[0] == "foh" && key[1] == "key_scopes" {
@@ -173,7 +173,7 @@ func validateClientTarget(baseURL, key string) error {
 
 var (
 	gatewayAliasPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$`)
-	errChatModel        = errors.New("unsupported FOH model: use a model alias, such as hev-core")
+	errChatModel        = errors.New("unsupported hev kit model: use a model alias, such as hev-core")
 )
 
 // The gateway owns the alias catalog. Limit user selections to plain alias
@@ -232,7 +232,7 @@ func resolveSecretRef(ctx context.Context, ref string, ttl, callerWait time.Dura
 		return "", err
 	}
 	refs := []secrets.Ref{{Name: "FOH_API_KEY", URI: uri, TTL: ttl}}
-	values, err := secrets.ResolveWith(ctx, refs, secrets.Options{Caller: secrets.DefaultCaller("hev foh"), Notice: io.Discard, CallerWait: callerWait})
+	values, err := secrets.ResolveWith(ctx, refs, secrets.Options{Caller: secrets.DefaultCaller("hev kit"), Notice: io.Discard, CallerWait: callerWait})
 	if err != nil {
 		return "", err
 	}

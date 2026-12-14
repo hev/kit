@@ -18,7 +18,7 @@ const (
 	Agy      = "agy"
 	Dot      = "dot"
 	Grok     = "grok"
-	// FOH is hev foh, kit's optional native front-of-house harness (RFC 0029).
+	// FOH identifies the native hev kit harness (RFC 0029).
 	FOH = "hev"
 )
 

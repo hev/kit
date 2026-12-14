@@ -36,19 +36,42 @@ type Row struct {
 	DetachedRun               bool
 	Role                      string
 	TmuxIdentity              string
+	SessionWorkspace          string
 	Managed                   *Obj
 	inboxReceipt              *Obj
 }
 
 var peerRoles = []string{"foh", "local", "boh", "offline"}
 
-// peerRole is how a row's role reads in listings. Rows carry a resolved role
+// WireRole keeps tmux tags and JSON readable by older peers. Preserve unknown
+// tags so they cannot acquire participation through a default.
+func WireRole(role string) string {
+	switch role {
+	case "coordinator":
+		return "foh"
+	case "worker":
+		return "boh"
+	}
+	return role
+}
+
+func roleLabel(role string) string {
+	switch role {
+	case "foh":
+		return "coordinator"
+	case "boh":
+		return "worker"
+	}
+	return role
+}
+
+// Rows carry a resolved role
 // (see resolveRole); an empty one is only seen in another host's old snapshot.
 func peerRole(role string) string {
 	if role == "" {
 		return "local"
 	}
-	return role
+	return WireRole(role)
 }
 
 func participates(role string) bool {
@@ -57,16 +80,17 @@ func participates(role string) bool {
 }
 
 // factorySession is a session hev runs for factory work: a dispatch run or an
-// orchestrator. Only these, managed runners and explicit tags are boh.
+// orchestrator. Only these, managed runners and explicit tags are workers.
 func factorySession(session string) bool {
 	return dispatchRun(session) != "" || strings.HasPrefix(session, "o-") && len(session) > 2
 }
 
 // resolveRole is a tmux session's role from its @peers-role tag. A known tag
-// wins; factory sessions are boh; anything else untagged takes the configured
+// wins; factory sessions are workers; anything else untagged takes the configured
 // untagged role (local unless [peers] untagged_role says offline). An unknown
 // tag never participates.
 func (p *P) resolveRole(session, tag string) string {
+	tag = WireRole(tag)
 	switch {
 	case contains(peerRoles, tag):
 		return tag
@@ -232,6 +256,12 @@ func (p *P) managedScreen(r *Row) []string {
 }
 
 func (p *P) panes(includeExcluded bool) []*Row {
+	return p.visibleRows(p.inventory(), includeExcluded)
+}
+
+// Collect ownership before filtering so a native presence cannot reintroduce
+// a hidden pane under a different address.
+func (p *P) inventory() []*Row {
 	ps := p.ps()
 	panes := p.tmuxFields(splitNL, paneFields, "list-panes", "-a")
 	rows := p.managedRows()
@@ -240,7 +270,7 @@ func (p *P) panes(includeExcluded bool) []*Row {
 		panePIDs[r.PID] = true
 	}
 	for _, f := range panes {
-		if len(f) != 10 && len(f) != 11 {
+		if len(f) != len(paneFields) {
 			continue
 		}
 		pid, err := strconv.Atoi(f[4])
@@ -256,9 +286,7 @@ func (p *P) panes(includeExcluded bool) []*Row {
 		row := &Row{ID: f[0], Session: f[1], Window: f[2], Pane: f[3], PID: pid, Cwd: f[5], Title: f[6],
 			Attached: f[7] != "0", Activity: activity, Agent: ps.agents[apid], AgentPID: apid,
 			Headless: apid != 0 && headless(ps.agents[apid], ps.cmd[apid]), Role: p.resolveRole(f[1], f[9])}
-		if len(f) == 11 {
-			row.TmuxIdentity = f[10]
-		}
+		row.TmuxIdentity, row.SessionWorkspace = f[10], f[11]
 		rows = append(rows, row)
 	}
 	// hev dispatch workers and orchestrators: send reaches them through
@@ -298,12 +326,20 @@ func (p *P) panes(includeExcluded bool) []*Row {
 			Cwd: where[pid], Title: promptOf(ps.cmd[pid]), Activity: 0, Agent: ps.agents[pid], AgentPID: pid, Headless: true,
 			Role: p.untaggedRole()})
 	}
-	if includeExcluded {
-		return rows
+	return rows
+}
+
+func (p *P) visibleRows(rows []*Row, includeExcluded bool) []*Row {
+	host := ""
+	if p.scope.Workspace.HasHostScope() {
+		host = p.selfLabel()
 	}
-	out := []*Row{}
+	out := rows[:0]
 	for _, r := range rows {
-		if participates(r.Role) {
+		if !p.scope.AllowsPane(host, r) {
+			continue
+		}
+		if includeExcluded || participates(r.Role) {
 			out = append(out, r)
 		}
 	}
@@ -351,9 +387,7 @@ func (p *P) withDetachedRuns(rows []*Row) []*Row {
 		}
 		row := &Row{ID: session, Session: session, Dispatch: name, DetachedRun: true,
 			Agent: meta.Harness, Cwd: filepath.Join(dir, "wt"), Headless: true, Role: "boh"}
-		if !p.scope.Enabled || p.scope.Workspace.AllowsHost(p.selfLabel()) && p.scope.AllowsLocal(row) {
-			rows = append(rows, row)
-		}
+		rows = append(rows, row)
 	}
 	return rows
 }

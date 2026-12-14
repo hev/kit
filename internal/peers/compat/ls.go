@@ -443,20 +443,11 @@ func (p *P) cmdLs(args []string) {
 	defer cancelDiscovery()
 	p.listing = discovery
 	p.listingHostname = p.hostname()
-	rows := p.withNative(p.panes(false))
+	rows := p.visibleRows(p.withNative(p.inventory()), false)
 	cancelDiscovery()
 	metadataCtx, cancelMetadata := context.WithTimeout(ctx, listMetadataTimeout)
 	defer cancelMetadata()
 	p.listing = metadataCtx
-	if p.scope.Enabled {
-		kept := rows[:0]
-		for _, row := range rows {
-			if p.scope.Workspace.AllowsHost(p.selfLabel()) && p.scope.AllowsLocal(row) {
-				kept = append(kept, row)
-			}
-		}
-		rows = kept
-	}
 	if contains(args, "--json") {
 		doc := p.lsJSON(rows, showAll, everywhere)
 		if ctx.Err() != nil {
@@ -514,7 +505,7 @@ func (p *P) cmdLs(args []string) {
 		if Truthy(r.Activity) {
 			activity = ago(r.Activity) + " ago"
 		}
-		flags := joinNonEmpty(", ", strings.ToUpper(peerRole(r.Role)), kind(r), inbox, steerSummary(r.Session), pyStrip(attached+activity))
+		flags := joinNonEmpty(", ", strings.ToUpper(roleLabel(peerRole(r.Role))), kind(r), inbox, steerSummary(r.Session), pyStrip(attached+activity))
 		addr := p.address(r, rows)
 		short := addr
 		if i := strings.Index(addr, "/"); i >= 0 {
@@ -546,7 +537,7 @@ func (p *P) cmdLs(args []string) {
 			}
 			r := p.remote(host, args, "", &sender)
 			if r.code == 0 {
-				fmt.Fprint(p.out, r.stdout)
+				fmt.Fprint(p.out, remoteRoleLabels(r.stdout))
 			} else {
 				fmt.Fprintf(p.out, "%s/: unreachable (%s)\n", host, lastLine(r.stderr, "ssh failed"))
 			}
@@ -563,6 +554,19 @@ func (p *P) cmdLs(args []string) {
 			p.printSnapshot(snap)
 		}
 	}
+}
+
+// Older SSH peers render their own rows. Translate only the role at the
+// start of a trailing flags group, leaving addresses and titles intact.
+var legacyFlags = regexp.MustCompile(`(?m)  [(](FOH|BOH)(, [^\n]*)?[)](  ← you)?$`)
+
+func remoteRoleLabels(listing string) string {
+	return legacyFlags.ReplaceAllStringFunc(listing, func(flags string) string {
+		if strings.HasPrefix(flags, "  (FOH") {
+			return strings.Replace(flags, "(FOH", "(COORDINATOR", 1)
+		}
+		return strings.Replace(flags, "(BOH", "(WORKER", 1)
+	})
 }
 
 func joinNonEmpty(sep string, parts ...string) string {
@@ -608,7 +612,7 @@ func (p *P) printSnapshot(snap *Obj) {
 			attached += ago(sp.Get("activity")) + " ago"
 		}
 		parts := []string{}
-		for _, x := range []string{strings.ToUpper(peerRole(sp.Str("role"))), sp.Str("kind"), attached} {
+		for _, x := range []string{strings.ToUpper(roleLabel(peerRole(sp.Str("role")))), sp.Str("kind"), attached} {
 			if pyStrip(x) != "" {
 				parts = append(parts, x)
 			}
@@ -661,7 +665,7 @@ func (p *P) cmdRead(args []string) {
 		return
 	}
 	target := p.runRemoteOrExit(args[0], []string{"read", args[0], "-n", strconv.Itoa(n)}, "")
-	pane := p.resolve(target, p.withNative(p.panes(false)))
+	pane := p.resolve(target, p.visibleRows(p.withNative(p.inventory()), false))
 	if pane.Native != nil {
 		if !p.allowsNative(*pane.Native) {
 			p.die("native peer is unavailable in this workspace")
@@ -712,15 +716,15 @@ func (p *P) cmdRead(args []string) {
 }
 
 func (p *P) cmdRole(args []string) {
-	usage := "role [SESSION] [foh|local|boh|offline]"
+	usage := "role [SESSION] [coordinator|local|worker|offline]"
 	if len(args) > 2 {
 		p.die(usage)
 	}
 	rows := p.panes(true)
 	role := ""
 	targetArgs := args
-	if len(args) > 0 && contains(peerRoles, args[len(args)-1]) {
-		role = args[len(args)-1]
+	if len(args) > 0 && contains(peerRoles, WireRole(args[len(args)-1])) {
+		role = WireRole(args[len(args)-1])
 		targetArgs = args[:len(args)-1]
 	}
 	if len(targetArgs) > 1 {
@@ -748,7 +752,7 @@ func (p *P) cmdRole(args []string) {
 	if shown == "" {
 		shown = peerRole(pane.Role)
 	}
-	fmt.Fprintf(p.out, "%s: %s\n", pane.Session, shown)
+	fmt.Fprintf(p.out, "%s: %s\n", pane.Session, roleLabel(shown))
 }
 
 func (p *P) cmdManaged(args []string) {

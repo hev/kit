@@ -1834,7 +1834,7 @@ components:
       name: id
       in: path
       required: true
-      description: '`HOST:NAME` — the peer address `HOST/NAME` with `:` in place of `/` so it fits one path segment (e.g. `mini:foh-kit`, `mini:managed.orch-x`).'
+      description: '`HOST:NAME` — the peer address `HOST/NAME` with `:` in place of `/` so it fits one path segment (e.g. `mini:kit-2`, `mini:managed.orch-x`).'
       schema: {$ref: '#/components/schemas/PeerId'}
     HookId:
       name: id
@@ -2774,10 +2774,10 @@ components:
     PeerId:
       type: string
       pattern: '^[A-Za-z0-9._-]+:[A-Za-z0-9._%:-]+$'
-      examples: ['mini:foh-kit']
+      examples: ['mini:kit-2']
     PeerRole:
       type: string
-      description: '`foh` (reception) and `boh` (back of house) take part in messaging; `offline` does not.'
+      description: '`foh` (coordinator) and `boh` (worker) take part in messaging; `offline` does not.'
       enum: [foh, boh, offline]
     PeerState:
       type: string
@@ -2819,7 +2819,7 @@ components:
           required: [id, address, host, name, last_seen, stale]
           properties:
             id: {$ref: '#/components/schemas/PeerId'}
-            address: {type: string, description: '`HOST/NAME`, the form `peers send` takes.', examples: [mini/foh-kit]}
+            address: {type: string, description: '`HOST/NAME`, the form `peers send` takes.', examples: [mini/kit-2]}
             host: {type: string}
             name: {type: string, description: 'tmux session name, `managed:NAME` or `pid:N`.'}
             last_seen: {$ref: '#/components/schemas/Timestamp'}
@@ -2869,7 +2869,7 @@ components:
         header:
           type: string
           description: The line the agent sees above the message, including how to reply.
-          examples: ['[peer message from mini/foh-kit (claude, ~/workspace/kit). Reply with: peers send mini/foh-kit "..."]']
+          examples: ['[peer message from mini/kit-2 (claude, ~/workspace/kit). Reply with: peers send mini/kit-2 "..."]']
         message: {type: string}
         order: {type: string}
         run: {type: string}

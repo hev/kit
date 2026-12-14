@@ -109,18 +109,18 @@ func TestCoverageRolePrompt(t *testing.T) {
 	t.Setenv("HEV_CONFIG", filepath.Join(dir, "config.toml"))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PROMPT_CAPTURE", capture)
-	err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\ncat >\"$PROMPT_CAPTURE\"\nprintf '%s' '{\"structured_output\":{\"titles\":[{\"task_present\":true,\"summary\":\"Sous chef delivery decision\"}]}}'\n"), 0700)
+	err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\ncat >\"$PROMPT_CAPTURE\"\nprintf '%s' '{\"structured_output\":{\"titles\":[{\"task_present\":true,\"summary\":\"Delivery decision\"}]}}'\n"), 0700)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claudeSummaryBatch([]trace.SessionRow{{FirstPrompt: "You are the sous chef making one bounded delivery decision"}}); err != nil {
+	if _, err := claudeSummaryBatch([]trace.SessionRow{{FirstPrompt: "You are the coordinator making one bounded delivery decision"}}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(capture)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"A role or persona plus a job to do counts as a task", "only when the input is purely injected harness context", "You are the sous chef", "Run one iteration of the @hevmind X loop", "Sous chef delivery decision for oven-84"} {
+	for _, want := range []string{"A role or persona plus a job to do counts as a task", "only when the input is purely injected harness context", "You are the coordinator", "Run one iteration of the @hevmind X loop", "Delivery decision for oven-84"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("missing %q", want)
 		}

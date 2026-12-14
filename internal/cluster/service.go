@@ -279,7 +279,7 @@ func (s *Service) Counters() (*Counters, error) {
 }
 
 // IsolatedRemoteStatus describes a workspace's dedicated SWIM cluster when
-// inspected from a front-of-house host that is not a member of that ring.
+// inspected from a client that is not a member of that ring.
 func IsolatedRemoteStatus(workspaceName, network string) Status {
 	return Status{
 		Workspace: workspaceName,
@@ -296,7 +296,7 @@ func IsolatedRemoteStatus(workspaceName, network string) Status {
 }
 
 // FilterStatus scopes a Status snapshot to nodes allowed by a workspace so
-// front-of-house queries never leak foreign member names, usage, meters, or
+// client queries never leak foreign member names, usage, meters, or
 // counters across workspace boundaries.
 func FilterStatus(st Status, members []Member, allow func(string) bool, selfAllowed bool) Status {
 	allowedMembers := make(map[string]bool, len(members))
