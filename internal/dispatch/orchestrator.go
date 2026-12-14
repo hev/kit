@@ -567,6 +567,7 @@ func orchestratorControl(spec OrchestratorSpec, action, to string) error {
 		if e := os.WriteFile(filepath.Join(dir, action), []byte("stop"), 0600); e != nil {
 			return e
 		}
+		clearRecoveryEvidenceForTerminalAction(dir, "explicit stop file present")
 		if e := stopHarness(dir); e != nil {
 			return e
 		}
@@ -597,7 +598,11 @@ func orchestratorControl(spec OrchestratorSpec, action, to string) error {
 			return fmt.Errorf("retire requires --to SESSION")
 		}
 		// The on-disk name stays handoff.json and the state handed-off.
-		return WriteJSON(filepath.Join(dir, "handoff.json"), map[string]string{"to": to})
+		if e := WriteJSON(filepath.Join(dir, "handoff.json"), map[string]string{"to": to}); e != nil {
+			return e
+		}
+		clearRecoveryEvidenceForTerminalAction(dir, "handed-off")
+		return nil
 	}
 	return fmt.Errorf("unknown control %s", action)
 }

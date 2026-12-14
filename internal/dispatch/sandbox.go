@@ -233,8 +233,11 @@ func sandboxWorker(dir, wt, resultPath string, m Meta, r *Result, log io.Writer,
 	if e != nil {
 		r.Timeout = sandboxTimedOut(ctx, e, idleExpired.Load())
 		if !r.Timeout && ctx.Err() != nil {
-			if sig, _ := signalReceived.Load().(string); sig != "" && !exists(filepath.Join(dir, "stop")) {
+			sig, _ := signalReceived.Load().(string)
+			if sig != "" {
 				r.Signal = sig
+			}
+			if sig != "" && sig != "interrupt" && !exists(filepath.Join(dir, "stop")) {
 				r.Interrupted = true
 				r.ExitCode = 143
 				markRecoveryInterrupted(dir, "run", m.Name, r.Start, m.SpanID, sig, "running", loadSchedule(dir).Rounds)

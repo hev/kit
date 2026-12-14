@@ -166,7 +166,7 @@ func repeatRoundsNotify(dir string, m Meta, signals <-chan os.Signal, now func()
 			recordRecoveryActive(dir, "run", name, s.Start, m.SpanID, "asleep", s.Rounds)
 			select {
 			case sig := <-signals:
-				if exists(filepath.Join(dir, "stop")) {
+				if exists(filepath.Join(dir, "stop")) || isOperatorInterruptSignal(sig) {
 					return finish("stopped")
 				}
 				markRecoveryInterrupted(dir, "run", name, s.Start, m.SpanID, sig.String(), "asleep", s.Rounds)
@@ -468,7 +468,7 @@ func superviseOrchestrator(ctx context.Context, name string, d OrchestratorDrive
 			select {
 			case <-procCtx.Done():
 			case sig := <-sigCh:
-				if !exists(filepath.Join(dir, "stop")) {
+				if !exists(filepath.Join(dir, "stop")) && !isOperatorInterruptSignal(sig) {
 					sigInterrupted.Store(true)
 					latest, lerr := orchestratorState(name)
 					phase := latest.State

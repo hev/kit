@@ -332,15 +332,13 @@ func childTerminatedByShutdownSignal(err error) (string, bool) {
 	}
 	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		sig := ws.Signal()
-		if sig == syscall.SIGTERM || sig == syscall.SIGHUP || sig == syscall.SIGINT {
+		if sig == syscall.SIGTERM || sig == syscall.SIGHUP {
 			return sig.String(), true
 		}
 	}
 	switch ee.ExitCode() {
 	case 129:
 		return syscall.SIGHUP.String(), true
-	case 130:
-		return syscall.SIGINT.String(), true
 	case 143:
 		return syscall.SIGTERM.String(), true
 	}

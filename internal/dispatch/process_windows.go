@@ -308,7 +308,7 @@ func childTerminatedByShutdownSignal(err error) (string, bool) {
 		return "", false
 	}
 	switch uint32(ee.ExitCode()) {
-	case 0xC000013A, 0x40010004:
+	case 0x40010004:
 		return "windows-shutdown", true
 	}
 	return "", false

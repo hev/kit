@@ -28,34 +28,45 @@ positive interruption evidence:
      `climb down`) always write `dir/stop` (or terminal `down` state). Explicit
      stops set `result.stopped = true` / `state = "stopped"` and are permanently
      terminal across reboots.
-   - An external `SIGTERM`, `SIGHUP`, or `SIGINT` without `dir/stop` or a `halt`
-     steer receipt sets `result.interrupted = true` (leaving `result.stopped = false`
-     and suppressing premature failure notifications) and marks `active.interrupted = true`
-     in `recovery.json`.
-   - If the OS shutdown race delivers `SIGTERM` to a harness child milliseconds
-     before the supervisor receives `SIGTERM`, the supervisor records
+   - An external `SIGTERM` or `SIGHUP` without `dir/stop` or a `halt` steer
+     receipt sets `result.interrupted = true` (leaving `result.stopped = false`
+     and suppressing premature failure notifications) and marks
+     `active.interrupted = true` in `recovery.json`. Operator `SIGINT`
+     (`interrupt` / Ctrl-C) is preserved as terminal user intent
+     (`result.stopped = true` / `state = "stopped"`) and is never replayed.
+   - If the OS shutdown race delivers `SIGTERM` or `SIGHUP` to a harness child
+     milliseconds before the supervisor receives `SIGTERM`, the supervisor records
      `last_ended.child_signaled = true` with a timestamp bound to the current
      kernel `boot_id`. On the **same boot**, a signaled child exit is treated as
      an ordinary failure and is never retried; across a **confirmed kernel reboot**
      (`boot_id` changed), it counts as positive OS-shutdown interruption evidence
      **only** when the recorded timestamp falls within the conservative 10-minute
-     shutdown window (`sameBootShutdownWindow`), so older child signal failures
-     from earlier on a prior boot remain permanently terminal across later reboots.
+     shutdown window (`sameBootShutdownWindow`) on initial post-reboot evaluation.
+     Once accepted on that post-reboot sweep (including while held under a host
+     hold, disabled for operator review, or deferred by capacity/backoff), the
+     accepted evidence is pinned in `recovery.json` (`accepted_boot_id`) to that
+     exact post-reboot `boot_id` and attempt so it does not expire during operator
+     review, while clearing immediately on any terminal or explicit action (`stop`,
+     `close`, `retire`, `halt`, `rework`, `retry`, `amend`, `apply`, or budget
+     expiry) and never carrying over to later unrelated reboots. Older child signal
+     failures from earlier on a prior boot remain permanently terminal across later
+     reboots.
 3. **Upgrade safety and enrolled legacy OS shutdowns**:
    - Live workers and orchestrators running when `hevd` upgrades are enrolled into
      `recovery.json` on the first sweep (`enrolled_legacy = true`) without
      interrupting or duplicating them.
    - Pre-upgrade worker supervisors still running the older `run.go` binary set
-     `result.stopped = true` with an OS termination signal (`terminated`, `hangup`,
-     `interrupt`) when the host performs an orderly OS shutdown (`SIGTERM` without
+     `result.stopped = true` with an OS termination signal (`terminated` or `hangup`)
+     when the host performs an orderly OS shutdown (`SIGTERM` / `SIGHUP` without
      `dir/stop`). When such a supervisor was positively enrolled while live on the
      prior kernel `boot_id`, has no `dir/stop` or `halt`, matches the enrolled
      attempt/span, and the prior boot did not continue sweeping past the 10-minute
-     shutdown window after `result.end`, recovery resumes it once across the
-     confirmed reboot. Ordinary stopped runs, non-enrolled stops, same-boot stops,
-     and ambiguous legacy stops without a recorded OS shutdown signal (such as an
-     asleep pre-upgrade repeater with empty `result.signal`) fail closed and are
-     never replayed.
+     shutdown window after `result.end`, recovery pins the accepted match to the
+     post-reboot `boot_id` and resumes it once across the confirmed reboot.
+     Ordinary stopped runs, operator `SIGINT` (`interrupt`), non-enrolled stops,
+     same-boot stops, and ambiguous legacy stops without a recorded OS shutdown
+     signal (such as an asleep pre-upgrade repeater with empty `result.signal`)
+     fail closed and are never replayed.
    - Pre-upgrade active supervisors lost to hard power loss before enrollment are
      recovered only when their uncleaned `supervisor.json` remains on disk, has
      not already been settled (`skipped`, `exhausted`, or `delegated`), and the
@@ -185,9 +196,11 @@ exhaustion.
      acted.
    - After deploying the new `hev` binary on a host and **before** starting or
      restarting `hevd`, either place a temporary host hold with
-     `hev dispatch recover hold --for 1h --reason "rollout check"` (which enrolls
-     live supervisors and holds eligible interrupted work without launching
-     replacements or losing pre-upgrade `supervisor.json` eligibility) or set
+     `hev dispatch recover hold --for 1h --reason "rollout check"` (so `hevd`'s
+     startup sweep — or an explicit `hev dispatch recover` while held — enrolls
+     live supervisors, pins eligible cross-boot shutdown evidence to the current
+     boot and attempt, and holds interrupted work without launching replacements
+     or losing pre-upgrade `supervisor.json` eligibility) or set
      `[recovery] enabled = false` in `~/.config/hev/dispatch.toml`.
 2. **Verify candidate set**:
    - Inspect `hev dispatch recover --dry-run`: active live runs/orchestrators
@@ -199,9 +212,12 @@ exhaustion.
      `hev dispatch recover disable NAME` (or `o-NAME`).
 3. **Activate**:
    - Release the pre-start hold with `hev dispatch recover release` (or set
-     `[recovery] enabled = true` in `dispatch.toml`). Held pre-upgrade and
-     enrolled candidates retain their positive interruption evidence and recover
-     once on the next sweep (`hev dispatch recover` or `hevd`'s periodic scan).
+     `[recovery] enabled = true` in `dispatch.toml`). Held pre-upgrade, enrolled
+     legacy, and pinned cross-boot candidates retain their positive interruption
+     evidence for the duration of the hold on that boot (provided their own
+     run/orchestrator budget has not expired and no terminal action intervened)
+     and recover once on the next sweep (`hev dispatch recover` or `hevd`'s
+     periodic scan).
 
 ## Limitations
 

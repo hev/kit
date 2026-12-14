@@ -129,6 +129,7 @@ func closeRun(dir string, q Request) (Response, error) {
 	if err := WriteJSON(resultPath, result); err != nil {
 		return r, err
 	}
+	clearRecoveryEvidenceForTerminalAction(dir, "closed")
 	r.Message = "closed " + q.Name
 	if reason != "" {
 		r.Message += ": " + reason

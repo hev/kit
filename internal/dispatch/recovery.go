@@ -50,6 +50,8 @@ type RecoveryLease struct {
 	Interrupted    bool      `json:"interrupted,omitempty"`
 	ChildSignaled  bool      `json:"child_signaled,omitempty"`
 	Signal         string    `json:"signal,omitempty"`
+	AcceptedBootID string    `json:"accepted_boot_id,omitempty"`
+	AcceptedAt     time.Time `json:"accepted_at,omitzero"`
 }
 
 // RecoveryEvent is one bounded audit entry in dir/recovery.json.
@@ -441,6 +443,15 @@ func markRecoveryChildSignaled(dir, kind, name string, start time.Time, spanID, 
 		if rec.Active.Created == "" && created != "" && rec.Active.PID == pid {
 			rec.Active.Created = created
 		}
+		if rec.Active.BootID == "" {
+			rec.Active.BootID = boot
+		}
+		if !start.IsZero() && rec.Active.AttemptStart.IsZero() {
+			rec.Active.AttemptStart = start.UTC()
+		}
+		if spanID != "" && rec.Active.SpanID == "" {
+			rec.Active.SpanID = spanID
+		}
 		if phase != "" {
 			rec.Active.Phase = phase
 		}
@@ -449,6 +460,8 @@ func markRecoveryChildSignaled(dir, kind, name string, start time.Time, spanID, 
 		}
 		rec.Active.ChildSignaled = true
 		rec.Active.Signal = sig
+		rec.Active.AcceptedBootID = ""
+		rec.Active.AcceptedAt = time.Time{}
 		rec.Active.UpdatedAt = now
 		rec.UpdatedAt = now
 		return true
@@ -464,31 +477,102 @@ func clearRecoveryInterrupted(dir string) {
 		rec.Active.Interrupted = false
 		rec.Active.ChildSignaled = false
 		rec.Active.Signal = ""
+		rec.Active.AcceptedBootID = ""
+		rec.Active.AcceptedAt = time.Time{}
 		rec.Active.UpdatedAt = now
 		rec.UpdatedAt = now
 		return true
 	})
 }
 
-func isLegacyShutdownSignal(sig string) bool {
+// isOperatorInterruptSignal identifies user/console interrupt intent (SIGINT /
+// os.Interrupt), which must remain terminal rather than treated as OS shutdown.
+func isOperatorInterruptSignal(sig os.Signal) bool {
+	return sig != nil && (sig == os.Interrupt || sig.String() == "interrupt")
+}
+
+// isShutdownSignalName recognizes OS/session shutdown termination signals while
+// excluding operator SIGINT ("interrupt") and SIGKILL ("killed").
+func isShutdownSignalName(sig string) bool {
 	switch sig {
-	case "terminated", "hangup", "interrupt", "windows-shutdown":
+	case "terminated", "hangup", "windows-shutdown":
 		return true
 	default:
 		return false
 	}
 }
 
+func leaseMatchesOrchestratorAttempt(lease *RecoveryLease, st OrchestratorState) bool {
+	if lease == nil {
+		return false
+	}
+	if !lease.AttemptStart.IsZero() && !st.Start.IsZero() && !lease.AttemptStart.Equal(st.Start.UTC()) {
+		return false
+	}
+	if lease.Round > 0 && st.Rounds > 0 && lease.Round != st.Rounds {
+		return false
+	}
+	return true
+}
+
+func leaseMatchesWorkerAttempt(dir string, lease *RecoveryLease, m Meta, r Result) bool {
+	if lease == nil {
+		return false
+	}
+	if !lease.AttemptStart.IsZero() {
+		matchedStart := false
+		hasCandidateStart := false
+		for _, candidate := range []time.Time{r.Start, m.Start} {
+			if !candidate.IsZero() {
+				hasCandidateStart = true
+				if lease.AttemptStart.Equal(candidate.UTC()) {
+					matchedStart = true
+					break
+				}
+			}
+		}
+		if !matchedStart && m.Every != "" {
+			if schedStart := loadSchedule(dir).Start; !schedStart.IsZero() {
+				hasCandidateStart = true
+				if lease.AttemptStart.Equal(schedStart.UTC()) {
+					matchedStart = true
+				}
+			}
+		}
+		if hasCandidateStart && !matchedStart {
+			return false
+		}
+	}
+	if lease.SpanID != "" {
+		curSpan := r.SpanID
+		if curSpan == "" {
+			curSpan = m.SpanID
+		}
+		if curSpan != "" && lease.SpanID != curSpan {
+			return false
+		}
+	}
+	return true
+}
+
 // validCrossBootChildSignal accepts a child shutdown-signal exit across a
-// kernel boot boundary only when the failure timestamp is recorded and falls
-// within sameBootShutdownWindow of the post-reboot sweep. Stale child failures
-// from earlier on a prior boot stay permanently terminal across later reboots.
-func validCrossBootChildSignal(ended *RecoveryLease, resultEnd time.Time, bootID string, now time.Time) bool {
-	if ended == nil || !ended.ChildSignaled {
+// kernel boot boundary only when the signal is a true OS shutdown signal,
+// matches the current attempt, and either falls within sameBootShutdownWindow
+// on initial post-reboot evaluation or was already accepted and pinned to this
+// exact post-reboot bootID and attempt. Stale child failures from earlier on a
+// prior boot stay permanently terminal across later reboots.
+func validCrossBootChildSignal(ended *RecoveryLease, resultEnd time.Time, bootID string, now time.Time, attemptMatches bool) bool {
+	if ended == nil || !ended.ChildSignaled || !attemptMatches {
+		return false
+	}
+	if !isShutdownSignalName(ended.Signal) {
 		return false
 	}
 	if ended.BootID == "" || bootID == "" || ended.BootID == bootID {
 		return false
+	}
+	if ended.AcceptedBootID != "" {
+		return ended.AcceptedBootID == bootID
 	}
 	if ended.UpdatedAt.IsZero() {
 		return false
@@ -508,13 +592,16 @@ func validCrossBootChildSignal(ended *RecoveryLease, resultEnd time.Time, bootID
 
 // validEnrolledLegacyShutdown recognizes a pre-upgrade worker supervisor that
 // was positively enrolled while live on the prior kernel boot and then wrote
-// Legacy run.go's SIGTERM result (Stopped=true, Signal=terminated) during OS
-// shutdown without an explicit dir/stop file or halt.
+// legacy run.go's SIGTERM/SIGHUP result (Stopped=true, Signal=terminated)
+// during OS shutdown without an explicit dir/stop file, operator SIGINT, or halt.
 func validEnrolledLegacyShutdown(dir string, r Result, rec RecoveryRecord, bootID string, now time.Time) bool {
 	if rec.Active == nil || !rec.Active.EnrolledLegacy {
 		return false
 	}
 	if rec.Active.BootID == "" || bootID == "" || rec.Active.BootID == bootID {
+		return false
+	}
+	if rec.Active.AcceptedBootID != "" && rec.Active.AcceptedBootID != bootID {
 		return false
 	}
 	if exists(filepath.Join(dir, "stop")) {
@@ -523,7 +610,7 @@ func validEnrolledLegacyShutdown(dir string, r Result, rec RecoveryRecord, bootI
 	if r.Closed() || r.SupersededBy != "" || r.Halted || r.HaltEscalated || workerHalted(dir, r.Start) {
 		return false
 	}
-	if !r.Stopped || !isLegacyShutdownSignal(r.Signal) || r.End.IsZero() || now.Before(r.End) {
+	if !r.Stopped || !isShutdownSignalName(r.Signal) || r.End.IsZero() || now.Before(r.End) {
 		return false
 	}
 	if rec.Active.AttemptStart.IsZero() || r.Start.IsZero() || !rec.Active.AttemptStart.Equal(r.Start) {
@@ -531,6 +618,9 @@ func validEnrolledLegacyShutdown(dir string, r Result, rec RecoveryRecord, bootI
 	}
 	if rec.Active.SpanID != "" && r.SpanID != "" && rec.Active.SpanID != r.SpanID {
 		return false
+	}
+	if rec.Active.AcceptedBootID == bootID {
+		return true
 	}
 	// If hevd continued sweeping on the prior boot beyond sameBootShutdownWindow
 	// after r.End, the legacy supervisor died on a running host rather than
@@ -545,15 +635,88 @@ func validEnrolledLegacyShutdown(dir string, r Result, rec RecoveryRecord, bootI
 	return true
 }
 
+func pinAcceptedShutdownEvidence(dir, kind, name, bootID string, maxAttempts int, now time.Time, pinChild, pinLegacy bool) {
+	if bootID == "" || (!pinChild && !pinLegacy) {
+		return
+	}
+	_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, ok bool) bool {
+		if !ok {
+			return false
+		}
+		changed := false
+		if pinChild && cur.LastEnded != nil && cur.LastEnded.ChildSignaled &&
+			isShutdownSignalName(cur.LastEnded.Signal) &&
+			cur.LastEnded.BootID != "" && cur.LastEnded.BootID != bootID &&
+			(cur.LastEnded.AcceptedBootID == "" || cur.LastEnded.AcceptedBootID == bootID) {
+			if cur.LastEnded.AcceptedBootID != bootID {
+				cur.LastEnded.AcceptedBootID = bootID
+				if cur.LastEnded.AcceptedAt.IsZero() {
+					cur.LastEnded.AcceptedAt = now
+				}
+				changed = true
+			}
+		}
+		if pinLegacy && cur.Active != nil && cur.Active.EnrolledLegacy &&
+			cur.Active.BootID != "" && cur.Active.BootID != bootID &&
+			(cur.Active.AcceptedBootID == "" || cur.Active.AcceptedBootID == bootID) {
+			if cur.Active.AcceptedBootID != bootID {
+				cur.Active.AcceptedBootID = bootID
+				if cur.Active.AcceptedAt.IsZero() {
+					cur.Active.AcceptedAt = now
+				}
+				changed = true
+			}
+		}
+		if changed {
+			cur.Kind, cur.Name, cur.MaxAttempts = kind, name, maxAttempts
+			if cur.FirstSeenAt.IsZero() {
+				cur.FirstSeenAt = now
+			}
+			cur.UpdatedAt = now
+		}
+		return changed
+	})
+}
+
+// clearRecoveryEvidenceForTerminalAction immediately retires any active lease,
+// pinned cross-boot shutdown evidence, or pending deferral when an explicit
+// terminal action (stop, close, retire) settles an item.
+func clearRecoveryEvidenceForTerminalAction(dir, reason string) {
+	if !exists(recoveryRecordPath(dir)) {
+		return
+	}
+	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
+		if !ok {
+			return false
+		}
+		if rec.Active == nil && rec.LastEnded == nil && rec.PendingKey == "" && rec.NextAttemptAt.IsZero() &&
+			rec.Status != "held" && rec.Status != "deferred" && rec.Status != "active" {
+			return false
+		}
+		rec.Active = nil
+		rec.LastEnded = nil
+		rec.PendingKey = ""
+		rec.NextAttemptAt = time.Time{}
+		if !rec.Disabled && rec.Status != "exhausted" {
+			rec.Status = "skipped"
+			rec.Reason = scrubRecoveryReason(reason, dir)
+		}
+		rec.UpdatedAt = recoveryNow()
+		return true
+	})
+}
+
 func finishRecoveryActive(dir string) {
 	_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
 		if !ok || rec.Active == nil || rec.Active.Interrupted {
 			return false
 		}
 		now := recoveryNow()
-		if rec.Active.ChildSignaled {
+		if rec.Active.ChildSignaled && isShutdownSignalName(rec.Active.Signal) {
 			ended := *rec.Active
 			ended.UpdatedAt = now
+			ended.AcceptedBootID = ""
+			ended.AcceptedAt = time.Time{}
 			rec.LastEnded = &ended
 		} else {
 			rec.LastEnded = nil
@@ -1353,11 +1516,12 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		item.Action, item.Reason = "skipped", scrubRecoveryReason(reason, dir)
 		if !dryRun && exists(recoveryRecordPath(dir)) {
 			_, _ = updateRecoveryRecord(dir, func(cur *RecoveryRecord, ok bool) bool {
-				if !ok || supervisorLive(dir) || cur.Status == "exhausted" {
+				if !ok || supervisorLive(dir) || processRecordMayBeLive(supPath) || cur.Status == "exhausted" {
 					return false
 				}
 				keepSameBootChildSignal := reason == "historical failure" &&
 					cur.LastEnded != nil && cur.LastEnded.ChildSignaled &&
+					isShutdownSignalName(cur.LastEnded.Signal) &&
 					cur.LastEnded.BootID == bootID &&
 					!cur.LastEnded.UpdatedAt.IsZero() &&
 					now.Sub(cur.LastEnded.UpdatedAt) >= 0 &&
@@ -1410,6 +1574,9 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 	if orchestratorHalted(dir, st.Start) {
 		return markSkipped("halted")
 	}
+	if rec.Active != nil && rec.Active.Signal == "interrupt" {
+		return markSkipped("operator interrupt")
+	}
 
 	repeat, maxLifetime := orchestratorRepeatPolicy(dir, spec)
 	if maxLifetime != "" && !st.Start.IsZero() {
@@ -1421,7 +1588,7 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		return markSkipped("until deadline expired")
 	}
 
-	crossBootChildSignal := validCrossBootChildSignal(rec.LastEnded, time.Time{}, bootID, now)
+	crossBootChildSignal := validCrossBootChildSignal(rec.LastEnded, time.Time{}, bootID, now, leaseMatchesOrchestratorAttempt(rec.LastEnded, st))
 	if !repeat && st.State == "failed" && !crossBootChildSignal && !(rec.Active != nil && rec.Active.Interrupted) {
 		return markSkipped("historical failure")
 	}
@@ -1443,6 +1610,13 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 	if interruptionKey != "" && interruptionKey == rec.LastInterruptionKey {
 		item.Action, item.Reason = "skipped", "interruption already recovered"
 		return item, nil
+	}
+	if !dryRun && crossBootChildSignal && rec.LastEnded != nil && rec.LastEnded.AcceptedBootID != bootID {
+		pinAcceptedShutdownEvidence(dir, "orch", name, bootID, maxAttempts, now, true, false)
+		rec.LastEnded.AcceptedBootID = bootID
+		if rec.LastEnded.AcceptedAt.IsZero() {
+			rec.LastEnded.AcceptedAt = now
+		}
 	}
 
 	if rec.Disabled {
@@ -1581,16 +1755,19 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 	if err != nil {
 		return item, err
 	}
-	if processRecordMayBeLive(supPath) || exists(filepath.Join(dir, "stop")) || exists(filepath.Join(dir, "pause")) || exists(filepath.Join(dir, "handoff.json")) {
+	if processRecordMayBeLive(supPath) {
 		unlock()
 		item.Action, item.Reason = "skipped", "state changed before launch"
 		return item, nil
 	}
+	if exists(filepath.Join(dir, "stop")) || exists(filepath.Join(dir, "pause")) || exists(filepath.Join(dir, "handoff.json")) {
+		unlock()
+		return markSkipped("state changed before launch")
+	}
 	latestSt, err := orchestratorState(name)
 	if err != nil || latestSt.State == "stopped" || latestSt.State == "complete" || latestSt.State == "handed-off" || latestSt.State == "paused" {
 		unlock()
-		item.Action, item.Reason = "skipped", "state became terminal before launch"
-		return item, nil
+		return markSkipped("state became terminal before launch")
 	}
 	phase := latestSt.State
 	if wasMidRound {
@@ -1762,6 +1939,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 				}
 				keepSameBootChildSignal := reason == "historical failure" &&
 					cur.LastEnded != nil && cur.LastEnded.ChildSignaled &&
+					isShutdownSignalName(cur.LastEnded.Signal) &&
 					cur.LastEnded.BootID == bootID &&
 					!cur.LastEnded.UpdatedAt.IsZero() &&
 					now.Sub(cur.LastEnded.UpdatedAt) >= 0 &&
@@ -1770,7 +1948,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 					cur.Active != nil && cur.Active.EnrolledLegacy &&
 					cur.Active.BootID != "" && cur.Active.BootID == bootID &&
 					!exists(filepath.Join(dir, "stop")) &&
-					isLegacyShutdownSignal(r.Signal) &&
+					isShutdownSignalName(r.Signal) &&
 					!r.End.IsZero() &&
 					now.Sub(r.End) >= 0 &&
 					now.Sub(r.End) <= sameBootShutdownWindow
@@ -1804,7 +1982,7 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 		return markSkipped("explicit stop file present")
 	}
 
-	crossBootChildSignal := validCrossBootChildSignal(rec.LastEnded, r.End, bootID, now)
+	crossBootChildSignal := validCrossBootChildSignal(rec.LastEnded, r.End, bootID, now, leaseMatchesWorkerAttempt(dir, rec.LastEnded, m, r))
 	legacyShutdown := validEnrolledLegacyShutdown(dir, r, rec, bootID, now)
 
 	if !hasResult {
@@ -1819,6 +1997,9 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 
 	if r.Closed() || r.SupersededBy != "" {
 		return markSkipped("closed")
+	}
+	if r.Signal == "interrupt" || (rec.Active != nil && rec.Active.Signal == "interrupt") {
+		return markSkipped("operator interrupt")
 	}
 	if r.Stopped && !legacyShutdown {
 		return markSkipped("stopped")
@@ -1945,6 +2126,25 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 	if interruptionKey != "" && interruptionKey == rec.LastInterruptionKey {
 		item.Action, item.Reason = "skipped", "interruption already recovered"
 		return item, nil
+	}
+	if !dryRun {
+		pinChild := crossBootChildSignal && rec.LastEnded != nil && rec.LastEnded.AcceptedBootID != bootID
+		pinLegacy := legacyShutdown && rec.Active != nil && rec.Active.AcceptedBootID != bootID
+		if pinChild || pinLegacy {
+			pinAcceptedShutdownEvidence(dir, "run", name, bootID, maxAttempts, now, pinChild, pinLegacy)
+			if pinChild {
+				rec.LastEnded.AcceptedBootID = bootID
+				if rec.LastEnded.AcceptedAt.IsZero() {
+					rec.LastEnded.AcceptedAt = now
+				}
+			}
+			if pinLegacy {
+				rec.Active.AcceptedBootID = bootID
+				if rec.Active.AcceptedAt.IsZero() {
+					rec.Active.AcceptedAt = now
+				}
+			}
+		}
 	}
 
 	if rec.Disabled {

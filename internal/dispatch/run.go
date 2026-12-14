@@ -413,7 +413,7 @@ func superviseRound(name string) (superviseErr error) {
 			select {
 			case sig := <-signals:
 				r.Signal = sig.String()
-				if exists(filepath.Join(dir, "stop")) {
+				if exists(filepath.Join(dir, "stop")) || isOperatorInterruptSignal(sig) {
 					r.Stopped = true
 				} else {
 					r.Interrupted = true
@@ -918,7 +918,7 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 				select {
 				case sig := <-signals:
 					r.Signal = sig.String()
-					if exists(filepath.Join(dir, "stop")) {
+					if exists(filepath.Join(dir, "stop")) || isOperatorInterruptSignal(sig) {
 						r.Stopped = true
 					} else {
 						r.Interrupted = true
@@ -955,7 +955,7 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 				}
 			case sig := <-signals:
 				r.Signal = sig.String()
-				if exists(filepath.Join(dir, "stop")) {
+				if exists(filepath.Join(dir, "stop")) || isOperatorInterruptSignal(sig) {
 					r.Stopped = true
 				} else {
 					r.Interrupted = true
@@ -990,7 +990,7 @@ func workerAttempt(dir, wt, resultPath string, m Meta, r *Result, log *os.File, 
 
 	if m.Parent == "" {
 		afterHalt(dir, m.Name, r)
-		if r.Halted && r.Interrupted {
+		if r.Halted || r.HaltEscalated {
 			r.Interrupted = false
 			clearRecoveryInterrupted(dir)
 		}

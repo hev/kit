@@ -515,3 +515,143 @@ func TestAmbiguousLivenessNeverDuplicatesOrReapsUnownedProcess(t *testing.T) {
 		t.Fatal("ambiguous harness.json was removed")
 	}
 }
+
+func TestSubprocessOperatorSIGINTStaysTerminalForWorkerRepeaterChildAndOrchestrator(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 8\n")
+	bin := t.TempDir()
+	codexScript := `#!/bin/sh
+echo $$ > ../child.pid
+touch ../child.ready
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+while [ ! -f ../finish.allow ]; do
+  sleep 0.05
+done
+exit 0
+`
+	installFakeCodexAndGH(t, bin, codexScript)
+
+	start := time.Now().UTC().Add(-2 * time.Minute)
+	setNow(time.Now().UTC())
+	setBoot("boot-int-1")
+
+	makeWorker := func(name string) string {
+		dir := createInterruptedWorkerFixture(t, name, start, true)
+		_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+		_ = os.Remove(filepath.Join(dir, "result.json"))
+		var m Meta
+		_ = readJSON(filepath.Join(dir, "meta.json"), &m)
+		m.LaunchEnv = []string{"PATH", "HOME", "HEV_DISPATCH_CONFIG"}
+		m.LaunchResolved = true
+		_ = WriteJSON(filepath.Join(dir, "meta.json"), m)
+		return dir
+	}
+
+	var workerLaunches, orchLaunches []string
+	runLauncher = func(d, name string) error {
+		workerLaunches = append(workerLaunches, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		orchLaunches = append(orchLaunches, name)
+		return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+	}
+
+	// 1. Live one-shot worker supervisor receives SIGINT -> Stopped=true, Interrupted=false, never recovered.
+	wIntDir := makeWorker("sigint-oneshot-worker")
+	wIntCmd := startTestSupervisorProcess(t, "worker", "sigint-oneshot-worker", wIntDir, "boot-int-1")
+	waitForCondition(t, "sigint oneshot ready", func() bool {
+		return exists(filepath.Join(wIntDir, "child.ready")) && exists(filepath.Join(wIntDir, "harness.json"))
+	})
+	if err := wIntCmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	_ = wIntCmd.Wait()
+	var wIntRes Result
+	if err := readJSON(filepath.Join(wIntDir, "result.json"), &wIntRes); err != nil {
+		t.Fatal(err)
+	}
+	if !wIntRes.Stopped || wIntRes.Interrupted || wIntRes.Signal != "interrupt" {
+		t.Fatalf("expected SIGINT on worker supervisor to record Stopped=true, Interrupted=false, Signal=interrupt; got %+v", wIntRes)
+	}
+
+	// 2. Live harness child receives SIGINT (exit 130) -> must NOT record ChildSignaled shutdown evidence.
+	cIntDir := makeWorker("sigint-child-worker")
+	cIntCmd := startTestSupervisorProcess(t, "worker", "sigint-child-worker", cIntDir, "boot-int-1")
+	waitForCondition(t, "sigint child ready", func() bool {
+		return exists(filepath.Join(cIntDir, "child.ready")) && exists(filepath.Join(cIntDir, "harness.json"))
+	})
+	childPIDBytes, err := os.ReadFile(filepath.Join(cIntDir, "child.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	childPID, _ := strconv.Atoi(strings.TrimSpace(string(childPIDBytes)))
+	if err := syscall.Kill(childPID, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	_ = cIntCmd.Wait()
+	if rec, ok := LoadRecoveryRecord(cIntDir); ok && rec.LastEnded != nil {
+		t.Fatalf("child SIGINT exit 130 must not record LastEnded shutdown evidence: %+v", rec)
+	}
+
+	// 3. Sleeping repeating worker supervisor receives SIGINT -> finishes as stopped, never recovered.
+	repIntDir := makeWorker("sigint-repeater-worker")
+	var repMeta Meta
+	_ = readJSON(filepath.Join(repIntDir, "meta.json"), &repMeta)
+	repMeta.Every = "30m"
+	repMeta.MaxLifetime = "4h"
+	repMeta.Until = "goal met"
+	_ = WriteJSON(filepath.Join(repIntDir, "meta.json"), repMeta)
+	futureNext := time.Now().UTC().Add(25 * time.Minute).Truncate(time.Second)
+	_ = WriteJSON(filepath.Join(repIntDir, "schedule.json"), Schedule{
+		Start:     start,
+		Rounds:    1,
+		Last:      futureNext.Add(-30 * time.Minute),
+		Completed: futureNext.Add(-29 * time.Minute),
+		Next:      futureNext,
+	})
+	repIntCmd := startTestSupervisorProcess(t, "worker", "sigint-repeater-worker", repIntDir, "boot-int-1")
+	waitForCondition(t, "sigint repeater asleep", func() bool {
+		rec, ok := LoadRecoveryRecord(repIntDir)
+		return ok && rec.Active != nil && rec.Active.Phase == "asleep"
+	})
+	if err := repIntCmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	_ = repIntCmd.Wait()
+	if sched := loadSchedule(repIntDir); sched.Reason != "stopped" || sched.End.IsZero() {
+		t.Fatalf("expected SIGINT on sleeping repeater to finish stopped, got %+v", sched)
+	}
+
+	// 4. Live detached orchestrator supervisor receives SIGINT -> marks state="stopped", never recovered.
+	orchSpec := strings.Replace(strings.Replace(orchestratorExample, "name: release-train", "name: sigint-proc-orch", 1), "harness: claude", "harness: codex\nmodel: gpt-5.4", 1)
+	if _, err := ApplyOrchestrator(orchSpec, false); err != nil {
+		t.Fatal(err)
+	}
+	orchIntDir := OrchestratorDir("sigint-proc-orch")
+	orchIntCmd := startTestSupervisorProcess(t, "orch", "sigint-proc-orch", orchIntDir, "boot-int-1")
+	waitForCondition(t, "sigint orchestrator running", func() bool {
+		st, err := orchestratorState("sigint-proc-orch")
+		return err == nil && st.State == "running" && processRecordLive(filepath.Join(orchIntDir, "harness.json"))
+	})
+	if err := orchIntCmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	_ = orchIntCmd.Wait()
+	if st, err := orchestratorState("sigint-proc-orch"); err != nil || st.State != "stopped" {
+		t.Fatalf("expected SIGINT on detached orchestrator process to mark stopped, got %+v %v", st, err)
+	}
+
+	// Sweep on same boot AND across reboot to boot-int-2: ZERO recoveries for any SIGINT item!
+	setNow(time.Now().UTC().Add(5 * time.Second))
+	repSame, err := SweepRecovery(context.Background())
+	if err != nil || repSame.Recovered != 0 || len(workerLaunches) != 0 || len(orchLaunches) != 0 {
+		t.Fatalf("same-boot sweep recovered SIGINT item: err=%v rep=%+v workers=%v orchs=%v", err, repSame, workerLaunches, orchLaunches)
+	}
+	setBoot("boot-int-2")
+	setNow(time.Now().UTC().Add(30 * time.Second))
+	repReboot, err := SweepRecovery(context.Background())
+	if err != nil || repReboot.Recovered != 0 || len(workerLaunches) != 0 || len(orchLaunches) != 0 {
+		t.Fatalf("cross-boot sweep recovered SIGINT item: err=%v rep=%+v workers=%v orchs=%v", err, repReboot, workerLaunches, orchLaunches)
+	}
+}
