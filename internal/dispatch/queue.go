@@ -166,7 +166,11 @@ func sweepQueue(exclude string) error {
 			dir := filepath.Join(Root(), d.Name())
 			if d.IsDir() && ValidName(d.Name()) && d.Name() != exclude &&
 				!processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) &&
-				!processRecordMayBeLive(filepath.Join(dir, "admission.json")) {
+				!processRecordMayBeLive(filepath.Join(dir, "admission.json")) &&
+				!processRecordBlocksLaunch(filepath.Join(dir, "supervisor.json")) &&
+				!processRecordBlocksLaunch(filepath.Join(dir, "admission.json")) &&
+				!processRecordUnknownOrMalformed(filepath.Join(dir, "harness.json")) &&
+				!recoveryRecordBlocksLaunch(dir) {
 				if err := stopHarness(dir); err != nil {
 					unlock()
 					return err

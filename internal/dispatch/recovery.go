@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,11 +29,11 @@ const (
 	recoveryStatusFile     = ".recovery-status.json"
 	maxRecoveryEvents      = 32
 	maxRecoveryReportItems = 256
-	orphanHarnessReapWait  = 2 * time.Second
 	sameBootShutdownWindow = 10 * time.Minute
 )
 
 var (
+	orphanHarnessReapWait        = 2 * time.Second
 	hostBootID                   = readHostBootID
 	recoveryNow                  = func() time.Time { return time.Now().UTC() }
 	recoveryOrchestratorLauncher = LaunchOrchestrator
@@ -240,8 +242,59 @@ func readJSONObjectStrict(path string, v any) error {
 }
 
 func validProcessCreatedToken(created string) bool {
-	c := strings.TrimSpace(created)
-	return c != "" && c != "0" && c != "null"
+	return validProcessCreatedTokenForGOOS(runtime.GOOS, created)
+}
+
+func validProcessCreatedTokenForGOOS(goos, created string) bool {
+	switch goos {
+	case "linux", "windows":
+		return validDecimalProcessCreatedToken(created)
+	default:
+		return validLstartProcessCreatedToken(created)
+	}
+}
+
+func validDecimalProcessCreatedToken(created string) bool {
+	if len(created) == 0 || created != strings.TrimSpace(created) {
+		return false
+	}
+	if created[0] < '1' || created[0] > '9' {
+		return false
+	}
+	for i := 1; i < len(created); i++ {
+		if created[i] < '0' || created[i] > '9' {
+			return false
+		}
+	}
+	v, err := strconv.ParseUint(created, 10, 64)
+	return err == nil && v > 0
+}
+
+var lstartTokenLayouts = []string{
+	"Mon Jan 2 15:04:05 2006",
+	"Mon Jan 2 03:04:05 PM 2006",
+	"Mon Jan 2 15:04:05 MST 2006",
+	"Mon 2 Jan 15:04:05 2006",
+	"Mon 2 Jan 2006 15:04:05",
+}
+
+func validLstartProcessCreatedToken(created string) bool {
+	if len(created) < 20 || len(created) > 40 || created != strings.TrimSpace(created) {
+		return false
+	}
+	for i := 0; i < len(created); i++ {
+		ch := created[i]
+		if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == ' ' || ch == ':') {
+			return false
+		}
+	}
+	norm := strings.Join(strings.Fields(created), " ")
+	for _, layout := range lstartTokenLayouts {
+		if t, err := time.Parse(layout, norm); err == nil && t.Year() >= 1970 && t.Year() <= 9999 {
+			return true
+		}
+	}
+	return false
 }
 
 func inspectProcessRecord(path string) (processRecordState, int, string) {
@@ -276,7 +329,7 @@ func inspectProcessRecord(path string) (processRecordState, int, string) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return processRecordMalformed, 0, ""
 	}
-	createdStr := strings.TrimSpace(fmt.Sprint(p.Created))
+	createdStr := fmt.Sprint(p.Created)
 	if p.PID <= 0 || !validProcessCreatedToken(createdStr) {
 		return processRecordMalformed, 0, ""
 	}
@@ -286,6 +339,11 @@ func inspectProcessRecord(path string) (processRecordState, int, string) {
 func processRecordBlocksLaunch(path string) bool {
 	state, _, _ := inspectProcessRecord(path)
 	return state == processRecordLiveNow || state == processRecordAmbiguous || state == processRecordMalformed
+}
+
+func processRecordUnknownOrMalformed(path string) bool {
+	state, _, _ := inspectProcessRecord(path)
+	return state == processRecordAmbiguous || state == processRecordMalformed
 }
 
 func validRecoveryLeaseStruct(l *RecoveryLease) bool {
@@ -333,9 +391,11 @@ func validRecoveryEvidenceStruct(b *RecoveryEvidence) bool {
 		if b.SupervisorPID <= 0 || !validProcessCreatedToken(b.SupervisorCreated) {
 			return false
 		}
-		if b.SupervisorPID != b.LeasePID || strings.TrimSpace(b.SupervisorCreated) != strings.TrimSpace(b.LeaseCreated) {
+		if b.SupervisorPID != b.LeasePID || b.SupervisorCreated != b.LeaseCreated {
 			return false
 		}
+	} else if b.SupervisorPID != 0 || b.SupervisorCreated != "" {
+		return false
 	}
 	return true
 }
@@ -347,11 +407,8 @@ func inspectLeaseProcess(l *RecoveryLease, currentBootID string) processRecordSt
 	if !validRecoveryLeaseStruct(l) {
 		return processRecordMalformed
 	}
-	curBoot := strings.TrimSpace(currentBootID)
-	leaseBoot := strings.TrimSpace(l.BootID)
-	if curBoot != "" && leaseBoot != "" && leaseBoot != curBoot {
-		// A confirmed kernel reboot terminated every process from the prior boot.
-		return processRecordDead
+	if strings.TrimSpace(currentBootID) == "" {
+		return processRecordAmbiguous
 	}
 	return inspectProcessIdentity(l.PID, l.Created)
 }
@@ -363,19 +420,21 @@ func inspectBoundLeaseProcess(bound *RecoveryEvidence, currentBootID string) pro
 	if !validRecoveryEvidenceStruct(bound) {
 		return processRecordMalformed
 	}
-	curBoot := strings.TrimSpace(currentBootID)
-	leaseBoot := strings.TrimSpace(bound.LeaseBootID)
-	if curBoot != "" && leaseBoot != "" && leaseBoot != curBoot {
-		return processRecordDead
+	if strings.TrimSpace(currentBootID) == "" {
+		return processRecordAmbiguous
 	}
 	return inspectProcessIdentity(bound.LeasePID, bound.LeaseCreated)
 }
 
 func inspectRecoveryRecordProcesses(rec RecoveryRecord, currentBootID string) (live bool, blocked bool, reason string) {
+	curBoot := strings.TrimSpace(currentBootID)
 	if rec.Active != nil {
 		switch inspectLeaseProcess(rec.Active, currentBootID) {
 		case processRecordLiveNow:
-			return true, true, "leased supervisor process still live; refusing duplicate launch"
+			if curBoot != "" && strings.TrimSpace(rec.Active.BootID) == curBoot {
+				return true, true, "leased supervisor process still live; refusing duplicate launch"
+			}
+			return false, true, "contradictory boot identity on live leased supervisor; refusing duplicate launch"
 		case processRecordAmbiguous, processRecordMalformed:
 			return false, true, "ambiguous or malformed leased supervisor liveness; refusing duplicate launch"
 		}
@@ -2604,6 +2663,10 @@ func recoveryPending(dir string, r Result) bool {
 	if _, blocked, _ := inspectRecoveryRecordProcesses(rec, bootID); blocked {
 		return false
 	}
+	admState, _, _ := inspectProcessRecord(filepath.Join(dir, "admission.json"))
+	if admState == processRecordLiveNow || admState == processRecordMalformed || admState == processRecordAmbiguous {
+		return false
+	}
 	supState, supPID, supCreated := inspectProcessRecord(filepath.Join(dir, "supervisor.json"))
 	if supState == processRecordLiveNow || supState == processRecordMalformed || supState == processRecordAmbiguous {
 		return false
@@ -2853,7 +2916,7 @@ func discoverLocalRuns() ([]string, error) {
 func reapOrphanedHarness(ctx context.Context, dir string, expectedLease *RecoveryLease, currentBootID string) (bool, error) {
 	supPath := filepath.Join(dir, "supervisor.json")
 	if processRecordBlocksLaunch(supPath) || processRecordBlocksLaunch(filepath.Join(dir, "admission.json")) || recoveryRecordBlocksLaunch(dir) {
-		return false, nil
+		return false, fmt.Errorf("active, ambiguous, or malformed process record; refusing duplicate launch")
 	}
 	hPath := filepath.Join(dir, "harness.json")
 	hState, _, _ := inspectProcessRecord(hPath)
@@ -4343,7 +4406,16 @@ func recoverWorkerWithBoundLocked(name, dir, interruptionKey string, expectedBou
 	if err := reserve(dir); err != nil {
 		return out, err
 	}
-	defer os.Remove(admPath)
+	admState, admPID, admCreated := inspectProcessRecord(admPath)
+	if admState != processRecordLiveNow || admPID != os.Getpid() || !validProcessCreatedToken(admCreated) {
+		_ = os.Remove(admPath)
+		return out, fmt.Errorf("admission reservation unconfirmed")
+	}
+	defer func() {
+		if curState, curPID, curCreated := inspectProcessRecord(admPath); curState == processRecordLiveNow && curPID == admPID && curCreated == admCreated {
+			_ = os.Remove(admPath)
+		}
+	}()
 
 	releaseRoot()
 	if err := awaitUpdateSwitch(); err != nil {
@@ -4356,7 +4428,9 @@ func recoverWorkerWithBoundLocked(name, dir, interruptionKey string, expectedBou
 		return out, err
 	}
 	defer unlockLaunch()
-	if processRecordBlocksLaunch(supPath) || processRecordBlocksLaunch(filepath.Join(dir, "harness.json")) || recoveryRecordBlocksLaunch(dir) {
+	curAdmState, curAdmPID, curAdmCreated := inspectProcessRecord(admPath)
+	if curAdmState != processRecordLiveNow || curAdmPID != admPID || curAdmCreated != admCreated ||
+		processRecordBlocksLaunch(supPath) || processRecordBlocksLaunch(filepath.Join(dir, "harness.json")) || recoveryRecordBlocksLaunch(dir) {
 		out.skippedReason = "run became active before launch"
 		return out, nil
 	}

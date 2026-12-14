@@ -21,12 +21,14 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
    - Every worker supervisor (`Supervise`) and detached orchestrator supervisor
      (`superviseOrchestrator`) writes a complete `active` lease immediately at
      confirmed supervisor startup carrying a non-empty kernel boot session ID
-     (`boot_id`), positive process ID (`pid > 0`), valid non-empty/non-`"0"`
-     kernel creation token (`created`), non-zero `attempt_start`, exact `span_id`
-     (for workers; empty for orchestrators), `round`, and `phase` (`starting`,
-     `running`, `asleep`, `waiting`, `idle`, `stalled`). Normal completion,
-     explicit `stop`, `halt`, or non-interrupted startup/runtime failure retires
-     `active` before `supervisor.json` is unlinked.
+     (`boot_id`), positive process ID (`pid > 0`), platform-valid kernel
+     creation token (`created`: positive 64-bit unsigned integer clock ticks /
+     FILETIME on Linux and Windows, or a valid `ps -o lstart=` timestamp on
+     macOS/BSD), non-zero `attempt_start`, exact `span_id` (for workers; empty
+     for orchestrators), `round`, and `phase` (`starting`, `running`, `asleep`,
+     `waiting`, `idle`, `stalled`). Normal completion, explicit `stop`, `halt`,
+     or non-interrupted startup/runtime failure retires `active` before
+     `supervisor.json` is unlinked.
    - Partial, incomplete, or truncated leases (missing `pid`, `created`, `boot_id`,
      or `attempt_start`, or carrying `interrupted`/`child_signaled` without a
      recorded shutdown `signal`) fail closed and never authorize a launch, even
@@ -123,8 +125,15 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      `SweepDiedRuns` notification, or orphan reaping) and again under lock at
      launch recheck. Absence from `hev peers` never implies death.
    - When kernel liveness for any process file or lease is live, ambiguous (`EPERM`
-     or Windows `ERROR_ACCESS_DENIED`), or malformed, recovery fails closed and
-     refuses to launch, clear `recovery.json`, or reap `harness.json`.
+     or Windows `ERROR_ACCESS_DENIED`), or malformed (including any token that does
+     not match the host OS's native kernel creation-token format), recovery fails
+     closed and refuses to launch, clear `recovery.json`, or reap `harness.json`.
+     Kernel `(pid, created)` verification runs unconditionally even when a lease or
+     bound evidence carries a different `boot_id` and `supervisor.json` is absent:
+     an exact `(pid, created)` collision with a live or ambiguous process blocks
+     launch rather than trusting a contradictory `boot_id`, whereas genuine new-boot
+     PID reuse with a verifiably different valid `created` token is recognized as
+     dead and allowed to recover once.
    - When a leased mid-round supervisor is confirmed dead in **both** kernel lease
      inspection and matching dead `supervisor.json`, and its child `harness.json` is
      still live, live recovery reaps the orphaned harness process tree and waits for

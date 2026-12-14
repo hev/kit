@@ -1030,8 +1030,8 @@ exit 0
 		rec.Attempts, rec.Status = 3, "exhausted"
 		rec.Bound = &RecoveryEvidence{
 			Source: "active", InterruptionKey: "real-replaced-key", MetaStart: origStart, AttemptStart: origStart,
-			SpanID: "1111111111111111", LeaseBootID: "boot-real-0", LeasePID: 424240, LeaseCreated: "dead-boot-token",
-			SupervisorPresent: true, SupervisorPID: 424240, SupervisorCreated: "dead-boot-token",
+			SpanID: "1111111111111111", LeaseBootID: "boot-real-0", LeasePID: 424240, LeaseCreated: testDeadBootToken(),
+			SupervisorPresent: true, SupervisorPID: 424240, SupervisorCreated: testDeadBootToken(),
 		}
 		return true
 	})
@@ -1132,24 +1132,36 @@ func TestSubprocessAmbiguousLeaseLivenessUnexplainedLiveHarnessAndFailedStartupR
 	setBoot("boot-rev9-unix-1")
 	setNow(start)
 
-	spawnDetachedSleeper := func(t *testing.T, recordPath string) *exec.Cmd {
+	type trackedSleeper struct {
+		cmd  *exec.Cmd
+		done chan struct{}
+	}
+	spawnDetachedSleeper := func(t *testing.T, recordPath string) trackedSleeper {
 		t.Helper()
-		cmd := exec.Command("sh", "-c", "sleep 60")
+		cmd := exec.Command("sh", "-c", "exec sleep 60")
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		if err := writeProcessRecord(recordPath, cmd.Process.Pid); err != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
 		t.Cleanup(func() {
 			if cmd.Process != nil {
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 				_ = cmd.Process.Kill()
-				_, _ = cmd.Process.Wait()
+				<-done
 			}
 		})
-		if err := writeProcessRecord(recordPath, cmd.Process.Pid); err != nil {
-			t.Fatal(err)
-		}
-		return cmd
+		return trackedSleeper{cmd: cmd, done: done}
 	}
 
 	// 1. Ambiguous kernel lease liveness (PID 1 real creation token when non-root) with supervisor.json DELETED.
@@ -1215,7 +1227,7 @@ func TestSubprocessAmbiguousLeaseLivenessUnexplainedLiveHarnessAndFailedStartupR
 	}
 
 	// 2. Unexplained live harness.json cases (must NOT launch and must NOT kill the unexplained live harness!).
-	var unexplainedCmds []*exec.Cmd
+	var unexplainedCmds []trackedSleeper
 
 	// (a) Worker & orchestrator with dead rec.Active, DELETED supervisor.json, and live harness.json.
 	unexpNoSupW := createInterruptedWorkerFixture(t, "neg-unexp-nosup-w", start, false)
@@ -1239,7 +1251,7 @@ func TestSubprocessAmbiguousLeaseLivenessUnexplainedLiveHarnessAndFailedStartupR
 	_ = saveRecoveryRecord(unexpAsleepW, &RecoveryRecord{
 		Version: 1, Kind: "run", Name: "neg-unexp-asleep-w", Status: "active", FirstSeenAt: start,
 		Active: &RecoveryLease{
-			BootID: "boot-rev9-unix-1", PID: 73102, Created: "dead-boot-token",
+			BootID: "boot-rev9-unix-1", PID: 73102, Created: testDeadBootToken(),
 			AttemptStart: start, SpanID: asleepM.SpanID, Phase: "asleep", Round: 1, UpdatedAt: start,
 		},
 	})
@@ -1252,7 +1264,7 @@ func TestSubprocessAmbiguousLeaseLivenessUnexplainedLiveHarnessAndFailedStartupR
 	_ = saveRecoveryRecord(unexpWaitO, &RecoveryRecord{
 		Version: 1, Kind: "orch", Name: "neg-unexp-wait-o", Status: "active", FirstSeenAt: start,
 		Active: &RecoveryLease{
-			BootID: "boot-rev9-unix-1", PID: 73103, Created: "dead-boot-token",
+			BootID: "boot-rev9-unix-1", PID: 73103, Created: testDeadBootToken(),
 			AttemptStart: start, Phase: "waiting", Round: 1, UpdatedAt: start,
 		},
 	})
@@ -1268,7 +1280,7 @@ func TestSubprocessAmbiguousLeaseLivenessUnexplainedLiveHarnessAndFailedStartupR
 	_ = saveRecoveryRecord(unexpChildW, &RecoveryRecord{
 		Version: 1, Kind: "run", Name: "neg-unexp-child-w", Status: "active", FirstSeenAt: start,
 		LastEnded: &RecoveryLease{
-			BootID: "boot-rev9-unix-1", PID: 73104, Created: "dead-boot-token",
+			BootID: "boot-rev9-unix-1", PID: 73104, Created: testDeadBootToken(),
 			AttemptStart: start, SpanID: "1111111111111111", Phase: "running",
 			ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
 		},
@@ -1279,7 +1291,7 @@ func TestSubprocessAmbiguousLeaseLivenessUnexplainedLiveHarnessAndFailedStartupR
 	_ = saveRecoveryRecord(unexpChildO, &RecoveryRecord{
 		Version: 1, Kind: "orch", Name: "neg-unexp-child-o", Status: "active", FirstSeenAt: start,
 		LastEnded: &RecoveryLease{
-			BootID: "boot-rev9-unix-1", PID: 73105, Created: "dead-boot-token",
+			BootID: "boot-rev9-unix-1", PID: 73105, Created: testDeadBootToken(),
 			AttemptStart: start, Phase: "running", Round: 1,
 			ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
 		},
@@ -1333,14 +1345,27 @@ func TestSubprocessAmbiguousLeaseLivenessUnexplainedLiveHarnessAndFailedStartupR
 	}
 
 	// Explained orphaned harnesses were reaped, whereas EVERY unexplained live harness remained alive and untouched!
-	_, _ = posWOrphanCmd.Process.Wait()
-	_, _ = posOOrphanCmd.Process.Wait()
+	select {
+	case <-posWOrphanCmd.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for explained worker orphan exit confirmation")
+	}
+	select {
+	case <-posOOrphanCmd.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for explained orchestrator orphan exit confirmation")
+	}
 	if exists(filepath.Join(posOrphanW, "harness.json")) || exists(filepath.Join(posOrphanO, "harness.json")) {
 		t.Fatal("explained orphaned harness.json was not cleaned up after reaping")
 	}
-	for i, cmd := range unexplainedCmds {
-		if err := syscall.Kill(cmd.Process.Pid, 0); err != nil {
-			t.Fatalf("unexplained live harness #%d (pid %d) was improperly killed: %v", i, cmd.Process.Pid, err)
+	for i, ts := range unexplainedCmds {
+		select {
+		case <-ts.done:
+			t.Fatalf("unexplained live harness #%d (pid %d) exited unexpectedly", i, ts.cmd.Process.Pid)
+		default:
+		}
+		if err := syscall.Kill(ts.cmd.Process.Pid, 0); err != nil {
+			t.Fatalf("unexplained live harness #%d (pid %d) was improperly killed: %v", i, ts.cmd.Process.Pid, err)
 		}
 	}
 	for _, d := range ambigDirs {
@@ -1354,5 +1379,119 @@ func TestSubprocessAmbiguousLeaseLivenessUnexplainedLiveHarnessAndFailedStartupR
 	setNow(tReboot.Add(time.Minute))
 	if rep2, err := SweepRecovery(context.Background()); err != nil || rep2.Recovered != 0 || len(workerLaunches) != 1 || len(orchLaunches) != 1 {
 		t.Fatalf("second sweep duplicated or revived refused items: err=%v rep=%+v w=%v o=%v", err, rep2, workerLaunches, orchLaunches)
+	}
+}
+
+func TestSubprocessOrphanReapWaitDefersWithoutPrematureRetryAndRecoversAfterObservedExit(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 8\n")
+	savedReapWait := orphanHarnessReapWait
+	orphanHarnessReapWait = 60 * time.Millisecond
+	t.Cleanup(func() { orphanHarnessReapWait = savedReapWait })
+
+	start := time.Date(2026, 12, 14, 6, 30, 0, 0, time.UTC)
+	tReboot := start.Add(2 * time.Minute)
+	setBoot("boot-reapwait-1")
+	setNow(start)
+
+	// Start a separate group leader so the child placed into its group is not its
+	// own pgid leader: stopHarness(-pid, SIGKILL) returns ESRCH without harming
+	// the test process, keeping the child genuinely live/unreaped across Sweep 1
+	// until we explicitly terminate and Wait() it before Sweep 2.
+	spawnUnreapedMember := func(t *testing.T, recordPath string) (killAndReap func()) {
+		t.Helper()
+		leader := exec.Command("sh", "-c", "exec sleep 60")
+		leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := leader.Start(); err != nil {
+			t.Fatal(err)
+		}
+		member := exec.Command("sh", "-c", "exec sleep 60")
+		member.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: leader.Process.Pid}
+		if err := member.Start(); err != nil {
+			_ = syscall.Kill(-leader.Process.Pid, syscall.SIGKILL)
+			_ = leader.Wait()
+			t.Fatal(err)
+		}
+		if err := writeProcessRecord(recordPath, member.Process.Pid); err != nil {
+			_ = syscall.Kill(-leader.Process.Pid, syscall.SIGKILL)
+			_ = member.Wait()
+			_ = leader.Wait()
+			t.Fatal(err)
+		}
+		reaped := false
+		cleanup := func() {
+			if reaped {
+				return
+			}
+			reaped = true
+			_ = syscall.Kill(-leader.Process.Pid, syscall.SIGKILL)
+			_ = member.Process.Kill()
+			_ = leader.Process.Kill()
+			_ = member.Wait()
+			_ = leader.Wait()
+		}
+		t.Cleanup(cleanup)
+		return cleanup
+	}
+
+	wDir := createInterruptedWorkerFixture(t, "eventual-orphan-w", start, false)
+	reapW := spawnUnreapedMember(t, filepath.Join(wDir, "harness.json"))
+
+	oDir := createInterruptedOrchestratorFixture(t, "eventual-orphan-o", start, 74201)
+	reapO := spawnUnreapedMember(t, filepath.Join(oDir, "harness.json"))
+
+	setBoot("boot-reapwait-2")
+	setNow(tReboot)
+
+	var workerLaunches, orchLaunches []string
+	runLauncher = func(d, name string) error {
+		workerLaunches = append(workerLaunches, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+	recoveryOrchestratorLauncher = func(name string) error {
+		orchLaunches = append(orchLaunches, name)
+		return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+	}
+
+	// Sweep 1: harness processes have not exited/reaped within orphanHarnessReapWait ->
+	// MUST defer with bound evidence preserved and ZERO premature launches!
+	rep1, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep1.Recovered != 0 || rep1.Deferred != 2 || len(workerLaunches) != 0 || len(orchLaunches) != 0 {
+		t.Fatalf("sweep 1 must defer without premature launch while orphan harness is still unreaped: rep=%+v w=%v o=%v",
+			rep1, workerLaunches, orchLaunches)
+	}
+	for _, d := range []string{wDir, oDir} {
+		rec, ok := LoadRecoveryRecord(d)
+		if !ok || rec.Status != "deferred" || rec.Bound == nil || rec.Attempts != 0 {
+			t.Fatalf("sweep 1 did not persist bound deferred state without consuming attempt in %s: %+v", filepath.Base(d), rec)
+		}
+	}
+
+	// Terminate and Wait() both lingering children so kernel exit/reap is observable.
+	reapW()
+	reapO()
+
+	// Sweep 2: observes exit/reap, removes harness.json, and eventually recovers both items once!
+	setNow(tReboot.Add(10 * time.Second))
+	rep2, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep2.Recovered != 2 ||
+		strings.Join(workerLaunches, ",") != "eventual-orphan-w" ||
+		strings.Join(orchLaunches, ",") != "eventual-orphan-o" {
+		t.Fatalf("sweep 2 after observed exit/reap expected both items to recover once, got rep=%+v w=%v o=%v",
+			rep2, workerLaunches, orchLaunches)
+	}
+	if exists(filepath.Join(wDir, "harness.json")) || exists(filepath.Join(oDir, "harness.json")) {
+		t.Fatal("harness.json remained after observed exit/reap recovery")
+	}
+
+	// Sweep 3: zero duplicate launches.
+	setNow(tReboot.Add(time.Minute))
+	if rep3, err := SweepRecovery(context.Background()); err != nil || rep3.Recovered != 0 || len(workerLaunches) != 1 || len(orchLaunches) != 1 {
+		t.Fatalf("sweep 3 duplicated launch: err=%v rep=%+v w=%v o=%v", err, rep3, workerLaunches, orchLaunches)
 	}
 }

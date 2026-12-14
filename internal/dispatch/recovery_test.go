@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -91,16 +92,39 @@ func initGitWorktreeFixture(t *testing.T, wt string, branch string) {
 	}
 }
 
-func writeDeadSupervisorRecord(t *testing.T, dir string, pid int) {
-	t.Helper()
-	// Use a synthetic start token that never matches any live kernel process.
-	raw := `{"pid":999991,"created":"dead-boot-token"}`
-	if pid > 0 {
-		raw = strings.Replace(raw, "999991", strings.TrimSpace(strings.Join([]string{""}, ""))+itoaTest(pid), 1)
+func testDeadBootToken() string {
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+		return "18446744073709551001"
 	}
-	if err := os.WriteFile(filepath.Join(dir, "supervisor.json"), []byte(raw+"\n"), 0600); err != nil {
+	return "Fri Jan  2 00:00:01 1970"
+}
+
+func testAltDeadBootToken() string {
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+		return "18446744073709551002"
+	}
+	return "Fri Jan  2 00:00:02 1970"
+}
+
+func writeDeadProcessFileWithToken(t *testing.T, path string, pid int, token string) {
+	t.Helper()
+	if pid <= 0 {
+		pid = 999991
+	}
+	createdJSON := `"` + token + `"`
+	if runtime.GOOS == "windows" && validDecimalProcessCreatedToken(token) {
+		createdJSON = token
+	}
+	raw := `{"pid":` + itoaTest(pid) + `,"created":` + createdJSON + `}` + "\n"
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func writeDeadSupervisorRecord(t *testing.T, dir string, pid int) {
+	t.Helper()
+	// Use a platform-valid start token that never matches any live kernel process.
+	writeDeadProcessFileWithToken(t, filepath.Join(dir, "supervisor.json"), pid, testDeadBootToken())
 }
 
 func itoaTest(n int) string {
@@ -175,7 +199,7 @@ func createInterruptedWorkerFixture(t *testing.T, name string, start time.Time, 
 			Active: &RecoveryLease{
 				BootID:       hostBootID(),
 				PID:          424240,
-				Created:      "dead-boot-token",
+				Created:      testDeadBootToken(),
 				AttemptStart: start,
 				SpanID:       m.SpanID,
 				Phase:        "running",
@@ -383,12 +407,12 @@ func TestUpgradeSafetyEnrollsLiveAndRecoversPreUpgradeInterruptedOnlyWithPositiv
 	// Simulate power-loss interruption of the 2 newly enrolled items across reboot -> ONLY the 2 enrolled items recover once!
 	writeDeadSupervisorRecord(t, liveDir, 429911)
 	_, _ = updateRecoveryRecord(liveDir, func(rec *RecoveryRecord, _ bool) bool {
-		rec.Active.PID, rec.Active.Created = 429911, "dead-boot-token"
+		rec.Active.PID, rec.Active.Created = 429911, testDeadBootToken()
 		return true
 	})
 	writeDeadSupervisorRecord(t, liveOrchDir, 429912)
 	_, _ = updateRecoveryRecord(liveOrchDir, func(rec *RecoveryRecord, _ bool) bool {
-		rec.Active.PID, rec.Active.Created = 429912, "dead-boot-token"
+		rec.Active.PID, rec.Active.Created = 429912, testDeadBootToken()
 		return true
 	})
 	setBoot("boot-upgrade-2")
@@ -524,7 +548,7 @@ func TestOrchestratorAndFollowRecoveryMidRoundVsAsleepAndNegativeStates(t *testi
 	writeDeadSupervisorRecord(t, midDir, 51001)
 	_ = saveRecoveryRecord(midDir, &RecoveryRecord{
 		Kind: "orch", Name: "loop-mid", FirstSeenAt: start,
-		Active: &RecoveryLease{BootID: hostBootID(), PID: 51001, Created: "dead-boot-token", AttemptStart: start, Phase: "running", Round: 2},
+		Active: &RecoveryLease{BootID: hostBootID(), PID: 51001, Created: testDeadBootToken(), AttemptStart: start, Phase: "running", Round: 2},
 	})
 
 	// 2. Loop orchestrator interrupted ASLEEP -> must recover WITHOUT wake, preserving st.Next.
@@ -544,7 +568,7 @@ func TestOrchestratorAndFollowRecoveryMidRoundVsAsleepAndNegativeStates(t *testi
 	writeDeadSupervisorRecord(t, sleepDir, 51002)
 	_ = saveRecoveryRecord(sleepDir, &RecoveryRecord{
 		Kind: "orch", Name: "loop-asleep", FirstSeenAt: start,
-		Active: &RecoveryLease{BootID: hostBootID(), PID: 51002, Created: "dead-boot-token", AttemptStart: start, Phase: "waiting", Round: 1},
+		Active: &RecoveryLease{BootID: hostBootID(), PID: 51002, Created: testDeadBootToken(), AttemptStart: start, Phase: "waiting", Round: 1},
 	})
 
 	// 3. Follow-through orchestrator (follow-*) with legacy order.md repeat cadence & durable checkpoint.
@@ -564,7 +588,7 @@ func TestOrchestratorAndFollowRecoveryMidRoundVsAsleepAndNegativeStates(t *testi
 	writeDeadSupervisorRecord(t, followDir, 51003)
 	_ = saveRecoveryRecord(followDir, &RecoveryRecord{
 		Kind: "orch", Name: "follow-pr42", FirstSeenAt: start,
-		Active: &RecoveryLease{BootID: hostBootID(), PID: 51003, Created: "dead-boot-token", AttemptStart: start, Phase: "running", Round: 3},
+		Active: &RecoveryLease{BootID: hostBootID(), PID: 51003, Created: testDeadBootToken(), AttemptStart: start, Phase: "running", Round: 3},
 	})
 
 	// 4. Negative orchestrators: dormant ready (never started), stopped, paused, handed-off, complete, expired, scope-only, once-failed.
@@ -913,7 +937,7 @@ func createInterruptedOrchestratorFixture(t *testing.T, name string, start time.
 		Active: &RecoveryLease{
 			BootID:       hostBootID(),
 			PID:          pid,
-			Created:      "dead-boot-token",
+			Created:      testDeadBootToken(),
 			AttemptStart: start,
 			Phase:        "running",
 			Round:        1,
@@ -1000,12 +1024,12 @@ func TestRecoveryImmediateSupervisorLifecycleRacePreservesBoundsAndActiveLease(t
 
 		wRec, ok := LoadRecoveryRecord(wDir)
 		if !ok || wRec.Attempts != 1 || wRec.LastInterruptionKey != wantWorkerKey || wRec.LastRecoveredAt.IsZero() ||
-			wRec.Active == nil || wRec.Active.PID != 700101 || wRec.Active.Created != "dead-boot-token" {
+			wRec.Active == nil || wRec.Active.PID != 700101 || wRec.Active.Created != testDeadBootToken() {
 			t.Fatalf("worker recovery.json lost attempt or active lease: %+v", wRec)
 		}
 		oRec, ok := LoadRecoveryRecord(oDir)
 		if !ok || oRec.Attempts != 1 || oRec.LastInterruptionKey != wantOrchKey || oRec.LastRecoveredAt.IsZero() ||
-			oRec.Active == nil || oRec.Active.PID != 800101 || oRec.Active.Created != "dead-boot-token" {
+			oRec.Active == nil || oRec.Active.PID != 800101 || oRec.Active.Created != testDeadBootToken() {
 			t.Fatalf("orchestrator recovery.json lost attempt or active lease: %+v", oRec)
 		}
 
@@ -1477,12 +1501,12 @@ func TestRolloutHoldPreservesPreUpgradeEligibilityForWorkerAndOrchestrator(t *te
 	// Simulate hard interruption of both enrolled pre-upgrade items while still under hold.
 	writeDeadSupervisorRecord(t, preWorkerDir, 991100)
 	_, _ = updateRecoveryRecord(preWorkerDir, func(rec *RecoveryRecord, _ bool) bool {
-		rec.Active.PID, rec.Active.Created = 991100, "dead-boot-token"
+		rec.Active.PID, rec.Active.Created = 991100, testDeadBootToken()
 		return true
 	})
 	writeDeadSupervisorRecord(t, preOrchDir, 991101)
 	_, _ = updateRecoveryRecord(preOrchDir, func(rec *RecoveryRecord, _ bool) bool {
-		rec.Active.PID, rec.Active.Created = 991101, "dead-boot-token"
+		rec.Active.PID, rec.Active.Created = 991101, testDeadBootToken()
 		return true
 	})
 
@@ -1634,9 +1658,9 @@ func TestCrossBootHistoricalChildSignalOutsideShutdownWindowStaysTerminalForWork
 	// 1. Stale worker child signal 40m before reboot with NO intervening sweep -> MUST NOT revive.
 	setNow(tStaleFail)
 	staleWorkerDir := createInterruptedWorkerFixture(t, "stale-child-worker", tStart, false)
-	_ = os.Remove(filepath.Join(staleWorkerDir, "supervisor.json"))
 	markRecoveryChildSignaled(staleWorkerDir, "run", "stale-child-worker", tStart, "1111111111111111", "terminated", "running", 0)
 	finishRecoveryActive(staleWorkerDir)
+	_ = os.Remove(filepath.Join(staleWorkerDir, "supervisor.json"))
 	_ = WriteJSON(filepath.Join(staleWorkerDir, "result.json"), Result{
 		Start:    tStart,
 		End:      tStaleFail,
@@ -1654,9 +1678,11 @@ func TestCrossBootHistoricalChildSignalOutsideShutdownWindowStaysTerminalForWork
 	onceSt, _ := orchestratorState("stale-child-once-orch")
 	onceSt.Start, onceSt.Rounds, onceSt.State, onceSt.Error = tStart, 1, "failed", "signal: terminated"
 	_ = WriteJSON(filepath.Join(staleOnceDir, "state.json"), onceSt)
+	writeDeadSupervisorRecord(t, staleOnceDir, 981001)
 	recordRecoveryActive(staleOnceDir, "orch", "stale-child-once-orch", tStart, "", "running", 1)
 	markRecoveryChildSignaled(staleOnceDir, "orch", "stale-child-once-orch", tStart, "", "terminated", "running", 1)
 	finishRecoveryActive(staleOnceDir)
+	_ = os.Remove(filepath.Join(staleOnceDir, "supervisor.json"))
 
 	loopSpec := strings.Replace(orchestratorExample, "name: release-train", "name: stale-child-loop-orch", 1)
 	if _, err := ApplyOrchestrator(loopSpec, false); err != nil {
@@ -1666,9 +1692,11 @@ func TestCrossBootHistoricalChildSignalOutsideShutdownWindowStaysTerminalForWork
 	loopSt, _ := orchestratorState("stale-child-loop-orch")
 	loopSt.Start, loopSt.Rounds, loopSt.State, loopSt.Error = tStart, 1, "failed", "signal: terminated"
 	_ = WriteJSON(filepath.Join(staleLoopDir, "state.json"), loopSt)
+	writeDeadSupervisorRecord(t, staleLoopDir, 981002)
 	recordRecoveryActive(staleLoopDir, "orch", "stale-child-loop-orch", tStart, "", "running", 1)
 	markRecoveryChildSignaled(staleLoopDir, "orch", "stale-child-loop-orch", tStart, "", "terminated", "running", 1)
 	finishRecoveryActive(staleLoopDir)
+	_ = os.Remove(filepath.Join(staleLoopDir, "supervisor.json"))
 
 	// 3. Missing-timestamp child-signal record -> fails closed across reboot.
 	noTsWorkerDir := createInterruptedWorkerFixture(t, "nots-child-worker", tStart, false)
@@ -1695,10 +1723,11 @@ func TestCrossBootHistoricalChildSignalOutsideShutdownWindowStaysTerminalForWork
 	setNow(tShutdownRace)
 
 	freshWorkerDir := createInterruptedWorkerFixture(t, "fresh-child-worker", tReboot.Add(-5*time.Minute), false)
-	_ = os.Remove(filepath.Join(freshWorkerDir, "supervisor.json"))
+	writeDeadSupervisorRecord(t, freshWorkerDir, 981003)
 	recordRecoveryActive(freshWorkerDir, "run", "fresh-child-worker", tReboot.Add(-5*time.Minute), "1111111111111111", "running", 0)
 	markRecoveryChildSignaled(freshWorkerDir, "run", "fresh-child-worker", tReboot.Add(-5*time.Minute), "1111111111111111", "terminated", "running", 0)
 	finishRecoveryActive(freshWorkerDir)
+	_ = os.Remove(filepath.Join(freshWorkerDir, "supervisor.json"))
 	_ = WriteJSON(filepath.Join(freshWorkerDir, "result.json"), Result{
 		Start:    tReboot.Add(-5 * time.Minute),
 		End:      tShutdownRace,
@@ -1715,9 +1744,11 @@ func TestCrossBootHistoricalChildSignalOutsideShutdownWindowStaysTerminalForWork
 	fSt, _ := orchestratorState("fresh-child-once-orch")
 	fSt.Start, fSt.Rounds, fSt.State, fSt.Error = tReboot.Add(-5*time.Minute), 1, "failed", "signal: terminated"
 	_ = WriteJSON(filepath.Join(freshOnceDir, "state.json"), fSt)
+	writeDeadSupervisorRecord(t, freshOnceDir, 981004)
 	recordRecoveryActive(freshOnceDir, "orch", "fresh-child-once-orch", fSt.Start, "", "running", 1)
 	markRecoveryChildSignaled(freshOnceDir, "orch", "fresh-child-once-orch", fSt.Start, "", "terminated", "running", 1)
 	finishRecoveryActive(freshOnceDir)
+	_ = os.Remove(filepath.Join(freshOnceDir, "supervisor.json"))
 
 	// Unrelated reboot at tReboot (40m after stale failures, 30s after fresh shutdown race) with NO prior sweep!
 	setBoot("boot-new-2")
@@ -1780,8 +1811,19 @@ func TestEnrolledLegacySIGTERMWorkerRecoversAcrossRebootWithoutReplayingOrdinary
 	// and does NOT call finishRecoveryActive.
 	tShutdown := tStart.Add(10 * time.Minute)
 	setNow(tShutdown)
+	nextOldPID := 982001
 	simulateOldExit := func(dir, name, sig string) {
 		_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+		exitedPID := nextOldPID
+		nextOldPID++
+		_, _ = updateRecoveryRecord(dir, func(rec *RecoveryRecord, ok bool) bool {
+			if !ok || rec.Active == nil {
+				return false
+			}
+			rec.Active.PID = exitedPID
+			rec.Active.Created = testDeadBootToken()
+			return true
+		})
 		_ = WriteJSON(filepath.Join(dir, "result.json"), Result{
 			Start:    tStart,
 			End:      tShutdown,
@@ -1841,6 +1883,14 @@ func TestEnrolledLegacySIGTERMWorkerRecoversAcrossRebootWithoutReplayingOrdinary
 		t.Fatal(err)
 	}
 	_ = os.Remove(filepath.Join(staleLegacyDir, "supervisor.json"))
+	_, _ = updateRecoveryRecord(staleLegacyDir, func(rec *RecoveryRecord, ok bool) bool {
+		if !ok || rec.Active == nil {
+			return false
+		}
+		rec.Active.PID = 982099
+		rec.Active.Created = testDeadBootToken()
+		return true
+	})
 	_ = WriteJSON(filepath.Join(staleLegacyDir, "result.json"), Result{
 		Start:    tStart2,
 		End:      tStart2.Add(time.Minute),
@@ -1869,6 +1919,7 @@ func TestCrossBootShutdownEvidencePinnedAcrossDelayedHoldReleaseAndClearedOnTerm
 	tStart := time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC)
 	tStaleFail := tStart.Add(5 * time.Minute) // 40m before reboot at 15:45
 
+	nextHoldPID := 983001
 	makeChildSignalWorker := func(name string, attemptStart, exitAt time.Time, sig string, timeoutMin int) string {
 		setNow(exitAt)
 		dir := createInterruptedWorkerFixture(t, name, attemptStart, false)
@@ -1876,10 +1927,12 @@ func TestCrossBootShutdownEvidencePinnedAcrossDelayedHoldReleaseAndClearedOnTerm
 		_ = readJSON(filepath.Join(dir, "meta.json"), &m)
 		m.Timeout = timeoutMin
 		_ = WriteJSON(filepath.Join(dir, "meta.json"), m)
-		_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+		writeDeadSupervisorRecord(t, dir, nextHoldPID)
+		nextHoldPID++
 		recordRecoveryActive(dir, "run", name, attemptStart, "1111111111111111", "running", 0)
 		markRecoveryChildSignaled(dir, "run", name, attemptStart, "1111111111111111", sig, "running", 0)
 		finishRecoveryActive(dir)
+		_ = os.Remove(filepath.Join(dir, "supervisor.json"))
 		_ = WriteJSON(filepath.Join(dir, "result.json"), Result{
 			Start:    attemptStart,
 			End:      exitAt,
@@ -1900,9 +1953,12 @@ func TestCrossBootShutdownEvidencePinnedAcrossDelayedHoldReleaseAndClearedOnTerm
 		st, _ := orchestratorState(name)
 		st.Start, st.Rounds, st.State, st.Error = attemptStart, 1, "failed", "signal: "+sig
 		_ = WriteJSON(filepath.Join(dir, "state.json"), st)
+		writeDeadSupervisorRecord(t, dir, nextHoldPID)
+		nextHoldPID++
 		recordRecoveryActive(dir, "orch", name, attemptStart, "", "running", 1)
 		markRecoveryChildSignaled(dir, "orch", name, attemptStart, "", sig, "running", 1)
 		finishRecoveryActive(dir)
+		_ = os.Remove(filepath.Join(dir, "supervisor.json"))
 		return dir
 	}
 
@@ -2124,7 +2180,7 @@ func TestOperatorSIGINTNeverTreatedAsOSShutdownAcrossLegacyAndCrossBootPaths(t *
 				return false
 			}
 			rec.Active.PID = exitedPID
-			rec.Active.Created = "dead-boot-token"
+			rec.Active.Created = testDeadBootToken()
 			return true
 		})
 		_ = WriteJSON(filepath.Join(dir, "result.json"), Result{
@@ -2229,10 +2285,11 @@ func TestFallbackCompletionAndTerminalDominanceNeverReplayAcrossRebootForWorkerA
 	// (recording ChildSignaled), followed by a succeeding fallback and final ExitCode == 0
 	// (even without status.md "done" written).
 	fbSuccessWorkerDir := createInterruptedWorkerFixture(t, "fb-success-worker", tStart, false)
-	_ = os.Remove(filepath.Join(fbSuccessWorkerDir, "supervisor.json"))
+	writeDeadSupervisorRecord(t, fbSuccessWorkerDir, 984001)
 	recordRecoveryActive(fbSuccessWorkerDir, "run", "fb-success-worker", tStart, "1111111111111111", "running", 0)
 	markRecoveryChildSignaled(fbSuccessWorkerDir, "run", "fb-success-worker", tStart, "1111111111111111", "terminated", "running", 0)
 	finishRecoveryActive(fbSuccessWorkerDir)
+	_ = os.Remove(filepath.Join(fbSuccessWorkerDir, "supervisor.json"))
 	_ = WriteJSON(filepath.Join(fbSuccessWorkerDir, "result.json"), Result{
 		Start:    tStart,
 		End:      tExit,
@@ -2262,10 +2319,11 @@ func TestFallbackCompletionAndTerminalDominanceNeverReplayAcrossRebootForWorkerA
 	_ = readJSON(filepath.Join(valCompletedDir, "meta.json"), &valMeta)
 	valMeta.Parent = "impl-parent"
 	_ = WriteJSON(filepath.Join(valCompletedDir, "meta.json"), valMeta)
-	_ = os.Remove(filepath.Join(valCompletedDir, "supervisor.json"))
+	writeDeadSupervisorRecord(t, valCompletedDir, 984002)
 	recordRecoveryActive(valCompletedDir, "run", "validator-completed-worker", tStart, "1111111111111111", "running", 0)
 	markRecoveryChildSignaled(valCompletedDir, "run", "validator-completed-worker", tStart, "1111111111111111", "terminated", "running", 0)
 	finishRecoveryActive(valCompletedDir)
+	_ = os.Remove(filepath.Join(valCompletedDir, "supervisor.json"))
 	_ = WriteJSON(filepath.Join(valCompletedDir, "result.json"), Result{
 		Start:    tStart,
 		End:      tExit,
@@ -2276,6 +2334,7 @@ func TestFallbackCompletionAndTerminalDominanceNeverReplayAcrossRebootForWorkerA
 	})
 
 	// 4. Worker terminal states (closed, halted, timeout, blocked, needs-decision, status done) paired with cross-boot child signal.
+	nextDomPID := 984010
 	for _, tc := range []struct {
 		name   string
 		mutate func(dir string, r *Result)
@@ -2290,10 +2349,12 @@ func TestFallbackCompletionAndTerminalDominanceNeverReplayAcrossRebootForWorkerA
 		}},
 	} {
 		d := createInterruptedWorkerFixture(t, tc.name, tStart, false)
-		_ = os.Remove(filepath.Join(d, "supervisor.json"))
+		writeDeadSupervisorRecord(t, d, nextDomPID)
+		nextDomPID++
 		recordRecoveryActive(d, "run", tc.name, tStart, "1111111111111111", "running", 0)
 		markRecoveryChildSignaled(d, "run", tc.name, tStart, "1111111111111111", "terminated", "running", 0)
 		finishRecoveryActive(d)
+		_ = os.Remove(filepath.Join(d, "supervisor.json"))
 		res := Result{Start: tStart, End: tExit, ExitCode: 143, Branch: "d/" + tc.name, SpanID: "1111111111111111"}
 		tc.mutate(d, &res)
 		_ = WriteJSON(filepath.Join(d, "result.json"), res)
@@ -2365,17 +2426,21 @@ func TestFallbackCompletionAndTerminalDominanceNeverReplayAcrossRebootForWorkerA
 		st.Start = tStart
 		otc.mutate(d, &st)
 		_ = WriteJSON(filepath.Join(d, "state.json"), st)
+		writeDeadSupervisorRecord(t, d, nextDomPID)
+		nextDomPID++
 		recordRecoveryActive(d, "orch", otc.name, tStart, "", "running", 1)
 		markRecoveryChildSignaled(d, "orch", otc.name, tStart, "", "terminated", "running", 1)
 		finishRecoveryActive(d)
+		_ = os.Remove(filepath.Join(d, "supervisor.json"))
 	}
 
 	// 6. Positive contrast: genuinely unfinished worker and once-orchestrator whose final attempt died by OS-shutdown child SIGTERM.
 	posWorkerDir := createInterruptedWorkerFixture(t, "dom-positive-worker", tStart, false)
-	_ = os.Remove(filepath.Join(posWorkerDir, "supervisor.json"))
+	writeDeadSupervisorRecord(t, posWorkerDir, 984091)
 	recordRecoveryActive(posWorkerDir, "run", "dom-positive-worker", tStart, "1111111111111111", "running", 0)
 	markRecoveryChildSignaled(posWorkerDir, "run", "dom-positive-worker", tStart, "1111111111111111", "terminated", "running", 0)
 	finishRecoveryActive(posWorkerDir)
+	_ = os.Remove(filepath.Join(posWorkerDir, "supervisor.json"))
 	_ = WriteJSON(filepath.Join(posWorkerDir, "result.json"), Result{
 		Start:    tStart,
 		End:      tExit,
@@ -2388,9 +2453,11 @@ func TestFallbackCompletionAndTerminalDominanceNeverReplayAcrossRebootForWorkerA
 	posOrchSt, _ := orchestratorState("dom-positive-orch")
 	posOrchSt.Start, posOrchSt.Rounds, posOrchSt.State, posOrchSt.Error = tStart, 1, "failed", "signal: terminated"
 	_ = WriteJSON(filepath.Join(posOrchDir, "state.json"), posOrchSt)
+	writeDeadSupervisorRecord(t, posOrchDir, 984092)
 	recordRecoveryActive(posOrchDir, "orch", "dom-positive-orch", tStart, "", "running", 1)
 	markRecoveryChildSignaled(posOrchDir, "orch", "dom-positive-orch", tStart, "", "terminated", "running", 1)
 	finishRecoveryActive(posOrchDir)
+	_ = os.Remove(filepath.Join(posOrchDir, "supervisor.json"))
 
 	// Simulate reboot 1 minute later onto boot-dom-2.
 	setBoot("boot-dom-2")
@@ -2770,7 +2837,7 @@ func TestWorkerResultAttemptBindingRejectsStaleTimestampsAndConflictingIdentityA
 	_ = saveRecoveryRecord(validCtrlDir, &RecoveryRecord{
 		Version: 1, Kind: "run", Name: "bind-valid-control", Status: "active", FirstSeenAt: t2112,
 		Active: &RecoveryLease{
-			BootID: "boot-bind-1", PID: 712341, Created: "dead-boot-token",
+			BootID: "boot-bind-1", PID: 712341, Created: testDeadBootToken(),
 			AttemptStart: t2112.Add(2 * time.Second), SpanID: "3333333333333333",
 			Phase: "running", Interrupted: true, Signal: "terminated", UpdatedAt: t2115,
 		},
@@ -2793,7 +2860,7 @@ func TestWorkerResultAttemptBindingRejectsStaleTimestampsAndConflictingIdentityA
 	_ = saveRecoveryRecord(validRecoveredDir, &RecoveryRecord{
 		Version: 1, Kind: "run", Name: "bind-valid-recovered", Status: "active", FirstSeenAt: t2100,
 		Active: &RecoveryLease{
-			BootID: "boot-bind-1", PID: 712342, Created: "dead-boot-token",
+			BootID: "boot-bind-1", PID: 712342, Created: testDeadBootToken(),
 			AttemptStart: t2112, SpanID: "4444444444444444",
 			Phase: "running", Interrupted: true, Signal: "terminated", UpdatedAt: t2115,
 		},
@@ -2975,7 +3042,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 				Active: &RecoveryLease{
 					BootID:       "boot-stale-sup-1",
 					PID:          81001,
-					Created:      "dead-boot-token",
+					Created:      testDeadBootToken(),
 					AttemptStart: tOld,
 					SpanID:       "1111111111111111",
 					Phase:        "running",
@@ -2992,7 +3059,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 				Active: &RecoveryLease{
 					BootID:       "boot-stale-sup-1",
 					PID:          81002,
-					Created:      "dead-boot-token",
+					Created:      testDeadBootToken(),
 					AttemptStart: tOld,
 					SpanID:       "1111111111111111",
 					Phase:        "running",
@@ -3013,7 +3080,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 				Active: &RecoveryLease{
 					BootID:         "boot-stale-sup-1",
 					PID:            81003,
-					Created:        "dead-boot-token",
+					Created:        testDeadBootToken(),
 					AttemptStart:   tOld,
 					SpanID:         "1111111111111111",
 					Phase:          "running",
@@ -3030,7 +3097,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 				LastEnded: &RecoveryLease{
 					BootID:        "boot-stale-sup-1",
 					PID:           81004,
-					Created:       "dead-boot-token",
+					Created:       testDeadBootToken(),
 					AttemptStart:  tOld,
 					SpanID:        "1111111111111111",
 					Phase:         "running",
@@ -3048,7 +3115,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 				LastEnded: &RecoveryLease{
 					BootID:        "boot-stale-sup-1",
 					PID:           81005,
-					Created:       "dead-boot-token",
+					Created:       testDeadBootToken(),
 					AttemptStart:  tOld,
 					SpanID:        "1111111111111111",
 					Phase:         "running",
@@ -3080,7 +3147,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 				Active: &RecoveryLease{
 					BootID:       "boot-stale-sup-1",
 					PID:          81008,
-					Created:      "dead-boot-token",
+					Created:      testDeadBootToken(),
 					AttemptStart: tOld,
 					SpanID:       "1111111111111111",
 					Phase:        "running",
@@ -3103,7 +3170,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			Active: &RecoveryLease{
 				BootID:       "boot-stale-sup-1",
 				PID:          82001,
-				Created:      "dead-boot-token",
+				Created:      testDeadBootToken(),
 				AttemptStart: tOld,
 				Phase:        "running",
 				Round:        1,
@@ -3118,7 +3185,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			Active: &RecoveryLease{
 				BootID:       "boot-stale-sup-1",
 				PID:          82002,
-				Created:      "dead-boot-token",
+				Created:      testDeadBootToken(),
 				AttemptStart: tOld,
 				Phase:        "running",
 				Round:        1,
@@ -3133,7 +3200,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			Active: &RecoveryLease{
 				BootID:       "boot-stale-sup-1",
 				PID:          82003,
-				Created:      "dead-boot-token",
+				Created:      testDeadBootToken(),
 				AttemptStart: tOld,
 				Phase:        "running",
 				Round:        1,
@@ -3148,7 +3215,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			Active: &RecoveryLease{
 				BootID:       "boot-stale-sup-1",
 				PID:          82004,
-				Created:      "dead-boot-token",
+				Created:      testDeadBootToken(),
 				AttemptStart: tOld,
 				Phase:        "waiting",
 				Round:        0,
@@ -3163,7 +3230,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			LastEnded: &RecoveryLease{
 				BootID:        "boot-stale-sup-1",
 				PID:           82005,
-				Created:       "dead-boot-token",
+				Created:       testDeadBootToken(),
 				AttemptStart:  tOld,
 				Phase:         "running",
 				Round:         1,
@@ -3180,7 +3247,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			LastEnded: &RecoveryLease{
 				BootID:        "boot-stale-sup-1",
 				PID:           82006,
-				Created:       "dead-boot-token",
+				Created:       testDeadBootToken(),
 				AttemptStart:  tOld,
 				Phase:         "running",
 				Round:         1,
@@ -3195,7 +3262,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			LastEnded: &RecoveryLease{
 				BootID:        "boot-stale-sup-1",
 				PID:           82007,
-				Created:       "dead-boot-token",
+				Created:       testDeadBootToken(),
 				AttemptStart:  tOld,
 				Phase:         "running",
 				Round:         1,
@@ -3229,7 +3296,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			Active: &RecoveryLease{
 				BootID:         "boot-stale-sup-1",
 				PID:            83001,
-				Created:        "dead-boot-token",
+				Created:        testDeadBootToken(),
 				AttemptStart:   tNew,
 				SpanID:         "3333333333333333",
 				Phase:          "running",
@@ -3243,7 +3310,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			Active: &RecoveryLease{
 				BootID:         "boot-stale-sup-1",
 				PID:            83002,
-				Created:        "dead-boot-token",
+				Created:        testDeadBootToken(),
 				AttemptStart:   tNew,
 				Phase:          "running",
 				Round:          1,
@@ -3259,7 +3326,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			Active: &RecoveryLease{
 				BootID:       "boot-stale-sup-1",
 				PID:          83003,
-				Created:      "dead-boot-token",
+				Created:      testDeadBootToken(),
 				AttemptStart: tNew,
 				SpanID:       "4444444444444444",
 				Phase:        "running",
@@ -3272,7 +3339,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 			Active: &RecoveryLease{
 				BootID:       "boot-stale-sup-1",
 				PID:          83004,
-				Created:      "dead-boot-token",
+				Created:      testDeadBootToken(),
 				AttemptStart: tNew,
 				Phase:        "running",
 				Round:        2,
@@ -3381,7 +3448,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 		_ = saveRecoveryRecord(preWDir, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "hold-pos-pre-worker", Status: "active", FirstSeenAt: tNew,
 			Active: &RecoveryLease{
-				BootID: "boot-hold-sup-1", PID: 84001, Created: "dead-boot-token",
+				BootID: "boot-hold-sup-1", PID: 84001, Created: testDeadBootToken(),
 				AttemptStart: tNew, SpanID: "1111111111111111", Phase: "running", UpdatedAt: tNew, EnrolledLegacy: true,
 			},
 		})
@@ -3398,7 +3465,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 		_ = saveRecoveryRecord(preODir, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "hold-pos-pre-orch", Status: "active", FirstSeenAt: tNew,
 			Active: &RecoveryLease{
-				BootID: "boot-hold-sup-1", PID: 84002, Created: "dead-boot-token",
+				BootID: "boot-hold-sup-1", PID: 84002, Created: testDeadBootToken(),
 				AttemptStart: tNew, Phase: "running", Round: 1, UpdatedAt: tNew, EnrolledLegacy: true,
 			},
 		})
@@ -3414,7 +3481,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 		writeDeadSupervisorRecord(t, negWDir, 84003)
 		_ = saveRecoveryRecord(negWDir, &RecoveryRecord{
 			Kind: "run", Name: "hold-neg-stale-worker", Status: "active", FirstSeenAt: tOld,
-			Active: &RecoveryLease{BootID: "boot-hold-sup-1", PID: 84003, Created: "dead-boot-token", AttemptStart: tOld, SpanID: "old-span", Phase: "running", UpdatedAt: tOld},
+			Active: &RecoveryLease{BootID: "boot-hold-sup-1", PID: 84003, Created: testDeadBootToken(), AttemptStart: tOld, SpanID: "old-span", Phase: "running", UpdatedAt: tOld},
 		})
 
 		negOSpec := strings.Replace(orchestratorExample, "name: release-train", "name: hold-neg-stale-orch", 1)
@@ -3428,7 +3495,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 		writeDeadSupervisorRecord(t, negODir, 84004)
 		_ = saveRecoveryRecord(negODir, &RecoveryRecord{
 			Kind: "orch", Name: "hold-neg-stale-orch", Status: "active", FirstSeenAt: tOld,
-			Active: &RecoveryLease{BootID: "boot-hold-sup-1", PID: 84004, Created: "dead-boot-token", AttemptStart: tOld, Phase: "running", Round: 1, UpdatedAt: tOld},
+			Active: &RecoveryLease{BootID: "boot-hold-sup-1", PID: 84004, Created: testDeadBootToken(), AttemptStart: tOld, Phase: "running", Round: 1, UpdatedAt: tOld},
 		})
 
 		setBoot("boot-hold-sup-2")
@@ -3491,10 +3558,7 @@ func TestStaleSupervisorNeverBypassesRejectedLeaseOrAuthorizesNewerAttemptForWor
 func TestHeldAndDeferredEvidenceBindingRejectsReplacementsAcrossAllTransitions(t *testing.T) {
 	writeDeadSupWithToken := func(t *testing.T, dir string, pid int, token string) {
 		t.Helper()
-		raw := `{"pid":` + itoaTest(pid) + `,"created":"` + token + `"}` + "\n"
-		if err := os.WriteFile(filepath.Join(dir, "supervisor.json"), []byte(raw), 0600); err != nil {
-			t.Fatal(err)
-		}
+		writeDeadProcessFileWithToken(t, filepath.Join(dir, "supervisor.json"), pid, token)
 	}
 
 	makePreUpgradeWorker := func(t *testing.T, name string, start time.Time, pid int) string {
@@ -3507,7 +3571,7 @@ func TestHeldAndDeferredEvidenceBindingRejectsReplacementsAcrossAllTransitions(t
 		_ = saveRecoveryRecord(dir, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: name, Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: hostBootID(), PID: pid, Created: "dead-boot-token",
+				BootID: hostBootID(), PID: pid, Created: testDeadBootToken(),
 				AttemptStart: start, SpanID: m.SpanID, Phase: "running", UpdatedAt: start,
 				EnrolledLegacy: true,
 			},
@@ -3540,7 +3604,7 @@ func TestHeldAndDeferredEvidenceBindingRejectsReplacementsAcrossAllTransitions(t
 		_ = saveRecoveryRecord(dir, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: name, Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: hostBootID(), PID: pid, Created: "dead-boot-token",
+				BootID: hostBootID(), PID: pid, Created: testDeadBootToken(),
 				AttemptStart: start, SpanID: m.SpanID, Phase: phase, Round: round, UpdatedAt: start,
 			},
 		})
@@ -3569,7 +3633,7 @@ func TestHeldAndDeferredEvidenceBindingRejectsReplacementsAcrossAllTransitions(t
 		_ = saveRecoveryRecord(dir, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: name, Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: hostBootID(), PID: pid, Created: "dead-boot-token",
+				BootID: hostBootID(), PID: pid, Created: testDeadBootToken(),
 				AttemptStart: start, Phase: "running", Round: rounds, UpdatedAt: start,
 				EnrolledLegacy: preUpgrade,
 			},
@@ -3655,7 +3719,7 @@ func TestHeldAndDeferredEvidenceBindingRejectsReplacementsAcrossAllTransitions(t
 		_ = WriteJSON(filepath.Join(repRoundW, "schedule.json"), sched)
 
 		writeDeadSupervisorRecord(t, repSupPIDW, 99881)
-		writeDeadSupWithToken(t, repSupTokW, 91016, "different-kernel-start-token")
+		writeDeadSupWithToken(t, repSupTokW, 91016, testAltDeadBootToken())
 		_ = os.Remove(filepath.Join(repSupGoneW, "supervisor.json"))
 
 		st, _ := orchestratorState("hold-rep-pre-o-start")
@@ -3667,7 +3731,7 @@ func TestHeldAndDeferredEvidenceBindingRejectsReplacementsAcrossAllTransitions(t
 		_ = WriteJSON(filepath.Join(repRoundO, "state.json"), stRound)
 
 		writeDeadSupervisorRecord(t, repSupPIDO, 99882)
-		writeDeadSupWithToken(t, repSupTokO, 91020, "different-kernel-start-token")
+		writeDeadSupWithToken(t, repSupTokO, 91020, testAltDeadBootToken())
 		_ = os.Remove(filepath.Join(repSupGoneO, "supervisor.json"))
 
 		// Release hold -> ONLY the 4 unchanged controls may launch!
@@ -3806,12 +3870,12 @@ func TestHeldAndDeferredEvidenceBindingRejectsReplacementsAcrossAllTransitions(t
 		_ = readJSON(filepath.Join(disRepW, "meta.json"), &m)
 		m.SpanID = "9999eeee8888dddd"
 		_ = WriteJSON(filepath.Join(disRepW, "meta.json"), m)
-		writeDeadSupWithToken(t, disSupW, 93003, "tampered-sup-token")
+		writeDeadSupWithToken(t, disSupW, 93003, testAltDeadBootToken())
 
 		stDis, _ := orchestratorState("itemdis-rep-o")
 		stDis.Rounds = 4
 		_ = WriteJSON(filepath.Join(disRepO, "state.json"), stDis)
-		writeDeadSupWithToken(t, disSupO, 93006, "tampered-sup-token")
+		writeDeadSupWithToken(t, disSupO, 93006, testAltDeadBootToken())
 
 		for _, item := range []string{
 			"itemdis-ctrl-w", "itemdis-rep-w", "itemdis-sup-w",
@@ -3920,10 +3984,10 @@ func TestHeldAndDeferredEvidenceBindingRejectsReplacementsAcrossAllTransitions(t
 			SpanID:            "1111111111111111",
 			LeaseBootID:       "boot-rev8-def-3",
 			LeasePID:          96001,
-			LeaseCreated:      "dead-boot-token",
+			LeaseCreated:      testDeadBootToken(),
 			SupervisorPresent: true,
 			SupervisorPID:     96001,
-			SupervisorCreated: "dead-boot-token",
+			SupervisorCreated: testDeadBootToken(),
 		}
 		// Mutate supervisor.json alone right before recoverWorkerWithBoundLocked acquires locks.
 		writeDeadSupervisorRecord(t, raceWDir, 96999)
@@ -4135,7 +4199,7 @@ func TestMultiMoveDurabilityExhaustionPreservesBoundEvidenceAndOperatorReset(t *
 			_, _ = updateRecoveryRecord(wDir, func(rec *RecoveryRecord, _ bool) bool {
 				if rec.Active != nil {
 					rec.Active.PID = deadPID
-					rec.Active.Created = "dead-boot-token"
+					rec.Active.Created = testDeadBootToken()
 				}
 				return true
 			})
@@ -4143,7 +4207,7 @@ func TestMultiMoveDurabilityExhaustionPreservesBoundEvidenceAndOperatorReset(t *
 			_, _ = updateRecoveryRecord(oDir, func(rec *RecoveryRecord, _ bool) bool {
 				if rec.Active != nil {
 					rec.Active.PID = deadPID + 1
-					rec.Active.Created = "dead-boot-token"
+					rec.Active.Created = testDeadBootToken()
 				}
 				return true
 			})
@@ -4198,12 +4262,12 @@ func TestMultiMoveDurabilityExhaustionPreservesBoundEvidenceAndOperatorReset(t *
 		nowMove4 := t0.Add(60 * time.Minute)
 		writeDeadSupervisorRecord(t, wDir, 61040)
 		_, _ = updateRecoveryRecord(wDir, func(rec *RecoveryRecord, _ bool) bool {
-			rec.Active.PID, rec.Active.Created = 61040, "dead-boot-token"
+			rec.Active.PID, rec.Active.Created = 61040, testDeadBootToken()
 			return true
 		})
 		writeDeadSupervisorRecord(t, oDir, 61041)
 		_, _ = updateRecoveryRecord(oDir, func(rec *RecoveryRecord, _ bool) bool {
-			rec.Active.PID, rec.Active.Created = 61041, "dead-boot-token"
+			rec.Active.PID, rec.Active.Created = 61041, testDeadBootToken()
 			return true
 		})
 
@@ -4259,8 +4323,8 @@ func TestMultiMoveDurabilityExhaustionPreservesBoundEvidenceAndOperatorReset(t *
 			rec.Attempts, rec.Status = 3, "exhausted"
 			rec.Bound = &RecoveryEvidence{
 				Source: "active", InterruptionKey: "run-replaced-key", MetaStart: nowMove4, AttemptStart: nowMove4,
-				SpanID: "1111111111111111", LeaseBootID: hostBootID(), LeasePID: 424240, LeaseCreated: "dead-boot-token",
-				SupervisorPresent: true, SupervisorPID: 424240, SupervisorCreated: "dead-boot-token",
+				SpanID: "1111111111111111", LeaseBootID: hostBootID(), LeasePID: 424240, LeaseCreated: testDeadBootToken(),
+				SupervisorPresent: true, SupervisorPID: 424240, SupervisorCreated: testDeadBootToken(),
 			}
 			return true
 		})
@@ -4285,11 +4349,11 @@ func TestMultiMoveDurabilityExhaustionPreservesBoundEvidenceAndOperatorReset(t *
 		writeDeadSupervisorRecord(t, negReplacedODir, 61902)
 		_ = saveRecoveryRecord(negReplacedODir, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "move-neg-replaced-o", Status: "exhausted", Attempts: 3, FirstSeenAt: nowMove4,
-			Active: &RecoveryLease{BootID: "boot-move-3", PID: 61902, Created: "dead-boot-token", AttemptStart: nowMove4, Phase: "running", Round: 2, UpdatedAt: nowMove4},
+			Active: &RecoveryLease{BootID: "boot-move-3", PID: 61902, Created: testDeadBootToken(), AttemptStart: nowMove4, Phase: "running", Round: 2, UpdatedAt: nowMove4},
 			Bound: &RecoveryEvidence{
 				Source: "active", InterruptionKey: "orch-replaced-key", MetaStart: nowMove4, AttemptStart: nowMove4, Round: 2,
-				LeaseBootID: "boot-move-3", LeasePID: 61902, LeaseCreated: "dead-boot-token",
-				SupervisorPresent: true, SupervisorPID: 61902, SupervisorCreated: "dead-boot-token",
+				LeaseBootID: "boot-move-3", LeasePID: 61902, LeaseCreated: testDeadBootToken(),
+				SupervisorPresent: true, SupervisorPID: 61902, SupervisorCreated: testDeadBootToken(),
 			},
 		})
 		// Mutate supervisor.json ALONE after exhaustion!
@@ -4418,12 +4482,12 @@ func TestMultiMoveDurabilityExhaustionPreservesBoundEvidenceAndOperatorReset(t *
 		// Simulate Move 4 power cut!
 		writeDeadSupervisorRecord(t, wDir, 62001)
 		_, _ = updateRecoveryRecord(wDir, func(rec *RecoveryRecord, _ bool) bool {
-			rec.Active.PID, rec.Active.Created = 62001, "dead-boot-token"
+			rec.Active.PID, rec.Active.Created = 62001, testDeadBootToken()
 			return true
 		})
 		writeDeadSupervisorRecord(t, oDir, 62002)
 		_, _ = updateRecoveryRecord(oDir, func(rec *RecoveryRecord, _ bool) bool {
-			rec.Active.PID, rec.Active.Created = 62002, "dead-boot-token"
+			rec.Active.PID, rec.Active.Created = 62002, testDeadBootToken()
 			return true
 		})
 
@@ -4442,10 +4506,7 @@ func TestMultiMoveDurabilityExhaustionPreservesBoundEvidenceAndOperatorReset(t *
 func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator(t *testing.T) {
 	writeDeadSupToken := func(t *testing.T, dir string, pid int, tok string) {
 		t.Helper()
-		raw := `{"pid":` + itoaTest(pid) + `,"created":"` + tok + `"}` + "\n"
-		if err := os.WriteFile(filepath.Join(dir, "supervisor.json"), []byte(raw), 0600); err != nil {
-			t.Fatal(err)
-		}
+		writeDeadProcessFileWithToken(t, filepath.Join(dir, "supervisor.json"), pid, tok)
 	}
 
 	makeUncertainWorker := func(t *testing.T, name string, start time.Time, span string) string {
@@ -4589,7 +4650,7 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		_ = saveRecoveryRecord(posDeadActW, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "pos-dead-nosup-act-w", Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: "boot-rev9-live-1", PID: 918201, Created: "dead-boot-token",
+				BootID: "boot-rev9-live-1", PID: 918201, Created: testDeadBootToken(),
 				AttemptStart: start, SpanID: "1111111111111111", Phase: "running",
 				Interrupted: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
 			},
@@ -4599,7 +4660,7 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		_ = saveRecoveryRecord(posDeadActO, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "pos-dead-nosup-act-o", Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: "boot-rev9-live-1", PID: 918202, Created: "dead-boot-token",
+				BootID: "boot-rev9-live-1", PID: 918202, Created: testDeadBootToken(),
 				AttemptStart: start, Phase: "running", Round: 1,
 				Interrupted: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
 			},
@@ -4614,7 +4675,7 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		_ = saveRecoveryRecord(posDeadEndW, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "pos-dead-nosup-end-w", Status: "active", FirstSeenAt: start,
 			LastEnded: &RecoveryLease{
-				BootID: "boot-rev9-prior", PID: 918203, Created: "dead-boot-token",
+				BootID: "boot-rev9-prior", PID: 918203, Created: testDeadBootToken(),
 				AttemptStart: start, SpanID: "1111111111111111", Phase: "running",
 				ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
 			},
@@ -4624,7 +4685,7 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		_ = saveRecoveryRecord(posDeadEndO, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "pos-dead-nosup-end-o", Status: "active", FirstSeenAt: start,
 			LastEnded: &RecoveryLease{
-				BootID: "boot-rev9-prior", PID: 918204, Created: "dead-boot-token",
+				BootID: "boot-rev9-prior", PID: 918204, Created: testDeadBootToken(),
 				AttemptStart: start, Phase: "running", Round: 1,
 				ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
 			},
@@ -4726,13 +4787,13 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 			},
 			{
 				tag:      "pid-zero",
-				workerJS: `{"version":1,"kind":"run","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":0,"created":"dead-boot-token","attempt_start":` + ts + `,"span_id":"1111111111111111","phase":"running"}}`,
-				orchJS:   `{"version":1,"kind":"orch","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":0,"created":"dead-boot-token","attempt_start":` + ts + `,"phase":"running","round":1}}`,
+				workerJS: `{"version":1,"kind":"run","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":0,"created":"` + testDeadBootToken() + `","attempt_start":` + ts + `,"span_id":"1111111111111111","phase":"running"}}`,
+				orchJS:   `{"version":1,"kind":"orch","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":0,"created":"` + testDeadBootToken() + `","attempt_start":` + ts + `,"phase":"running","round":1}}`,
 			},
 			{
 				tag:      "pid-negative",
-				workerJS: `{"version":1,"kind":"run","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":-7,"created":"dead-boot-token","attempt_start":` + ts + `,"span_id":"1111111111111111","phase":"running"}}`,
-				orchJS:   `{"version":1,"kind":"orch","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":-7,"created":"dead-boot-token","attempt_start":` + ts + `,"phase":"running","round":1}}`,
+				workerJS: `{"version":1,"kind":"run","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":-7,"created":"` + testDeadBootToken() + `","attempt_start":` + ts + `,"span_id":"1111111111111111","phase":"running"}}`,
+				orchJS:   `{"version":1,"kind":"orch","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":-7,"created":"` + testDeadBootToken() + `","attempt_start":` + ts + `,"phase":"running","round":1}}`,
 			},
 			{
 				tag:      "missing-created",
@@ -4746,23 +4807,23 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 			},
 			{
 				tag:      "missing-boot-id",
-				workerJS: `{"version":1,"kind":"run","status":"active","active":{"pid":93005,"created":"dead-boot-token","attempt_start":` + ts + `,"span_id":"1111111111111111","phase":"running"}}`,
-				orchJS:   `{"version":1,"kind":"orch","status":"active","active":{"pid":93006,"created":"dead-boot-token","attempt_start":` + ts + `,"phase":"running","round":1}}`,
+				workerJS: `{"version":1,"kind":"run","status":"active","active":{"pid":93005,"created":"` + testDeadBootToken() + `","attempt_start":` + ts + `,"span_id":"1111111111111111","phase":"running"}}`,
+				orchJS:   `{"version":1,"kind":"orch","status":"active","active":{"pid":93006,"created":"` + testDeadBootToken() + `","attempt_start":` + ts + `,"phase":"running","round":1}}`,
 			},
 			{
 				tag:      "missing-attempt-start",
-				workerJS: `{"version":1,"kind":"run","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":93007,"created":"dead-boot-token","span_id":"1111111111111111","phase":"running"}}`,
-				orchJS:   `{"version":1,"kind":"orch","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":93008,"created":"dead-boot-token","phase":"running","round":1}}`,
+				workerJS: `{"version":1,"kind":"run","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":93007,"created":"` + testDeadBootToken() + `","span_id":"1111111111111111","phase":"running"}}`,
+				orchJS:   `{"version":1,"kind":"orch","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":93008,"created":"` + testDeadBootToken() + `","phase":"running","round":1}}`,
 			},
 			{
 				tag:      "interrupted-without-signal",
-				workerJS: `{"version":1,"kind":"run","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":93009,"created":"dead-boot-token","attempt_start":` + ts + `,"span_id":"1111111111111111","interrupted":true}}`,
-				orchJS:   `{"version":1,"kind":"orch","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":93010,"created":"dead-boot-token","attempt_start":` + ts + `,"round":1,"interrupted":true}}`,
+				workerJS: `{"version":1,"kind":"run","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":93009,"created":"` + testDeadBootToken() + `","attempt_start":` + ts + `,"span_id":"1111111111111111","interrupted":true}}`,
+				orchJS:   `{"version":1,"kind":"orch","status":"active","active":{"boot_id":"boot-rev9-part-1","pid":93010,"created":"` + testDeadBootToken() + `","attempt_start":` + ts + `,"round":1,"interrupted":true}}`,
 			},
 			{
 				tag:      "child-signaled-without-signal",
-				workerJS: `{"version":1,"kind":"run","status":"active","last_ended":{"boot_id":"boot-rev9-part-1","pid":93011,"created":"dead-boot-token","attempt_start":` + ts + `,"span_id":"1111111111111111","child_signaled":true,"updated_at":` + ts + `}}`,
-				orchJS:   `{"version":1,"kind":"orch","status":"active","last_ended":{"boot_id":"boot-rev9-part-1","pid":93012,"created":"dead-boot-token","attempt_start":` + ts + `,"round":1,"child_signaled":true,"updated_at":` + ts + `}}`,
+				workerJS: `{"version":1,"kind":"run","status":"active","last_ended":{"boot_id":"boot-rev9-part-1","pid":93011,"created":"` + testDeadBootToken() + `","attempt_start":` + ts + `,"span_id":"1111111111111111","child_signaled":true,"updated_at":` + ts + `}}`,
+				orchJS:   `{"version":1,"kind":"orch","status":"active","last_ended":{"boot_id":"boot-rev9-part-1","pid":93012,"created":"` + testDeadBootToken() + `","attempt_start":` + ts + `,"round":1,"child_signaled":true,"updated_at":` + ts + `}}`,
 			},
 			{
 				tag:      "pending-launch-without-active",
@@ -4804,7 +4865,7 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		writeDeadSupervisorRecord(t, malLaunchW, 93201)
 		_ = saveRecoveryRecord(malLaunchW, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "neg-mallaunch-w", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-part-1", PID: 93201, Created: "dead-boot-token", AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-part-1", PID: 93201, Created: testDeadBootToken(), AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start},
 		})
 		_ = os.WriteFile(filepath.Join(malLaunchW, supervisorLaunchFile), []byte(`{"task":`), 0600)
 
@@ -4812,7 +4873,7 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		writeDeadSupervisorRecord(t, malLaunchO, 93202)
 		_ = saveRecoveryRecord(malLaunchO, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "neg-mallaunch-o", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-part-1", PID: 93202, Created: "dead-boot-token", AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-part-1", PID: 93202, Created: testDeadBootToken(), AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start},
 		})
 		_ = os.WriteFile(filepath.Join(malLaunchO, supervisorLaunchFile), []byte(`{"task":`), 0600)
 
@@ -4822,7 +4883,7 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		_ = saveRecoveryRecord(posCompW, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "pos-complete-lease-w", Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: "boot-rev9-part-1", PID: 93301, Created: "dead-boot-token",
+				BootID: "boot-rev9-part-1", PID: 93301, Created: testDeadBootToken(),
 				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
 			},
 		})
@@ -4832,7 +4893,7 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		_ = saveRecoveryRecord(posCompO, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "pos-complete-lease-o", Status: "active", FirstSeenAt: start,
 			Active: &RecoveryLease{
-				BootID: "boot-rev9-part-1", PID: 93302, Created: "dead-boot-token",
+				BootID: "boot-rev9-part-1", PID: 93302, Created: testDeadBootToken(),
 				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
 			},
 		})
@@ -4904,31 +4965,31 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 
 		// Negative 3: Stale/mismatched supervisor.json PID or Created token vs complete rec.Active.
 		misPIDW := makeUncertainWorker(t, "neg-mismatch-pid-w", start, "1111111111111111")
-		writeDeadSupToken(t, misPIDW, 94999, "dead-boot-token")
+		writeDeadSupToken(t, misPIDW, 94999, testDeadBootToken())
 		_ = saveRecoveryRecord(misPIDW, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "neg-mismatch-pid-w", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94011, Created: "dead-boot-token", AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94011, Created: testDeadBootToken(), AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start},
 		})
 
 		misTokW := makeUncertainWorker(t, "neg-mismatch-tok-w", start, "1111111111111111")
-		writeDeadSupToken(t, misTokW, 94012, "other-start-token")
+		writeDeadSupToken(t, misTokW, 94012, testAltDeadBootToken())
 		_ = saveRecoveryRecord(misTokW, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "neg-mismatch-tok-w", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94012, Created: "dead-boot-token", AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94012, Created: testDeadBootToken(), AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start},
 		})
 
 		misPIDO := makeRunningOrch(t, "neg-mismatch-pid-o", start, 1)
-		writeDeadSupToken(t, misPIDO, 94998, "dead-boot-token")
+		writeDeadSupToken(t, misPIDO, 94998, testDeadBootToken())
 		_ = saveRecoveryRecord(misPIDO, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "neg-mismatch-pid-o", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94013, Created: "dead-boot-token", AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94013, Created: testDeadBootToken(), AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start},
 		})
 
 		misTokO := makeRunningOrch(t, "neg-mismatch-tok-o", start, 1)
-		writeDeadSupToken(t, misTokO, 94014, "other-start-token")
+		writeDeadSupToken(t, misTokO, 94014, testAltDeadBootToken())
 		_ = saveRecoveryRecord(misTokO, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "neg-mismatch-tok-o", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94014, Created: "dead-boot-token", AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94014, Created: testDeadBootToken(), AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start},
 		})
 
 		// Negative 4: Missing/mismatched SpanID on worker lease and non-empty SpanID on orchestrator lease.
@@ -4936,21 +4997,21 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		writeDeadSupervisorRecord(t, emptyLeaseSpanW, 94021)
 		_ = saveRecoveryRecord(emptyLeaseSpanW, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "neg-empty-lease-span-w", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94021, Created: "dead-boot-token", AttemptStart: start, SpanID: "", Phase: "running", UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94021, Created: testDeadBootToken(), AttemptStart: start, SpanID: "", Phase: "running", UpdatedAt: start},
 		})
 
 		extraLeaseSpanW := makeUncertainWorker(t, "neg-extra-lease-span-w", start, "")
 		writeDeadSupervisorRecord(t, extraLeaseSpanW, 94022)
 		_ = saveRecoveryRecord(extraLeaseSpanW, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "neg-extra-lease-span-w", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94022, Created: "dead-boot-token", AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94022, Created: testDeadBootToken(), AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start},
 		})
 
 		nonEmptyOrchSpan := makeRunningOrch(t, "neg-orch-with-span", start, 1)
 		writeDeadSupervisorRecord(t, nonEmptyOrchSpan, 94023)
 		_ = saveRecoveryRecord(nonEmptyOrchSpan, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "neg-orch-with-span", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94023, Created: "dead-boot-token", AttemptStart: start, SpanID: "1111111111111111", Phase: "running", Round: 1, UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94023, Created: testDeadBootToken(), AttemptStart: start, SpanID: "1111111111111111", Phase: "running", Round: 1, UpdatedAt: start},
 		})
 
 		// Negative 5: Failed startup after commitRecoveryAttemptBeforeLaunch where supervisor.exited.json appears before recordRecoveryActive.
@@ -4985,12 +5046,12 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		}
 		writeDeadSupervisorRecord(t, posEnrolledW, 94101)
 		_, _ = updateRecoveryRecord(posEnrolledW, func(rec *RecoveryRecord, _ bool) bool {
-			rec.Active.PID, rec.Active.Created = 94101, "dead-boot-token"
+			rec.Active.PID, rec.Active.Created = 94101, testDeadBootToken()
 			return true
 		})
 		writeDeadSupervisorRecord(t, posEnrolledO, 94102)
 		_, _ = updateRecoveryRecord(posEnrolledO, func(rec *RecoveryRecord, _ bool) bool {
-			rec.Active.PID, rec.Active.Created = 94102, "dead-boot-token"
+			rec.Active.PID, rec.Active.Created = 94102, testDeadBootToken()
 			return true
 		})
 
@@ -4999,21 +5060,21 @@ func TestSupervisorEvidenceAndCompleteLeaseRulesEnforcedForWorkerAndOrchestrator
 		writeDeadSupervisorRecord(t, posSpanW, 94103)
 		_ = saveRecoveryRecord(posSpanW, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "pos-matching-span-w", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94103, Created: "dead-boot-token", AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94103, Created: testDeadBootToken(), AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start},
 		})
 
 		posEmptySpanW := makeUncertainWorker(t, "pos-matching-emptyspan-w", start, "")
 		writeDeadSupervisorRecord(t, posEmptySpanW, 94104)
 		_ = saveRecoveryRecord(posEmptySpanW, &RecoveryRecord{
 			Version: 1, Kind: "run", Name: "pos-matching-emptyspan-w", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94104, Created: "dead-boot-token", AttemptStart: start, SpanID: "", Phase: "running", UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94104, Created: testDeadBootToken(), AttemptStart: start, SpanID: "", Phase: "running", UpdatedAt: start},
 		})
 
 		posMatchO := makeRunningOrch(t, "pos-matching-lease-o", start, 1)
 		writeDeadSupervisorRecord(t, posMatchO, 94105)
 		_ = saveRecoveryRecord(posMatchO, &RecoveryRecord{
 			Version: 1, Kind: "orch", Name: "pos-matching-lease-o", Status: "active", FirstSeenAt: start,
-			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94105, Created: "dead-boot-token", AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start},
+			Active: &RecoveryLease{BootID: "boot-rev9-old-1", PID: 94105, Created: testDeadBootToken(), AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start},
 		})
 
 		setBoot("boot-rev9-old-2")
@@ -5133,6 +5194,602 @@ func TestWindowsRecoverySupervisorEvidenceAndCompleteLease(t *testing.T) {
 	}
 	setNow(start.Add(5 * time.Minute))
 	if rep2, err := SweepRecovery(context.Background()); err != nil || rep2.Recovered != 0 || len(launched) != 1 {
+		t.Fatalf("second sweep duplicated recovery: err=%v rep=%+v launched=%v", err, rep2, launched)
+	}
+}
+
+func TestLiveIdentityConflictMalformedTokenAndCrossBootPIDReuse(t *testing.T) {
+	t.Run("per_platform_created_token_validation_fail_closed", func(t *testing.T) {
+		selfPID, selfCreated, err := currentProcessIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if selfPID <= 0 || !validProcessCreatedToken(selfCreated) {
+			t.Fatalf("host OS token %q for pid %d rejected by validProcessCreatedToken", selfCreated, selfPID)
+		}
+		if inspectProcessIdentity(selfPID, selfCreated) != processRecordLiveNow {
+			t.Fatalf("host OS live identity (%d, %q) not recognized as live", selfPID, selfCreated)
+		}
+
+		universalBad := []string{
+			"",
+			" ",
+			"!",
+			"?",
+			"0",
+			"null",
+			"-1",
+			"+12345",
+			"012345",
+			"12345!",
+			"dead-boot-token",
+			"stale-token",
+			"99999999999999999999999999999",
+			" 12345",
+			"12345 ",
+			"12345\n",
+			" " + selfCreated,
+			selfCreated + " ",
+			selfCreated + "!",
+		}
+		for _, goos := range []string{"linux", "darwin", "windows"} {
+			for _, bad := range universalBad {
+				if validProcessCreatedTokenForGOOS(goos, bad) {
+					t.Fatalf("expected goos=%s to reject malformed token %q", goos, bad)
+				}
+			}
+		}
+
+		// Linux & Windows require positive canonical uint64 decimal tokens and reject macOS lstart strings.
+		for _, goos := range []string{"linux", "windows"} {
+			for _, good := range []string{"1", "17", "3733531", "134101920000000000", "18446744073709551615"} {
+				if !validProcessCreatedTokenForGOOS(goos, good) {
+					t.Fatalf("expected goos=%s to accept valid uint64 token %q", goos, good)
+				}
+			}
+			for _, wrongOS := range []string{
+				"Mon Dec 14 13:23:56 2026",
+				"Mon Dec  4 09:05:06 2026",
+				"Fri Jan  2 00:00:01 1970",
+			} {
+				if validProcessCreatedTokenForGOOS(goos, wrongOS) {
+					t.Fatalf("expected goos=%s to reject darwin lstart token %q", goos, wrongOS)
+				}
+			}
+		}
+
+		// Darwin / non-Linux Unix requires valid ps lstart timestamps and rejects bare integers or tampered strings.
+		for _, good := range []string{
+			"Mon Dec 14 13:23:56 2026",
+			"Mon Dec  4 09:05:06 2026",
+			"Fri Jan  2 00:00:01 1970",
+			"Mon Dec 14 01:23:56 PM 2026",
+			"Mon Dec 14 13:23:56 UTC 2026",
+		} {
+			if !validProcessCreatedTokenForGOOS("darwin", good) {
+				t.Fatalf("expected goos=darwin to accept valid lstart token %q", good)
+			}
+		}
+		for _, badDarwin := range []string{
+			"1",
+			"3733531",
+			"134101920000000000",
+			"stale-Mon Dec 14 13:23:56 2026",
+			"Mon Dec 14 13:23:56 2026!",
+			"Mon Foo 14 13:23:56 2026",
+			"Mon Dec 14 25:00:00 2026",
+			"Mon Dec 14 13:23:56 1969",
+			" Mon Dec 14 13:23:56 2026",
+			"Mon Dec 14 13:23:56 2026 ",
+		} {
+			if validProcessCreatedTokenForGOOS("darwin", badDarwin) {
+				t.Fatalf("expected goos=darwin to reject malformed token %q", badDarwin)
+			}
+		}
+
+		if inspectProcessIdentity(selfPID, "!") != processRecordMalformed {
+			t.Fatal("inspectProcessIdentity must classify '!' as processRecordMalformed, never processRecordDead")
+		}
+	})
+
+	t.Run("exact_TestReviewLiveConflict_plus_admission_bindings_process_files_rechecks_and_orphans", func(t *testing.T) {
+		setNow, setBoot := setupRecoveryEnv(t, "cap = 64\n")
+		setBoot("boot-conflict-current")
+		start := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+		now := start.Add(2 * time.Minute)
+		setNow(now)
+
+		selfPID, selfCreated, err := currentProcessIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadPID := 999991
+		for deadPID == selfPID || inspectProcessIdentity(deadPID, selfCreated) != processRecordDead {
+			deadPID++
+		}
+		reusedOldToken := testAltDeadBootToken()
+		if reusedOldToken == selfCreated {
+			reusedOldToken = testDeadBootToken()
+		}
+		wrongOSToken := "Mon Dec 14 13:23:56 2026"
+		if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+			wrongOSToken = "3733531"
+		}
+
+		makeWorkerNoSup := func(name string) string {
+			dir := createInterruptedWorkerFixture(t, name, start, true)
+			_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+			_ = os.Remove(filepath.Join(dir, "recovery.json"))
+			return dir
+		}
+		makeOrchNoSup := func(name string) string {
+			specText := strings.Replace(orchestratorExample, "name: release-train", "name: "+name, 1)
+			if _, err := ApplyOrchestrator(specText, false); err != nil {
+				t.Fatal(err)
+			}
+			dir := OrchestratorDir(name)
+			st, err := orchestratorState(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Start = start
+			st.Rounds = 1
+			st.State = "running"
+			st.Next = start.Add(20 * time.Minute)
+			if err := WriteJSON(filepath.Join(dir, "state.json"), st); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(filepath.Join(dir, "supervisor.json"))
+			_ = os.Remove(filepath.Join(dir, "recovery.json"))
+			return dir
+		}
+
+		// 1. Same-boot live (selfPID, selfCreated) with supervisor.json removed -> 0 launches.
+		sameLiveW := makeWorkerNoSup("neg-sameboot-live-w")
+		_ = saveRecoveryRecord(sameLiveW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-sameboot-live-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-current", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		sameLiveO := makeOrchNoSup("neg-sameboot-live-o")
+		_ = saveRecoveryRecord(sameLiveO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "neg-sameboot-live-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-current", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// 2. Malformed creation tokens ("!", wrong-OS token, whitespace-padded real token) on live selfPID
+		// with supervisor.json removed across Active, LastEnded, and Bound -> 0 launches!
+		for i, badTok := range []string{"!", wrongOSToken, " " + selfCreated, "dead-boot-token"} {
+			tag := itoaTest(i)
+			malActW := makeWorkerNoSup("neg-maltok-act-w-" + tag)
+			_ = saveRecoveryRecord(malActW, &RecoveryRecord{
+				Version: 1, Kind: "run", Name: "neg-maltok-act-w-" + tag, Status: "active", FirstSeenAt: start,
+				Active: &RecoveryLease{
+					BootID: "boot-conflict-current", PID: selfPID, Created: badTok,
+					AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+				},
+			})
+			malActO := makeOrchNoSup("neg-maltok-act-o-" + tag)
+			_ = saveRecoveryRecord(malActO, &RecoveryRecord{
+				Version: 1, Kind: "orch", Name: "neg-maltok-act-o-" + tag, Status: "active", FirstSeenAt: start,
+				Active: &RecoveryLease{
+					BootID: "boot-conflict-current", PID: selfPID, Created: badTok,
+					AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+				},
+			})
+			malEndW := makeWorkerNoSup("neg-maltok-end-w-" + tag)
+			_ = WriteJSON(filepath.Join(malEndW, "result.json"), Result{
+				Start: start, End: start.Add(time.Minute), ExitCode: 143, Branch: "d/neg-maltok-end-w-" + tag,
+				TraceID: "0123456789abcdef0123456789abcdef", SpanID: "1111111111111111",
+			})
+			_ = saveRecoveryRecord(malEndW, &RecoveryRecord{
+				Version: 1, Kind: "run", Name: "neg-maltok-end-w-" + tag, Status: "active", FirstSeenAt: start,
+				LastEnded: &RecoveryLease{
+					BootID: "boot-conflict-prior", PID: selfPID, Created: badTok,
+					AttemptStart: start, SpanID: "1111111111111111", Phase: "running",
+					ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
+				},
+			})
+			malEndO := makeOrchNoSup("neg-maltok-end-o-" + tag)
+			_ = saveRecoveryRecord(malEndO, &RecoveryRecord{
+				Version: 1, Kind: "orch", Name: "neg-maltok-end-o-" + tag, Status: "active", FirstSeenAt: start,
+				LastEnded: &RecoveryLease{
+					BootID: "boot-conflict-prior", PID: selfPID, Created: badTok,
+					AttemptStart: start, Phase: "running", Round: 1,
+					ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
+				},
+			})
+		}
+
+		// Malformed Bound token ("!") on valid dead Active lease -> 0 launches.
+		malBoundW := makeWorkerNoSup("neg-maltok-bound-w")
+		_ = saveRecoveryRecord(malBoundW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-maltok-bound-w", Status: "held", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+			Bound: &RecoveryEvidence{
+				Source: "active", InterruptionKey: "mal-bound-w", ObservedBootID: "boot-conflict-current", ObservedAt: now,
+				MetaStart: start, AttemptStart: start, SpanID: "1111111111111111",
+				LeaseBootID: "boot-conflict-prior", LeasePID: selfPID, LeaseCreated: "!",
+			},
+		})
+		malBoundO := makeOrchNoSup("neg-maltok-bound-o")
+		_ = saveRecoveryRecord(malBoundO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "neg-maltok-bound-o", Status: "held", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+			Bound: &RecoveryEvidence{
+				Source: "active", InterruptionKey: "mal-bound-o", ObservedBootID: "boot-conflict-current", ObservedAt: now,
+				MetaStart: start, AttemptStart: start, Round: 1,
+				LeaseBootID: "boot-conflict-prior", LeasePID: selfPID, LeaseCreated: "!",
+			},
+		})
+
+		// Malformed "!" token in process files (supervisor.json, admission.json, harness.json) on dead-lease items -> 0 launches!
+		malSupFileW := makeWorkerNoSup("neg-malsupfile-w")
+		_ = os.WriteFile(filepath.Join(malSupFileW, "supervisor.json"), []byte(`{"pid":`+itoaTest(selfPID)+`,"created":"!"}`+"\n"), 0600)
+		_ = saveRecoveryRecord(malSupFileW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-malsupfile-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		malSupFileO := makeOrchNoSup("neg-malsupfile-o")
+		_ = os.WriteFile(filepath.Join(malSupFileO, "supervisor.json"), []byte(`{"pid":`+itoaTest(selfPID)+`,"created":"!"}`+"\n"), 0600)
+		_ = saveRecoveryRecord(malSupFileO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "neg-malsupfile-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+		malAdmFileW := makeWorkerNoSup("neg-maladmfile-w")
+		_ = os.WriteFile(filepath.Join(malAdmFileW, "admission.json"), []byte(`{"pid":`+itoaTest(selfPID)+`,"created":"!"}`+"\n"), 0600)
+		_ = saveRecoveryRecord(malAdmFileW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-maladmfile-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		malHarFileW := makeWorkerNoSup("neg-malharfile-w")
+		writeDeadProcessFileWithToken(t, filepath.Join(malHarFileW, "supervisor.json"), deadPID, selfCreated)
+		_ = os.WriteFile(filepath.Join(malHarFileW, "harness.json"), []byte(`{"pid":`+itoaTest(selfPID)+`,"created":"!"}`+"\n"), 0600)
+		_ = saveRecoveryRecord(malHarFileW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-malharfile-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		malHarFileO := makeOrchNoSup("neg-malharfile-o")
+		writeDeadProcessFileWithToken(t, filepath.Join(malHarFileO, "supervisor.json"), deadPID, selfCreated)
+		_ = os.WriteFile(filepath.Join(malHarFileO, "harness.json"), []byte(`{"pid":`+itoaTest(selfPID)+`,"created":"!"}`+"\n"), 0600)
+		_ = saveRecoveryRecord(malHarFileO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "neg-malharfile-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// 3. Contradictory prior BootID with exact live (selfPID, selfCreated) and supervisor.json removed
+		// across Active, LastEnded, and Bound -> MUST block launch for BOTH worker and orchestrator!
+		wrongBootActW := makeWorkerNoSup("neg-wrongboot-act-w")
+		_ = saveRecoveryRecord(wrongBootActW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-wrongboot-act-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		wrongBootActO := makeOrchNoSup("neg-wrongboot-act-o")
+		_ = saveRecoveryRecord(wrongBootActO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "neg-wrongboot-act-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		wrongBootEndW := makeWorkerNoSup("neg-wrongboot-end-w")
+		_ = WriteJSON(filepath.Join(wrongBootEndW, "result.json"), Result{
+			Start: start, End: start.Add(time.Minute), ExitCode: 143, Branch: "d/neg-wrongboot-end-w",
+			TraceID: "0123456789abcdef0123456789abcdef", SpanID: "1111111111111111",
+		})
+		_ = saveRecoveryRecord(wrongBootEndW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-wrongboot-end-w", Status: "active", FirstSeenAt: start,
+			LastEnded: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running",
+				ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
+			},
+		})
+		wrongBootEndO := makeOrchNoSup("neg-wrongboot-end-o")
+		_ = saveRecoveryRecord(wrongBootEndO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "neg-wrongboot-end-o", Status: "active", FirstSeenAt: start,
+			LastEnded: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1,
+				ChildSignaled: true, Signal: "terminated", UpdatedAt: start.Add(time.Minute),
+			},
+		})
+
+		wrongBootBoundW := makeWorkerNoSup("neg-wrongboot-bound-w")
+		_ = saveRecoveryRecord(wrongBootBoundW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-wrongboot-bound-w", Status: "held", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+			Bound: &RecoveryEvidence{
+				Source: "active", InterruptionKey: "wb-bound-w", ObservedBootID: "boot-conflict-current", ObservedAt: now,
+				MetaStart: start, AttemptStart: start, SpanID: "1111111111111111",
+				LeaseBootID: "boot-conflict-prior", LeasePID: selfPID, LeaseCreated: selfCreated,
+			},
+		})
+		wrongBootBoundO := makeOrchNoSup("neg-wrongboot-bound-o")
+		_ = saveRecoveryRecord(wrongBootBoundO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "neg-wrongboot-bound-o", Status: "held", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+			Bound: &RecoveryEvidence{
+				Source: "active", InterruptionKey: "wb-bound-o", ObservedBootID: "boot-conflict-current", ObservedAt: now,
+				MetaStart: start, AttemptStart: start, Round: 1,
+				LeaseBootID: "boot-conflict-prior", LeasePID: selfPID, LeaseCreated: selfCreated,
+			},
+		})
+
+		// 4. Positive controls:
+		// (a) Verified dead PID with actual OS token (selfCreated) across boot, supervisor.json removed.
+		posDeadW := makeWorkerNoSup("pos-dead-ostok-w")
+		_ = saveRecoveryRecord(posDeadW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "pos-dead-ostok-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		posDeadO := makeOrchNoSup("pos-dead-ostok-o")
+		_ = saveRecoveryRecord(posDeadO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "pos-dead-ostok-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: deadPID, Created: selfCreated,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// (b) Genuine new-boot PID reuse: PID == selfPID (currently LIVE!) with a verifiably
+		// different valid platform token (reusedOldToken != selfCreated), both without supervisor.json
+		// and with matching dead supervisor.json!
+		posReuseNoSupW := makeWorkerNoSup("pos-reuse-nosup-w")
+		_ = saveRecoveryRecord(posReuseNoSupW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "pos-reuse-nosup-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: selfPID, Created: reusedOldToken,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		posReuseNoSupO := makeOrchNoSup("pos-reuse-nosup-o")
+		_ = saveRecoveryRecord(posReuseNoSupO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "pos-reuse-nosup-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: selfPID, Created: reusedOldToken,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		posReuseSupW := makeWorkerNoSup("pos-reuse-withsup-w")
+		writeDeadProcessFileWithToken(t, filepath.Join(posReuseSupW, "supervisor.json"), selfPID, reusedOldToken)
+		_ = saveRecoveryRecord(posReuseSupW, &RecoveryRecord{
+			Version: 1, Kind: "run", Name: "pos-reuse-withsup-w", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: selfPID, Created: reusedOldToken,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		})
+		posReuseSupO := makeOrchNoSup("pos-reuse-withsup-o")
+		writeDeadProcessFileWithToken(t, filepath.Join(posReuseSupO, "supervisor.json"), selfPID, reusedOldToken)
+		_ = saveRecoveryRecord(posReuseSupO, &RecoveryRecord{
+			Version: 1, Kind: "orch", Name: "pos-reuse-withsup-o", Status: "active", FirstSeenAt: start,
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: selfPID, Created: reusedOldToken,
+				AttemptStart: start, Phase: "running", Round: 1, UpdatedAt: start,
+			},
+		})
+
+		// Attach live harness.json AFTER all ApplyOrchestrator calls so we also prove
+		// reapOrphanedHarness and SweepQueue never touch harness.json on conflicting/malformed items.
+		_ = writeProcessRecord(filepath.Join(wrongBootActW, "harness.json"), selfPID)
+		_ = writeProcessRecord(filepath.Join(wrongBootActO, "harness.json"), selfPID)
+
+		var workerLaunches, orchLaunches []string
+		runLauncher = func(d, name string) error {
+			workerLaunches = append(workerLaunches, name)
+			return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+		}
+		recoveryOrchestratorLauncher = func(name string) error {
+			orchLaunches = append(orchLaunches, name)
+			return writeProcessRecord(filepath.Join(OrchestratorDir(name), "supervisor.json"), os.Getpid())
+		}
+
+		// Verify direct recoverWorkerLocked launch recheck & reapOrphanedHarness also refuse wrong-boot live collision and malformed tokens.
+		policy, err := recoveryPolicy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, negW := range []struct {
+			name string
+			dir  string
+		}{
+			{"neg-wrongboot-act-w", wrongBootActW},
+			{"neg-wrongboot-end-w", wrongBootEndW},
+			{"neg-wrongboot-bound-w", wrongBootBoundW},
+			{"neg-maltok-act-w-0", filepath.Join(Root(), "neg-maltok-act-w-0")},
+			{"neg-maladmfile-w", malAdmFileW},
+			{"neg-malsupfile-w", malSupFileW},
+		} {
+			if out, lerr := recoverWorkerLocked(negW.name, negW.dir, "direct-recheck", "boot-conflict-current", false, policy, now); lerr != nil || out.skippedReason == "" || len(workerLaunches) != 0 {
+				t.Fatalf("recoverWorkerLocked must refuse %s, got out=%+v err=%v launches=%v", negW.name, out, lerr, workerLaunches)
+			}
+		}
+		if reaped, rerr := reapOrphanedHarness(context.Background(), wrongBootActW, &RecoveryLease{
+			BootID: "boot-conflict-prior", PID: selfPID, Created: selfCreated,
+			AttemptStart: start, SpanID: "1111111111111111",
+		}, "boot-conflict-current"); reaped || rerr == nil {
+			t.Fatalf("reapOrphanedHarness must refuse wrong-boot live collision, got reaped=%v err=%v", reaped, rerr)
+		}
+
+		// Verify ControlItemRecovery treats wrong-boot live collision as blocked (not healthy live).
+		if ctl := inspectItemForControl(wrongBootActW, "run", "neg-wrongboot-act-w", RecoveryRecord{
+			Version: 1, Kind: "run", Name: "neg-wrongboot-act-w",
+			Active: &RecoveryLease{
+				BootID: "boot-conflict-prior", PID: selfPID, Created: selfCreated,
+				AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+			},
+		}, true, "boot-conflict-current", now); ctl.isLive || !ctl.blockedProcessRecord {
+			t.Fatalf("inspectItemForControl must classify wrong-boot live collision as blocked, got %+v", ctl)
+		}
+
+		// Verify SweepDiedRuns sends zero false died notices for wrong-boot live collision or malformed records.
+		if err := sweepDiedRuns(context.Background(), start.Add(-time.Minute), func(context.Context, []string, Meta, Result) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		falseDied := 0
+		if err := sweepDiedRuns(context.Background(), now, func(_ context.Context, _ []string, m Meta, _ Result) error {
+			if strings.HasPrefix(m.Name, "neg-") {
+				falseDied++
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if falseDied != 0 {
+			t.Fatalf("SweepDiedRuns sent %d false notices for live-conflict/malformed runs", falseDied)
+		}
+
+		// Sweep 1: ONLY the 6 genuine dead / PID-reused controls recover!
+		rep1, err := SweepRecovery(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantW := "pos-dead-ostok-w,pos-reuse-nosup-w,pos-reuse-withsup-w"
+		wantO := "pos-dead-ostok-o,pos-reuse-nosup-o,pos-reuse-withsup-o"
+		if rep1.Recovered != 6 ||
+			strings.Join(workerLaunches, ",") != wantW ||
+			strings.Join(orchLaunches, ",") != wantO {
+			t.Fatalf("expected ONLY dead & genuine PID-reuse controls (%s / %s), got rep=%+v w=%v o=%v",
+				wantW, wantO, rep1, workerLaunches, orchLaunches)
+		}
+
+		// Live harness.json and active leases on wrong-boot live-collision items stayed untouched!
+		for _, d := range []string{wrongBootActW, wrongBootActO} {
+			if !exists(filepath.Join(d, "harness.json")) {
+				t.Fatalf("harness.json in %s was improperly removed", filepath.Base(d))
+			}
+			rec, ok := LoadRecoveryRecord(d)
+			if !ok || rec.Active == nil || rec.Active.PID != selfPID {
+				t.Fatalf("rec.Active in %s was clobbered: %+v", filepath.Base(d), rec)
+			}
+		}
+
+		// Sweep 2: zero additional launches.
+		setNow(now.Add(2 * time.Minute))
+		if rep2, err := SweepRecovery(context.Background()); err != nil || rep2.Recovered != 0 || len(workerLaunches) != 3 || len(orchLaunches) != 3 {
+			t.Fatalf("sweep 2 duplicated or launched conflicting item: err=%v rep=%+v w=%v o=%v",
+				err, rep2, workerLaunches, orchLaunches)
+		}
+	})
+}
+
+func TestWindowsRecoveryLiveIdentityConflictAndMalformedToken(t *testing.T) {
+	setNow, setBoot := setupRecoveryEnv(t, "cap = 16\n")
+	setBoot("boot-win-conflict-2")
+	start := time.Date(2026, 12, 14, 13, 15, 0, 0, time.UTC)
+	setNow(start.Add(2 * time.Minute))
+
+	selfPID, selfCreated, err := currentProcessIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPID := 999991
+	for deadPID == selfPID || inspectProcessIdentity(deadPID, selfCreated) != processRecordDead {
+		deadPID++
+	}
+	reusedOldToken := testAltDeadBootToken()
+	if reusedOldToken == selfCreated {
+		reusedOldToken = testDeadBootToken()
+	}
+
+	// 1. Malformed token "!" on live selfPID without supervisor.json -> 0 launches.
+	malW := createInterruptedWorkerFixture(t, "win-neg-maltok-w", start, true)
+	_ = os.Remove(filepath.Join(malW, "supervisor.json"))
+	_ = saveRecoveryRecord(malW, &RecoveryRecord{
+		Version: 1, Kind: "run", Name: "win-neg-maltok-w", Status: "active", FirstSeenAt: start,
+		Active: &RecoveryLease{
+			BootID: "boot-win-conflict-2", PID: selfPID, Created: "!",
+			AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+		},
+	})
+
+	// 2. Wrong/prior BootID on live (selfPID, selfCreated) without supervisor.json -> 0 launches.
+	wrongBootW := createInterruptedWorkerFixture(t, "win-neg-wrongboot-w", start, true)
+	_ = os.Remove(filepath.Join(wrongBootW, "supervisor.json"))
+	_ = saveRecoveryRecord(wrongBootW, &RecoveryRecord{
+		Version: 1, Kind: "run", Name: "win-neg-wrongboot-w", Status: "active", FirstSeenAt: start,
+		Active: &RecoveryLease{
+			BootID: "boot-win-conflict-1", PID: selfPID, Created: selfCreated,
+			AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+		},
+	})
+
+	// 3. Genuine PID reuse across boot (PID: selfPID, verifiably different valid token) + dead PID control -> both launch once!
+	posReuseW := createInterruptedWorkerFixture(t, "win-pos-reuse-w", start, true)
+	_ = os.Remove(filepath.Join(posReuseW, "supervisor.json"))
+	_ = saveRecoveryRecord(posReuseW, &RecoveryRecord{
+		Version: 1, Kind: "run", Name: "win-pos-reuse-w", Status: "active", FirstSeenAt: start,
+		Active: &RecoveryLease{
+			BootID: "boot-win-conflict-1", PID: selfPID, Created: reusedOldToken,
+			AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+		},
+	})
+	posDeadW := createInterruptedWorkerFixture(t, "win-pos-dead-w", start, true)
+	_ = os.Remove(filepath.Join(posDeadW, "supervisor.json"))
+	_ = saveRecoveryRecord(posDeadW, &RecoveryRecord{
+		Version: 1, Kind: "run", Name: "win-pos-dead-w", Status: "active", FirstSeenAt: start,
+		Active: &RecoveryLease{
+			BootID: "boot-win-conflict-1", PID: deadPID, Created: selfCreated,
+			AttemptStart: start, SpanID: "1111111111111111", Phase: "running", UpdatedAt: start,
+		},
+	})
+
+	var launched []string
+	runLauncher = func(d, name string) error {
+		launched = append(launched, name)
+		return writeProcessRecord(filepath.Join(d, "supervisor.json"), os.Getpid())
+	}
+
+	rep1, err := SweepRecovery(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep1.Recovered != 2 || strings.Join(launched, ",") != "win-pos-dead-w,win-pos-reuse-w" {
+		t.Fatalf("expected ONLY win-pos-dead-w and win-pos-reuse-w, got rep=%+v launched=%v", rep1, launched)
+	}
+	setNow(start.Add(5 * time.Minute))
+	if rep2, err := SweepRecovery(context.Background()); err != nil || rep2.Recovered != 0 || len(launched) != 2 {
 		t.Fatalf("second sweep duplicated recovery: err=%v rep=%+v launched=%v", err, rep2, launched)
 	}
 }

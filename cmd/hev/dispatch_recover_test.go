@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,15 @@ func TestDispatchRecoverCLIOperatorControlsAndViews(t *testing.T) {
 	}
 	orchDir := dispatch.OrchestratorDir("cli-orch")
 	orchStart := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
-	if err := os.WriteFile(filepath.Join(orchDir, "supervisor.json"), []byte(`{"pid":999993,"created":"dead-token"}`+"\n"), 0o600); err != nil {
+	deadTok := "18446744073709551001"
+	supCreatedJSON := `"` + deadTok + `"`
+	if runtime.GOOS == "windows" {
+		supCreatedJSON = deadTok
+	} else if runtime.GOOS != "linux" {
+		deadTok = "Fri Jan  2 00:00:01 1970"
+		supCreatedJSON = `"` + deadTok + `"`
+	}
+	if err := os.WriteFile(filepath.Join(orchDir, "supervisor.json"), []byte(`{"pid":999993,"created":`+supCreatedJSON+`}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	stateRaw := `{"name":"cli-orch","state":"running","goal":"Keep green","mode":"loop","start":` + mustJSONTime(t, orchStart) + `,"rounds":1}`
@@ -63,7 +72,7 @@ func TestDispatchRecoverCLIOperatorControlsAndViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	recRaw := `{"version":1,"kind":"orch","name":"cli-orch","status":"active","first_seen_at":` + mustJSONTime(t, orchStart) +
-		`,"active":{"boot_id":` + mustJSONString(t, initStatus.BootID) + `,"pid":999993,"created":"dead-token","attempt_start":` + mustJSONTime(t, orchStart) + `,"phase":"running","round":1,"updated_at":` + mustJSONTime(t, orchStart) + `}}`
+		`,"active":{"boot_id":` + mustJSONString(t, initStatus.BootID) + `,"pid":999993,"created":` + mustJSONString(t, deadTok) + `,"attempt_start":` + mustJSONTime(t, orchStart) + `,"phase":"running","round":1,"updated_at":` + mustJSONTime(t, orchStart) + `}}`
 	if err := os.WriteFile(filepath.Join(orchDir, "recovery.json"), []byte(recRaw+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

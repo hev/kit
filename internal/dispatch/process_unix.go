@@ -333,7 +333,6 @@ func currentProcessIdentity() (int, string, error) {
 }
 
 func inspectProcessIdentity(pid int, createdToken string) processRecordState {
-	createdToken = strings.TrimSpace(createdToken)
 	if pid <= 0 || !validProcessCreatedToken(createdToken) {
 		return processRecordMalformed
 	}
