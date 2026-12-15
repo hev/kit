@@ -1,4 +1,4 @@
-# LG14 development protocol v1
+# LG14 development protocol v2
 
 Frozen before implementation tuning. This branch prepares evaluation only; no
 system has been evaluated and no competitor advantage is established. Changes
@@ -51,13 +51,40 @@ UTF-8 corpus <=32,768 bytes/request, <=8,192 tokens using each pinned model's
 actual tokenizer, ingestion <=8,192 tokens and query+reader <=8,192 tokens,
 reader output <=512 tokens; no silent truncation. Exceeding any cap is a failure.
 Dates/cutoffs are in cases; no later information allowed. No model calls or paid
-spend authorized in this stage. External systems, tokenizer, embedding/reranker,
-reader and judge model revisions, prompts, decoding (temperature 0, seed 0 where
-supported), package/container SHAs, hardware and pricing snapshots must be
-recorded in a signed run manifest before tuning. They are UNAVAILABLE/unpinned
-here: execution of those comparison arms and QA is blocked, not defaulted to
-an arbitrary model. Recency is the only executable baseline here. Freeze final
-manifest hash with winner lock; configuration changes reopen development.
+spend authorized in this stage. `comparison.lock.json` now freezes generation,
+embedding, reranker and their exact tokenizer repository revisions, decoding,
+precision, CPU policy, budgets, and real upstream Hindsight revision. Model
+metadata pins were resolved through the public Hugging Face model API; weights
+were not downloaded or executed. This v2 configuration amendment precedes all
+tuning; development cases, expected vectors and scorer are unchanged.
+
+Use the generation pin for every arm's extraction/inference model where needed;
+use the embedding pin for every semantic index and the reranker pin for every
+reranking stage. Recency uses no model. Starter must expose and match these
+settings through the later merged-pilot adapter or be reported incompatible;
+never silently substitute pilot defaults. Explicit edges use only text-backed
+relations; inferred edges use the pinned generation model. All model calls,
+including Hindsight extraction/consolidation, count toward the same aggregate
+ingestion/query caps. Token accounting uses each stage's pinned tokenizer,
+including prompts and outputs; the generation tokenizer also measures the
+common serialized corpus. Embedding/reranker context overflow fails, rather
+than truncates or changes chunking. Rank ties use ascending occurrence position.
+
+Hindsight source is pinned to the real upstream checkout verified by preparation
+PR #497; its uv.lock digest is recorded. Preparation is not execution evidence.
+The small CPU model choice is a resource-bounded exploratory configuration, not
+a claim about recommended Hindsight quality. Compatibility with upstream prompts
+and local resource feasibility are unverified. Do not substitute larger models
+without a new protocol version. Reader and judge are explicitly DISABLED/null:
+this comparison is retrieval-only; QA remains unavailable.
+
+Execution still requires locally available matching weights, a hashed runtime
+package/container lock, exact adapter/arm implementations and prompts, and a
+hardware/zero-spend accounting attestation before tuning. Record those artifacts
+in a signed run manifest, or report the arm blocked. No remote inference or
+weight download is authorized by this lock. Freeze final manifest hash with
+winner lock; configuration changes reopen development. Recency is the only
+executable baseline in this branch.
 
 ## Scoring and claims
 
@@ -109,8 +136,8 @@ release aggregate results and custody attestation after scoring. An execution
 bug requires invalidating the entire final batch and a NEW independently authored
 sealed set after a new lock; never use final feedback to tune and rerun.
 This document is a custody PLAN, not proof of independence: independent staff,
-private store/ACLs, fresh authorship, disjointness checker, Hindsight revision,
-merged pilot, resource feasibility and all model pins remain unresolved gates.
+private store/ACLs, fresh authorship, disjointness checker,
+merged pilot, runtime compatibility and resource feasibility remain unresolved gates.
 No final cases or gold have been generated or stored by this work.
 
 ## Lock and interpretation

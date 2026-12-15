@@ -127,6 +127,18 @@ class DevelopmentInvariants(unittest.TestCase):
         conflict = next(c for c in CASES if c['id'] == 'conflicting-decisions')
         self.assertFalse(development_response(conflict, 'East', [0], [[0]])['abstention_correct'])
 
+    def test_comparison_lock(self):
+        config = json.loads((ROOT / 'comparison.lock.json').read_text())
+        for stage in ('generation', 'embedding', 'reranker'):
+            pin = config[stage]
+            self.assertRegex(pin['revision'], r'^[0-9a-f]{40}$')
+            self.assertEqual(pin['tokenizer_revision'], pin['revision'])
+        self.assertRegex(config['hindsight']['revision'], r'^[0-9a-f]{40}$')
+        self.assertIsNone(config['qa']['reader'])
+        self.assertIsNone(config['qa']['judge'])
+        self.assertEqual(config['budgets']['attempts'], 1)
+        self.assertEqual(config['budgets']['paid_spend_usd'], 0)
+
     def test_frozen_hashes(self):
         for line in (ROOT / 'SHA256SUMS').read_text().splitlines():
             digest, name = line.split('  ')
