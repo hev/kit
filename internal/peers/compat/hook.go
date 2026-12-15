@@ -174,11 +174,12 @@ func (p *P) runtime(args []string) int {
 	// This launch wires inbox-hook itself; `hev hook`'s peers-inbox handler
 	// steps aside so the inbox is not injected twice.
 	os.Setenv("PEERS_INBOX_HOOKED", "1")
-	// The hook is this executable's inbox-hook, so it cannot drift from the binder.
+	// Keep the binder pinned for inbox reads and ACKs, even across updates.
 	command := strings.Join(append(quoteAll(peersCommand()), "inbox-hook"), " ")
 	switch capability := registry.HooksFor(harness); {
 	case capability == nil:
 	case capability.Invocation == "config":
+		command = codexInboxCommand(exe, command)
 		// Invocation-only layer: no global settings mutation or trust bypass.
 		args = append([]string{"-c", `hooks.UserPromptSubmit=[{ hooks = [{ type = "command", command = ` + Dumps(command) + `, timeout = 20 }] }]`}, args...)
 	case capability.Invocation == "settings":
@@ -229,4 +230,28 @@ func quoteAll(words []string) []string {
 		out[i] = shlexQuote(w)
 	}
 	return out
+}
+
+// Codex hashes the literal command. Keep it stable across managed upgrades,
+// but run the exact binary pinned by this runtime, even after a link swap.
+// Restrict expansion to one version directory under the trusted absolute root.
+func codexInboxCommand(exe, fallback string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return fallback
+	}
+	// executable() resolves symlinks, including aliases such as /var on macOS.
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		return fallback
+	}
+	root := filepath.Join(home, ".hev", "versions")
+	version := filepath.Base(filepath.Dir(exe))
+	if version[0] < '0' || version[0] > '9' || filepath.Base(exe) != "hev" || filepath.Dir(filepath.Dir(exe)) != root {
+		return fallback
+	}
+	return `case "$PEERS_INBOX_BIN" in ` + shlexQuote(root) + `/*/*/hev) exit 1;; ` +
+		shlexQuote(root) + `/[0-9]*/hev) ` +
+		`(cd -P "${PEERS_INBOX_BIN%/*}" && [ "$PWD/hev" = "$PEERS_INBOX_BIN" ]) && ` +
+		`[ ! -L "$PEERS_INBOX_BIN" ] && exec "$PEERS_INBOX_BIN" ` + NativeCommand + ` inbox-hook;; *) exit 1;; esac`
 }

@@ -37,7 +37,7 @@ def main():
             childenv = dict(env)
             if pane:
                 childenv['TMUX_PANE'] = pane
-            result = subprocess.run(args, env=childenv, text=True, capture_output=True, check=True)
+            result = subprocess.run(args, env=childenv, text=True, capture_output=True, check=True, timeout=30)
             return result.stdout
 
         try:
@@ -49,6 +49,29 @@ def main():
             run([hev, 'peers', 'send', 'two', 'native message', '--from', 'one', '--id', 'native'])
             received = json.loads(run([str(bindir / 'peers'), 'inbox', '--pending', '--json'], panes['two']))
             assert [m['id'] for m in received['messages']] == ['native'], received
+            # A managed upgrade must preserve the Codex command while each
+            # launcher exports its own resolved binary to the harness.
+            capture = bindir / 'capture'
+            capture.write_text("""#!/usr/bin/env python3
+import json, os, sys
+assert sys.argv[1] == '-c'
+print(json.dumps([os.environ['PEERS_INBOX_BIN'], sys.argv[2]]))
+""")
+            capture.chmod(0o755)
+            env['PEERS_RUNTIME_LAUNCHER'] = str(capture)
+            link = bindir / 'hev'
+            commands = []
+            for version in ('0.9.0-edge.1111111', '0.9.0-edge.2222222'):
+                binary = home / '.hev/versions' / version / 'hev'
+                binary.parent.mkdir(parents=True)
+                shutil.copy2(hev, binary)
+                link.unlink(missing_ok=True)
+                link.symlink_to(binary)
+                pinned, command = json.loads(run([str(link), 'peers-native', 'runtime', 'codex'], panes['one']))
+                assert os.path.samefile(pinned, binary)
+                commands.append(command)
+            assert commands[0] == commands[1] and 'PEERS_INBOX_BIN' in commands[0]
+            del env['PEERS_RUNTIME_LAUNCHER']
             # Python must see the same incarnation and receipts as the native CLI.
             replay = json.loads(run(['python3', reference, 'inbox', '--pending', '--json'], panes['two']))
             assert [m['id'] for m in replay['messages']] == ['native'], replay
