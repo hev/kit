@@ -64,8 +64,11 @@ privileged supervisor. A temporary HOME or a worktree alone is insufficient.
 
 ## Public sources and task freeze
 
-Only source metadata and documentation were inspected. No target rows,
-trajectory bodies, gold patches or benchmark test scripts were loaded or run.
+The initial browser view of the public dataset page returned viewer task and
+gold-patch snippets into the privileged supervising session. No evaluated agent
+used them and no task was scored. This is supervisor contamination and a
+protocol deviation. Later API fetches were metadata/docs only; trajectory bodies
+and executable benchmark test scripts were not downloaded or run.
 
 | Source | Exact revision | Declared license / split |
 | --- | --- | --- |
@@ -146,3 +149,14 @@ command was not retried. Its follow-up JSON parser failed on empty output.
 The proposed payload contained sanitized preflight/public metadata and trusted
 order drafts, with no benchmark target/gold bodies or evaluated credentials.
 Receipts remain local dispatch artifacts, with the failure retained explicitly.
+
+## Supervisor contamination gate
+
+The initial public webpage viewer exposure described above means this worker
+cannot certify an untouched supervisor context. Freeze this checkpoint and do
+not start scored sessions or promote a candidate. Require fresh independent
+adversarial review via `hev review run` and an independent validator before
+resuming. They must audit source acquisition, task selection, scorer access,
+credential/storage routing and runtime parity, and use an unexposed supervising
+context for task preparation. Independent review was not launched under the
+unresolved route/harness gates. No experimental result exists to promote.

@@ -263,6 +263,10 @@
     {
       "id": "tasks",
       "detail": "Development task IDs, per-repo licenses, repo/history/cutoff/test/gold hashes not frozen. VibeMemBench test-only metadata cannot establish a development partition."
+    },
+    {
+      "id": "safety-review",
+      "detail": "Initial browser viewer returned task/gold snippets to privileged supervisor; default evidence packaging attempted hosted storage. Freeze checkpoint; independent adversarial review and validator must challenge source ingestion, isolation, storage and parity before resume."
     }
   ],
   "first_pair": {
@@ -287,5 +291,14 @@
     "backend_write_state": "unverified; no successful package ID returned",
     "receipts": "local dispatch artifacts only",
     "evaluated_payload_or_credentials_exposed": false
+  },
+  "source_inspection": {
+    "initial_browser_view": "VibeMemBench webpage returned viewer task and gold snippets into privileged supervisor context",
+    "protocol_deviation": true,
+    "evaluated_agents_exposed": 0,
+    "scored_tasks": 0,
+    "subsequent_api_fetches": "metadata and documentation only",
+    "resume_gate": "fresh independent adversarial review via hev review run and independent validator; unexposed supervisor for task preparation",
+    "independent_review": "not launched; blocked before evaluation"
   }
 }
