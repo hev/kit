@@ -1,16 +1,51 @@
 // Run against the Go wire fixture. No application JS build or runtime dependency.
 // NODE_PATH=<temporary playwright node_modules> node scripts/test-dashboard.cjs
-const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
+const day=(date,counts)=>({
+ day:date,spend:0,traces:Object.keys(counts).length,
+ models:Object.fromEntries(Object.entries(counts).map(([model,tokens])=>[model,{tokens,traces:1}]))
+});
+const history=day('2026-01-01',{'model-a':500,'model-b':400,'model-c':300,'model-d':200});
+const recent=[
+ day('2026-01-05',{'astra-high':60,'model-e':10}),
+ day('2026-01-12',{'vendor/astra-low':50,'model-f':20}),
+ day('2026-01-13',{'model-a':90,'model-e':5})
+];
+
+// The browser-free Stats harness supplies the production renderer in CI.
+exports.checkModelChart=render=>{
+ const daily=[history,...recent];
+ const series=render(daily);
+ assert.deepEqual(series.map(s=>s.name),['model-a','model-b','model-c','model-d','astra','other']);
+ assert.deepEqual(series.map(s=>s.color),['var(--c-out)','var(--c-in)','var(--c-cw)','var(--c-git)','var(--warn)','var(--c-cr)']);
+ assert.deepEqual(series[4].models,['astra-high','vendor/astra-low']);
+ assert.deepEqual(series[4].values,[0,60,50,0]);
+ assert.deepEqual(series[5].models,['model-f','model-e']);
+ assert.deepEqual(series[5].values,[0,10,20,5]);
+ assert.deepEqual(daily.map((_,i)=>series.reduce((sum,s)=>sum+s.values[i],0)),[1400,70,70,95]);
+
+ const alreadyTop=render([...daily,day('2026-01-14',{'model-b':100})]);
+ assert.deepEqual(alreadyTop.map(s=>s.name),['model-a','model-b','model-c','model-d','other']);
+ assert.equal(alreadyTop[4].color,'var(--c-cr)');
+ assert.deepEqual(render([history,day('2026-01-02',{nova:150}),...recent]).map(s=>s.name),
+   ['model-a','model-b','model-c','model-d','astra','other'],'ignore the fourth-most-recent date');
+ const quiet=render([history,day('2026-01-02',{nova:10}),...recent.map(d=>day(d.day,{nova:0,'':1}))]);
+ assert.equal(quiet[4].name,'other','no positive named recent leader');
+ const onlyFive=render([history,...recent.map(d=>day(d.day,{nova:40}))]);
+ assert.deepEqual(onlyFive.map(s=>s.name),['model-a','model-b','model-c','model-d','nova']);
+ console.log('PASS: recent model leader, family grouping, remainder and daily totals');
+};
+
 // Filters are layer-ui chips: open the field's picker, then toggle a value in it.
 const pickFilter=async(page,key,value)=>{
  const chip=page.locator(`.live-filter:has(> span:text-is("${key}"))`);
  if(await chip.getAttribute('aria-expanded')!=='true')await chip.click();
  await page.locator(`#filter-editor .vs-option[title='${JSON.stringify(value)}']`).click();
 };
-(async () => {
+if(require.main===module) (async () => {
+ const { chromium } = require('playwright');
  const browser=await chromium.launch({headless:true,timeout:30000});
  try {
   const page=await browser.newPage({viewport:{width:1440,height:1000}});
@@ -61,6 +96,21 @@ const pickFilter=async(page,key,value)=>{
   assert.equal(await page.locator('.wordmark').innerText(),'hev_ kit');assert.equal(await page.title(),'hev_ kit — traces');
   const screenshotDir=process.env.HEV_SCREENSHOT_DIR||os.tmpdir();fs.mkdirSync(screenshotDir,{recursive:true});
   await page.screenshot({path:screenshotDir+'/dashboard-wordmark.png',animations:'disabled'});
+  await page.route('**/api/stats?*',async route=>{
+   const response=await route.fetch();
+   await route.fulfill({response,json:{...await response.json(),daily:[history,...recent]}});
+  });
+  await page.reload();
+  const labels=tokens.locator('.lg span');
+  await labels.nth(5).waitFor();
+  assert.deepEqual(await labels.allTextContents(),['model-a','model-b','model-c','model-d','astra','other']);
+  for(const width of [1440,420]){
+   await page.setViewportSize({width,height:1000});
+   assert.ok(await tokens.locator('.lg').evaluate(l=>l.scrollWidth<=l.clientWidth &&
+    [...l.children].every(item=>item.getBoundingClientRect().bottom<=l.parentElement.getBoundingClientRect().bottom)),
+    'six model labels fit at '+width);
+  }
+  console.log('PASS: six model legend entries fit at desktop and narrow widths');
   assert.deepEqual(errors,[],'browser errors');
   console.log('PASS: hev_ kit wordmark/title; screenshot dashboard-wordmark.png; no browser errors');
  } finally { await browser.close(); }

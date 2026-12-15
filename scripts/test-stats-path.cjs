@@ -44,6 +44,12 @@ for(const [alias,days] of [['07d',7],['+7d',7],['030d',30],['+30d',30],['090d',9
  assert.deepEqual(Array.from(charts[0].series[0].values),[300]);
  assert.match(charts[0].opts.tip(0,0),/3 traces/);
  assert.equal(charts[0].series[1].name,'gemini-4-hydrogen');
+ require('./test-dashboard.cjs').checkModelChart(daily=>{
+  charts.length=0;
+  ctx.DATA.stats={...snapshot,daily};
+  ctx.statsView();
+  return structuredClone(charts[0].series);
+ });
  ctx.DATA.stats=structuredClone(snapshot);
  Object.defineProperty(ctx.DATA,'corpus',{value:[],writable:true,configurable:true});
  calls=[];ctx.currentView='v-traces';await ctx.refreshArchive('traces');assert.equal(calls.length,1);assert.match(calls[0],/^\/api\/sessions\?/);assert.match(calls[0],/include_stats=true/);assert.equal(ctx.DATA.stats.traces,1);
