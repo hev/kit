@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const receptionPrompt = "You are front of house. Run hev ask for Kit capabilities. Practice XP-style pairing across models. Use peers send, hev review run or a fresh-context hev dispatch on another model to question designs and review work within this workspace."
+const receptionPrompt = "You are front of house. Run hev ask for Kit capabilities. Use hev code search to locate workspace code, with --scope workspace across worktrees or --mode hybrid for semantic+lexical ranking. Practice XP-style pairing across models. Use peers send, hev review run or a fresh-context hev dispatch on another model to question designs and review work within this workspace."
 
 func init() {
 	rootCmd.AddCommand(&cobra.Command{Use: "pick-agent HARNESS [SESSION]", Hidden: true, Args: cobra.RangeArgs(1, 2), RunE: runPickerAgent})
