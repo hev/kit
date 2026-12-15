@@ -1,0 +1,119 @@
+{
+  "supersession": {
+    "ranking": [
+      0,
+      1
+    ],
+    "score": {
+      "complete@5": 1,
+      "complete@10": 1,
+      "ceiling": 1
+    }
+  },
+  "missing-proof": {
+    "ranking": [
+      0,
+      1
+    ],
+    "score": {
+      "complete@5": null,
+      "complete@10": null,
+      "ceiling": null
+    }
+  },
+  "stale-answer": {
+    "ranking": [
+      0,
+      1
+    ],
+    "score": {
+      "complete@5": 1,
+      "complete@10": 1,
+      "ceiling": 1
+    }
+  },
+  "wrong-commit": {
+    "ranking": [
+      0,
+      1
+    ],
+    "score": {
+      "complete@5": 1,
+      "complete@10": 1,
+      "ceiling": 1
+    }
+  },
+  "multi-hop": {
+    "ranking": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "score": {
+      "complete@5": 1,
+      "complete@10": 1,
+      "ceiling": 1
+    }
+  },
+  "single-hop": {
+    "ranking": [
+      0,
+      1
+    ],
+    "score": {
+      "complete@5": 1,
+      "complete@10": 1,
+      "ceiling": 1
+    }
+  },
+  "conflicting-decisions": {
+    "ranking": [
+      0,
+      1
+    ],
+    "score": {
+      "complete@5": null,
+      "complete@10": null,
+      "ceiling": null
+    }
+  },
+  "denied-evidence": {
+    "ranking": [
+      0,
+      1
+    ],
+    "score": {
+      "complete@5": null,
+      "complete@10": null,
+      "ceiling": null
+    }
+  },
+  "occurrences": {
+    "ranking": [
+      0,
+      1,
+      2
+    ],
+    "score": {
+      "complete@5": 1,
+      "complete@10": 1,
+      "ceiling": 1
+    }
+  },
+  "six-hop": {
+    "ranking": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "score": {
+      "complete@5": 0,
+      "complete@10": 1,
+      "ceiling": 1
+    }
+  }
+}
