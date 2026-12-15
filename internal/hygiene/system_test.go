@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hev/kit/internal/dispatch"
 )
 
 // Rule: system_helper must be a clean absolute path with no "..", whitespace
@@ -440,7 +442,9 @@ func (f *fakeSudo) exec(ctx context.Context, name string, args ...string) ([]byt
 func helperRunner(t *testing.T, f *fakeSudo) Runner {
 	home := t.TempDir()
 	return Runner{
-		Home:             home,
+		Home: home,
+		// Delegation tests must never compact the operator's real dispatch tree.
+		CompactRuns:      func(dispatch.CompactOptions) (dispatch.CompactReport, error) { return dispatch.CompactReport{}, nil },
 		TempDir:          t.TempDir(),
 		DispatchDir:      home,
 		OS:               "linux",
