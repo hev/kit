@@ -1,0 +1,283 @@
+{
+  "version": 1,
+  "track": "kit-real-agent-memory-v1",
+  "state": "blocked_before_first_pair",
+  "checkpoint_created_at": "2026-12-15T14:02:40.069060+00:00",
+  "source_commit": "b6c24b6bfae1a5adf7ad8cf09b1a2cc5e8aca8d2",
+  "evaluated_sessions_started": 0,
+  "new_paid_inference_spend_usd": 0,
+  "inference_requests": 0,
+  "reuse": {
+    "pr": "https://github.com/hev/kit/pull/495",
+    "head": "1ee5138e13488fe6b4d7d46d81e8eea01c9a9174",
+    "state": "OPEN",
+    "draft": true,
+    "merge_commit": null,
+    "capability": "retrieval_only_LongMemEval",
+    "coordination": "kit-2 request queued; no reply received at checkpoint"
+  },
+  "kit_installed": {
+    "release": "0.9.0-edge.d44c8f5",
+    "commit": "d44c8f5a98bfe7a8200dd5f79b4a567bf4f73ee8",
+    "vcs_modified": true,
+    "sha256": "518bb58f290794fd298f338073640ed8d56a7cbce383b7ad920cc700bc8ed41d"
+  },
+  "routes": [
+    {
+      "agent": "Neon",
+      "preferred": "native Kit explicit alias",
+      "native_alias": null,
+      "native_included_entitlement": "unverified",
+      "managed_harness": "agy",
+      "requested_alias": "gemini-4-neon-high",
+      "catalog": "advertised by agy models",
+      "resolved_served_id": null,
+      "version": "not reported by agy help",
+      "included_subscription": "quota advertised: Gemini weekly 57.5%, five-hour 98.6%; not served-ID proof",
+      "context_limit": null
+    },
+    {
+      "agent": "Sol",
+      "preferred": "native Kit explicit alias",
+      "native_alias": null,
+      "native_included_entitlement": "unverified",
+      "managed_harness": "codex",
+      "requested_alias": "gpt-6.1-sol",
+      "catalog": "present in local model cache fetched 2026-12-15T13:56:08.093295173Z",
+      "resolved_served_id": null,
+      "version": "0.177.3",
+      "included_subscription": "ChatGPT login; weekly remaining 80%",
+      "context_limit": 500000,
+      "context_limit_provenance": "local model cache, not runtime receipt"
+    },
+    {
+      "agent": "Opus",
+      "preferred": "native Kit explicit alias",
+      "native_alias": null,
+      "native_included_entitlement": "unverified",
+      "managed_harness": "claude",
+      "requested_alias": "opus",
+      "catalog": "exact Claude served version unverified",
+      "resolved_served_id": null,
+      "version": "2.1.321",
+      "included_subscription": "OAuth logged in; quota unavailable including explicit refresh; subscription type unknown",
+      "context_limit": null
+    }
+  ],
+  "reference_tool_surface": {
+    "commit": "b6c24b6bfae1a5adf7ad8cf09b1a2cc5e8aca8d2",
+    "schema_sha256": "1169c63e12fd9a2baf37807483eb091fc6402b4cb972e7309f00d80dd60be415",
+    "schema_file": "reference-tools.json in dispatch artifacts",
+    "names": [
+      "read_file",
+      "glob",
+      "grep",
+      "bash",
+      "edit_file",
+      "hev_dispatch",
+      "hev_peers",
+      "hev_steer",
+      "hev_board",
+      "hev_traces",
+      "hev_status",
+      "hev_cluster",
+      "hev_docs",
+      "show_image",
+      "web_search",
+      "image_gen"
+    ],
+    "scope": "source-only inventory; not a safe evaluation allowlist or runtime parity receipt",
+    "runtime_per_model_digests": null
+  },
+  "isolation": {
+    "probe": "lg14_base_snapshot_isolation_probe",
+    "attempts": 1,
+    "exit_code": 0,
+    "sandbox_id": "sbx-04874fa41e78598b",
+    "restore_ms": 407,
+    "network": "none",
+    "runtime_credentials_injected": false,
+    "host_paths_and_gold_canary_inaccessible": true,
+    "checked_credential_environment_absent": true,
+    "available_harnesses": [
+      "codex"
+    ],
+    "missing_harnesses": [
+      "agy",
+      "claude"
+    ],
+    "scope": "base snapshot only; not authenticated evaluation isolation or tool parity"
+  },
+  "task_freeze": {
+    "state": "not_frozen_no_outcomes",
+    "coding_id": null,
+    "conflict_id": null,
+    "task_sha256": null,
+    "repo_commit": null,
+    "repo_tree_sha256": null,
+    "history_sha256": null,
+    "cutoff": null,
+    "hidden_tests_sha256": null,
+    "gold_sha256": null,
+    "reason": "VibeMemBench advertises test only; exact approved development partition and reusable real-agent harness not supplied"
+  },
+  "budget": {
+    "status": "proposed_not_enforced_or_launched",
+    "maximum_sessions": 12,
+    "first_pair": [
+      "Sol/coding/disabled",
+      "Sol/coding/Starter"
+    ],
+    "remaining_sessions_max": 10,
+    "effort": "high, same within each model pair; verify all routes support it before freeze",
+    "session_wall_seconds": 600,
+    "session_model_requests_max": 24,
+    "session_input_tokens_max": 96000,
+    "session_output_tokens_max": 16000,
+    "context_input_tokens_max": 32000,
+    "total_session_wall_seconds_max": 7200,
+    "additional_paid_spend_usd_max": 0,
+    "on_missing_counter_or_cap_enforcement": "block before first pair"
+  },
+  "scoring_plan": {
+    "primary": "within-model paired pass@1; first result only; gains and regressions separately",
+    "coding": "all FAIL_TO_PASS and PASS_TO_PASS hidden checks; missing check or timeout is not a pass",
+    "conflict": "superseding revision correctness, complete cited evidence and abstention when proof is missing",
+    "secondary": [
+      "latency",
+      "turns",
+      "input/output/reasoning/cached tokens",
+      "tool failures",
+      "evidence completeness",
+      "citations",
+      "correct abstention"
+    ],
+    "no_retries_until_green": true,
+    "near_perfect_controls": "report ceiling; retain easy cases; predefined harder history-depth/conflict/distant-join strata require a later version before outcomes"
+  },
+  "sources": [
+    {
+      "kind": "huggingface_dataset",
+      "id": "Tongyi-ConvAI/VibeMemBench",
+      "revision": "11164976b4f920cdb0d0cd570ca572e49acea1e8",
+      "readme_sha256": "f94f3a086c19342c7555749d37bfa599324af7ea19eb9c88b3fb5cb3c7c1b920",
+      "declared_license": "apache-2.0",
+      "declared_configs": [
+        {
+          "config_name": "default",
+          "data_files": [
+            {
+              "split": "test",
+              "path": "test.parquet"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "huggingface_dataset",
+      "id": "ai-hyz/MemoryAgentBench",
+      "revision": "7ea066982b140a19337e17e60d45d4076e042faf",
+      "readme_sha256": "5a9fd0dc2fbab5beb081eae40f24964ad1e47da75b9a7a01f0007791845b1580",
+      "declared_license": "mit",
+      "declared_configs": [
+        {
+          "config_name": "default",
+          "data_files": [
+            {
+              "split": "Accurate_Retrieval",
+              "path": "data/Accurate_Retrieval-*"
+            },
+            {
+              "split": "Test_Time_Learning",
+              "path": "data/Test_Time_Learning-*"
+            },
+            {
+              "split": "Long_Range_Understanding",
+              "path": "data/Long_Range_Understanding-*"
+            },
+            {
+              "split": "Conflict_Resolution",
+              "path": "data/Conflict_Resolution-*"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "huggingface_dataset",
+      "id": "yixuantt/MultiHopRAG",
+      "revision": "71ac0d0bd1f951d2d6b70311f7d2ae404e1ffa82",
+      "readme_sha256": "f671db44cf1802f359451e466d82c68c5059d58451b8976ce8329b74d8b89001",
+      "declared_license": "odc-by",
+      "declared_configs": [
+        {
+          "config_name": "MultiHopRAG",
+          "data_files": "MultiHopRAG.json"
+        },
+        {
+          "config_name": "corpus",
+          "data_files": "corpus.json"
+        }
+      ]
+    },
+    {
+      "kind": "github_repo",
+      "id": "HUST-AI-HYZ/MemoryAgentBench",
+      "revision": "538026089d1a8a8eff05121d0db89b388f360eba",
+      "license_files": [
+        {
+          "path": "LICENSE",
+          "git_blob_sha": "8c00085921d0d8e099218007478e3af4546edf00"
+        }
+      ],
+      "declared_license": null,
+      "declared_configs": null
+    },
+    {
+      "kind": "github_repo",
+      "id": "yixuantt/MultiHop-RAG",
+      "revision": "c1c1287aa60a94acf9c4d20c891c9cd611a0f6e8",
+      "license_files": [],
+      "declared_license": null,
+      "declared_configs": null
+    }
+  ],
+  "blockers": [
+    {
+      "id": "harness",
+      "detail": "No exact merged real-agent Kit harness supplied; PR #495 is unmerged retrieval-only calibration. Reuse request pending kit-2; do not duplicate or mutate that work."
+    },
+    {
+      "id": "routes",
+      "detail": "Native included-subscription mappings and all actual served IDs unverified. Claude included quota unavailable. Do not substitute agy Opus for the ordered Claude-managed Opus route."
+    },
+    {
+      "id": "parity",
+      "detail": "No identical runtime tool schemas, prompt/context receipts or enforceable token/turn counters across native or managed routes. Native source tools include live coordination/network surfaces, which must not be exposed in evaluation."
+    },
+    {
+      "id": "sandbox",
+      "detail": "Credential-free base probe passes, but snapshot lacks agy/claude. Credential-brokered authenticated isolation, no hidden-gold access, no host mounts and fresh state across all routes remain unvalidated."
+    },
+    {
+      "id": "tasks",
+      "detail": "Development task IDs, per-repo licenses, repo/history/cutoff/test/gold hashes not frozen. VibeMemBench test-only metadata cannot establish a development partition."
+    }
+  ],
+  "first_pair": {
+    "state": "not_run",
+    "outputs": [],
+    "diffs": [],
+    "hidden_test_results": [],
+    "citations": [],
+    "abstention": null,
+    "validation": "not attempted because preflight gates are blocked"
+  },
+  "other_tracks": {
+    "controlled_Qwen_LongMemEval": "separate; unchanged; no pooled scores",
+    "hybrid_graph": "no matched runs; no benefit claim",
+    "Hindsight": "halted; dispatcher independent FAIL at 4f07128913e2e20f413ba0cefc04c9f1aad7b86c",
+    "semantic_extract": "untouched"
+  }
+}
