@@ -57,6 +57,11 @@ hev ask grep "order"     # rank topics by keyword
 hev ask cat dispatch     # read a topic by its exact name
 ```
 
+For explicitly configured private Layer graphs, `hev traces graph related SESSION`
+reads bounded cited paths and `hev traces graph sync --manifest FILE` syncs only
+selected metadata. See [opt-in trace graphs](docs/traces-graph.md) for setup and
+manifest examples.
+
 Use `hev COMMAND --help` for the flags in your build. On older builds
 without `hev ask`, start with `hev --help`.
 
