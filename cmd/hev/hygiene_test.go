@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -237,5 +238,81 @@ func TestHygieneCLISystemUnits(t *testing.T) {
 		if err == nil || strings.Contains(out, "NOPASSWD") {
 			t.Fatalf("--user %q accepted:\n%s", bad, out)
 		}
+	}
+}
+
+func TestHygieneCLITraceFlags(t *testing.T) {
+	home := setupHygieneCLIHome(t, "[hygiene]\nmin_free_gb = 0\nprune_traces = false\n")
+	saved := hygieneRunner
+	t.Cleanup(func() { hygieneRunner = saved })
+	hygieneRunner.Home = home
+	hygieneRunner.TempDir = t.TempDir()
+	hygieneRunner.DispatchDir = home
+	hygieneRunner.DiskFree = func(string) (uint64, error) { return 100 << 30, nil }
+	now := time.Now().UTC()
+	hygieneRunner.Now = func() time.Time { return now }
+	p := filepath.Join(home, ".codex/sessions/2020/01/01/rollout.jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("trace\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := now.Add(-10 * 24 * time.Hour)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(home, ".hev/index-state.json")
+	proof, _ := json.Marshal(map[string]any{"units": map[string]string{p: fmt.Sprintf("%d-%d", info.Size(), info.ModTime().UnixNano())}})
+	if err := os.WriteFile(statePath, proof, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"run", "--dry-run", "--json"}, {"run", "--prune-traces", "--dry-run", "--json"}, {"run", "--prune-traces", "--prune-traces-after", "7d", "--dry-run", "--json"}} {
+		out, err := runHygieneCLI(args...)
+		if err != nil {
+			t.Fatal(err, out)
+		}
+		var rep hygiene.Report
+		if err := json.Unmarshal([]byte(out), &rep); err != nil {
+			t.Fatal(err, out)
+		}
+		want := 0
+		if len(args) > 5 {
+			want = 1
+		}
+		if rep.Traces.Pruned != want {
+			t.Fatalf("%v: %+v", args, rep.Traces)
+		}
+		if strings.Contains(out, home) {
+			t.Fatal("home leaked", out)
+		}
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal("dry-run removed trace", err)
+	}
+	if _, err := os.Stat(hygiene.StatePath(home)); !os.IsNotExist(err) {
+		t.Fatal("dry-run wrote state", err)
+	}
+	after, _ := os.ReadFile(statePath)
+	if !bytes.Equal(proof, after) {
+		t.Fatal("index state changed")
+	}
+	for _, value := range []string{"23h", "secret-value", "0d"} {
+		out, err := runHygieneCLI("run", "--prune-traces-after", value, "--dry-run")
+		if err == nil || strings.Contains(out, value) || strings.Contains(out, home) {
+			t.Fatalf("bad age rejection: %s %v", out, err)
+		}
+	}
+	human, err := runHygieneCLI("run", "--prune-traces", "--prune-traces-after", "7d", "--dry-run")
+	if err != nil || !strings.Contains(human, "Trace pruning: enabled=true after=7d pruned=1") {
+		t.Fatal(human, err)
+	}
+	status, err := runHygieneCLI("status")
+	if err != nil || !strings.Contains(status, "Prune traces: false  After: 336h") || !strings.Contains(status, "Last trace cleanup:") {
+		t.Fatal(status, err)
 	}
 }

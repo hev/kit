@@ -23,7 +23,8 @@ func newHygieneCommand() *cobra.Command {
 		Short: "Run and inspect host disk-pressure and cache hygiene",
 	}
 
-	var dryRun, runJSON, runSystem bool
+	var dryRun, runJSON, runSystem, pruneTraces bool
+	var pruneTracesAfter string
 	runCmd := &cobra.Command{
 		Use:   "run",
 		Short: "Execute one bounded disk-hygiene pass",
@@ -32,12 +33,22 @@ func newHygieneCommand() *cobra.Command {
 			cmd.SilenceUsage = true
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return runHygienePass(ctx, cmd.OutOrStdout(), dryRun, runJSON, runSystem)
+			return runHygienePass(ctx, cmd.OutOrStdout(), dryRun, runJSON, runSystem, func(cfg *hygiene.Config) {
+				if pruneTraces {
+					cfg.PruneTraces = true
+				}
+				if cmd.Flags().Changed("prune-traces-after") {
+					cfg.PruneTracesAfter = pruneTracesAfter
+				}
+			})
 		},
 	}
 	runCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report planned hygiene actions without making changes")
 	runCmd.Flags().BoolVar(&runJSON, "json", false, "Print JSON")
 	runCmd.Flags().BoolVar(&runSystem, "system", false, "Run only the system/Docker pass (as root, from the systemd timer or the system helper)")
+
+	runCmd.Flags().BoolVar(&pruneTraces, "prune-traces", false, "Prune old, ingestion-verified harness traces")
+	runCmd.Flags().StringVar(&pruneTracesAfter, "prune-traces-after", "", "Minimum trace age (at least 24h; accepts days, e.g. 14d)")
 
 	var statusJSON, statusSystem bool
 	statusCmd := &cobra.Command{
@@ -76,9 +87,15 @@ func init() {
 	rootCmd.AddCommand(cmd)
 }
 
-func runHygienePass(ctx context.Context, out io.Writer, dryRun, asJSON, system bool) error {
+func runHygienePass(ctx context.Context, out io.Writer, dryRun, asJSON, system bool, overrides ...func(*hygiene.Config)) error {
 	cfg, err := hygiene.Load(daemon.DefaultConfigPath())
 	if err != nil {
+		return err
+	}
+	for _, override := range overrides {
+		override(&cfg)
+	}
+	if err := cfg.Validate(); err != nil {
 		return err
 	}
 	runner := hygieneRunner
@@ -125,6 +142,7 @@ func printHygieneUserActions(out io.Writer, rep hygiene.Report) {
 		pruneVerb = "Would prune"
 		evictVerb = "Could evict under continued pressure"
 	}
+	fmt.Fprintf(out, "Trace pruning: enabled=%t after=%s pruned=%d bytes=%d kept=%v\n", rep.Traces.Enabled, rep.Traces.After, rep.Traces.Pruned, rep.Traces.BytesFreed, rep.Traces.Kept)
 	fmt.Fprintf(out, "%s dispatch runs (%d): %s\n", compactVerb, len(rep.CompactedRuns), joinOrNone(rep.CompactedRuns))
 	fmt.Fprintf(out, "%s tmp dirs (%d): %s\n", pruneVerb, len(rep.PrunedTmpDirs), joinOrNone(rep.PrunedTmpDirs))
 	fmt.Fprintf(out, "%s workspace slots: %d\n", evictVerb, rep.EvictedSlots)
@@ -252,6 +270,8 @@ func runHygieneStatus(ctx context.Context, out io.Writer, asJSON, system bool) e
 		st.Config.Enabled, st.Config.Every, st.Config.MinFreeGBValue())
 	fmt.Fprintf(out, "Compact after: %s  Prune tmp after: %s  Thin APFS: %t\n",
 		st.Config.CompactAfter, st.Config.PruneTmpAfter, st.Config.ThinAPFSSnapshots != nil && *st.Config.ThinAPFSSnapshots)
+	fmt.Fprintf(out, "Prune traces: %t  After: %s\n", st.Config.PruneTraces, st.Config.PruneTracesAfter)
+	fmt.Fprintf(out, "Last trace cleanup: pruned=%d bytes=%d kept=%v\n", st.State.Traces.Pruned, st.State.Traces.BytesFreed, st.State.Traces.Kept)
 	fmt.Fprintf(out, "Current free: %s (under pressure: %t)\n",
 		formatBytes(st.CurrentFreeBytes), st.UnderPressure)
 	if st.State.LastRun == nil {
