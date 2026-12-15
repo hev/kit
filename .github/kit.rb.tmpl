@@ -15,6 +15,8 @@ class Kit < Formula
   test do
     # Use Formula[] for compatibility with older Homebrew releases.
     hev = Formula["hev/tap/hev"]
+    picker = Formula["hev/tap/hev-pick"]
+    assert_match "hev-pick", shell_output("#{picker.opt_bin}/hev-pick --version")
     assert_equal version.to_s, hev.version.to_s
     assert_equal version.to_s, shell_output("#{hev.opt_bin}/hev --version").strip
   end

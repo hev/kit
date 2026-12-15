@@ -43,6 +43,7 @@ MAIN_BRANCH = "main"
 EDGE_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)-edge\.([0-9a-f]{7,40})", re.ASCII)
 EDGE_TAG = re.compile(r"edge-((\d+)\.(\d+)\.\d+-edge\.[0-9a-f]{7,40})", re.ASCII)
 ASSET = re.compile(r"kit_(.+)_(darwin|linux|windows)_(amd64|arm64)\.(tar\.gz|zip)", re.ASCII)
+PICKER = re.compile(r"hev-pick_(.+)_(darwin|linux)_(amd64|arm64)\.tar\.gz", re.ASCII)
 FULL_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 IMAGE_REPO = "hevlayer/kit"
 EDGE_IMAGE_TAG = "edge"
@@ -221,7 +222,7 @@ def notes(version: str, train: str, commit: str) -> str:
 def publish(repo: str, dist: Path, version: str, commit: str, train: str) -> None:
     validate_branch(train)
     tag = f"edge-{version}"
-    files = sorted(str(p) for p in dist.iterdir() if ASSET.fullmatch(p.name) or p.name in ("checksums.txt", "manifest.json"))
+    files = sorted(str(p) for p in dist.iterdir() if ASSET.fullmatch(p.name) or PICKER.fullmatch(p.name) or p.name in ("checksums.txt", "manifest.json"))
     if not any(f.endswith("manifest.json") for f in files):
         raise EdgeError("dist has no manifest.json")
     exists = subprocess.run(["gh", "release", "view", tag, "--repo", repo, "--json", "isPrerelease,isDraft"],

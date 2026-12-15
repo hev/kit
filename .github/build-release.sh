@@ -19,7 +19,7 @@ mkdir -p "$DIST_DIR"
 DIST_DIR="$(cd "$DIST_DIR" && pwd)"
 # Remove only our generated outputs, preserving any other directory contents.
 rm -f "$DIST_DIR"/kit_*_darwin_*.tar.gz "$DIST_DIR"/kit_*_linux_*.tar.gz \
-    "$DIST_DIR"/kit_*_windows_*.zip "$DIST_DIR/checksums.txt"
+    "$DIST_DIR"/kit_*_windows_*.zip "$DIST_DIR"/hev-pick_*.tar.gz "$DIST_DIR/checksums.txt"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -35,13 +35,25 @@ for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/amd64; d
     if [[ "$os" == windows ]]; then
         (cd "$work" && zip -q "$DIST_DIR/kit_${VERSION}_${os}_${arch}.zip" "$binary")
     else
-        tar -czf "$DIST_DIR/kit_${VERSION}_${os}_${arch}.tar.gz" -C "$work" "$binary"
+        files=(hev)
+        if [[ -n "${PICKER_BUILDS:-}" ]]; then
+            cp "$PICKER_BUILDS/picker-${os}_$arch/hev-pick" "$work/hev-pick"
+            chmod 755 "$work/hev-pick"
+            files+=(hev-pick)
+            tar -czf "$DIST_DIR/hev-pick_${VERSION}_${os}_$arch.tar.gz" -C "$work" hev-pick
+        fi
+        tar -czf "$DIST_DIR/kit_${VERSION}_${os}_$arch.tar.gz" -C "$work" "${files[@]}"
     fi
     rm "$work/$binary"
 done
-if command -v sha256sum >/dev/null; then
-    (cd "$DIST_DIR" && sha256sum kit_"${VERSION}"_*.tar.gz kit_"${VERSION}"_*.zip > checksums.txt)
-else
-    (cd "$DIST_DIR" && shasum -a 256 kit_"${VERSION}"_*.tar.gz kit_"${VERSION}"_*.zip > checksums.txt)
+cd "$DIST_DIR"
+archives=(kit_"${VERSION}"_*.tar.gz kit_"${VERSION}"_*.zip)
+if [[ -n "${PICKER_BUILDS:-}" ]]; then
+    archives+=(hev-pick_"${VERSION}"_*.tar.gz)
 fi
-cat "$DIST_DIR/checksums.txt"
+if command -v sha256sum >/dev/null; then
+    sha256sum "${archives[@]}" > checksums.txt
+else
+    shasum -a 256 "${archives[@]}" > checksums.txt
+fi
+cat checksums.txt

@@ -506,3 +506,10 @@ func PRLearningClaudeAuth(ctx context.Context, w workspace.Selection) ([]string,
 	}
 	return env, values, nil
 }
+
+// ReceptionLaunch applies the same workspace profiles and subscriptions as
+// dispatch, inside the new pane so credentials never pass through tmux.
+func ReceptionLaunch(ctx context.Context, name, harness string, args []string) ([]string, []string, error) {
+	env, args, _, err := workspaceHarnessLaunch(name, ctx, "", harness, "hev pick", os.Environ(), args)
+	return env, args, err
+}

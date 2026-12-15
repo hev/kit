@@ -119,6 +119,9 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 			host, cwd, ws, activeModel, version.String(), cfg.ResolvedDocsURL(), cfg.DocsLLMsURL(), time.Now().UTC().Format(time.RFC3339))
 	}
 	system, err := composer.Compose()
+	if os.Getenv("HEV_PICK_RECEPTION") == "1" {
+		system += "\n" + receptionPrompt
+	}
 	if err != nil {
 		return err
 	}

@@ -18,6 +18,9 @@ env:
   GO_TEST_COUNT: "1"
 
 jobs:
+  picker:
+    uses: ./.github/workflows/picker-build.yml
+
   # Lint, build, shard coverage and the CLI acceptance scripts. One hev
   # binary is built here and reused by every script.
   go-checks:
@@ -117,6 +120,7 @@ jobs:
           python3 scripts/test-release-draft.py
           python3 scripts/test-release-check.py
           python3 scripts/test-edge-build.py
+          python3 scripts/test-picker-bundle.py
 
   # Race test shards. scripts/ci-shards.py owns the package lists, and
   # go-checks fails if a package is in no shard or in two, or if a shard is

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -177,7 +178,13 @@ func TestOnboardEOFTakesDefaults(t *testing.T) {
 }
 
 func TestOnboardPicker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("tmux picker is Unix only")
+	}
 	home, bin := onboardSandbox(t)
+	if out := onboard(t, "\n\n\n", false); !strings.Contains(out, "Next steps:") {
+		t.Fatal("missing binary should leave the next steps visible")
+	}
 	marker := filepath.Join(home, "picked")
 	if err := os.WriteFile(filepath.Join(bin, "hev-pick"), []byte("#!/bin/sh\n: > \""+marker+"\"\n"), 0o755); err != nil {
 		t.Fatal(err)
