@@ -7,11 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -27,14 +30,21 @@ const Repository = "hev/kit"
 type Source struct {
 	// API is the GitHub REST base for the repository.
 	API string
+	// Web is the GitHub HTML base for the repository, used as a fallback
+	// when the REST API is rate-limited (releases.atom and releases/latest).
+	Web string
 	// Download is the base of release asset downloads: <Download>/<tag>/<name>.
 	Download string
-	Client   *http.Client
+	// Token optionally returns a GitHub bearer token for API requests only.
+	// When nil, GITHUB_TOKEN or GH_TOKEN from the environment is used.
+	Token  func() string
+	Client *http.Client
 }
 
 // Official is the official repository's published builds.
 var Official = Source{
 	API:      "https://api.github.com/repos/" + Repository,
+	Web:      "https://github.com/" + Repository,
 	Download: "https://github.com/" + Repository + "/releases/download",
 }
 
@@ -99,14 +109,45 @@ func (s Source) client() *http.Client {
 	return &http.Client{Timeout: 10 * time.Minute}
 }
 
-func (s Source) get(ctx context.Context, url string, limit int64, w io.Writer) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (s Source) apiToken() string {
+	if s.Token != nil {
+		return strings.TrimSpace(s.Token())
+	}
+	if t := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); t != "" {
+		return t
+	}
+	return strings.TrimSpace(os.Getenv("GH_TOKEN"))
+}
+
+type httpStatusError struct {
+	URL    string
+	Status string
+	Code   int
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("GET %s: %s", e.URL, e.Status)
+}
+
+func isAPIFallbackStatus(err error) bool {
+	var se *httpStatusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	return se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden || se.Code == http.StatusTooManyRequests
+}
+
+func (s Source) get(ctx context.Context, rawURL string, limit int64, w io.Writer) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "hev-update")
-	if strings.HasPrefix(url, s.API) {
+	if s.API != "" && strings.HasPrefix(rawURL, s.API) {
 		req.Header.Set("Accept", "application/vnd.github+json")
+		if tok := s.apiToken(); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 	}
 	resp, err := s.client().Do(req)
 	if err != nil {
@@ -117,14 +158,14 @@ func (s Source) get(ctx context.Context, url string, limit int64, w io.Writer) e
 		return errNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: %s", url, resp.Status)
+		return &httpStatusError{URL: rawURL, Status: resp.Status, Code: resp.StatusCode}
 	}
 	n, err := io.Copy(w, io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return err
 	}
 	if n > limit {
-		return fmt.Errorf("GET %s: response larger than %d bytes", url, limit)
+		return fmt.Errorf("GET %s: response larger than %d bytes", rawURL, limit)
 	}
 	return nil
 }
@@ -236,12 +277,17 @@ type apiRelease struct {
 
 // Latest reads the newest build on a channel: the repository's latest
 // release, or the newest published edge build (highest X.Y.Z, then most
-// recently published).
+// recently published). When the GitHub REST API returns 401/403/429 (for
+// example, shared-IP unauthenticated rate limiting), it falls back to the
+// repository's public web release endpoints (releases/latest and releases.atom).
 func (s Source) Latest(ctx context.Context, channel string) (Build, error) {
 	switch channel {
 	case ChannelRelease:
 		raw, err := s.small(ctx, s.API+"/releases/latest")
 		if err != nil {
+			if isAPIFallbackStatus(err) && s.Web != "" {
+				return s.latestReleaseFromWeb(ctx)
+			}
 			return Build{}, fmt.Errorf("latest release: %w", err)
 		}
 		var r apiRelease
@@ -256,6 +302,9 @@ func (s Source) Latest(ctx context.Context, channel string) (Build, error) {
 	case ChannelEdge:
 		raw, err := s.small(ctx, s.API+"/releases?per_page=100")
 		if err != nil {
+			if isAPIFallbackStatus(err) && s.Web != "" {
+				return s.latestEdgeFromAtom(ctx)
+			}
 			return Build{}, fmt.Errorf("edge builds: %w", err)
 		}
 		var rs []apiRelease
@@ -284,6 +333,122 @@ func (s Source) Latest(ctx context.Context, channel string) (Build, error) {
 		return s.Find(ctx, bestV)
 	}
 	return Build{}, fmt.Errorf("unknown channel %q (want release or edge)", channel)
+}
+
+func (s Source) latestReleaseFromWeb(ctx context.Context) (Build, error) {
+	base := *s.client()
+	base.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	reqURL := strings.TrimRight(s.Web, "/") + "/releases/latest"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return Build{}, fmt.Errorf("latest release: %w", err)
+	}
+	req.Header.Set("User-Agent", "hev-update")
+	resp, err := base.Do(req)
+	if err != nil {
+		return Build{}, fmt.Errorf("latest release: %w", err)
+	}
+	defer resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 || loc == "" {
+		return Build{}, fmt.Errorf("latest release: GET %s: %s", reqURL, resp.Status)
+	}
+	u, err := url.Parse(loc)
+	if err != nil {
+		return Build{}, fmt.Errorf("latest release: invalid redirect %q", loc)
+	}
+	tag := path.Base(u.Path)
+	v := strings.TrimPrefix(tag, "v")
+	if !releaseVersion.MatchString(v) || tag != "v"+v {
+		return Build{}, fmt.Errorf("latest release %q is not a vX.Y.Z release", tag)
+	}
+	return s.Find(ctx, v)
+}
+
+type atomFeed struct {
+	Entries []atomEntry `xml:"entry"`
+}
+
+type atomEntry struct {
+	ID      string     `xml:"id"`
+	Updated string     `xml:"updated"`
+	Links   []atomLink `xml:"link"`
+}
+
+type atomLink struct {
+	Rel  string `xml:"rel,attr"`
+	Href string `xml:"href,attr"`
+}
+
+func (e atomEntry) tagName() string {
+	for _, l := range e.Links {
+		if l.Href == "" {
+			continue
+		}
+		if u, err := url.Parse(l.Href); err == nil {
+			if _, after, ok := strings.Cut(u.Path, "/releases/tag/"); ok && !strings.Contains(after, "/") {
+				return after
+			}
+		}
+	}
+	if i := strings.LastIndex(e.ID, "/"); i >= 0 && i+1 < len(e.ID) {
+		return e.ID[i+1:]
+	}
+	return ""
+}
+
+func (s Source) latestEdgeFromAtom(ctx context.Context) (Build, error) {
+	raw, err := s.small(ctx, strings.TrimRight(s.Web, "/")+"/releases.atom")
+	if err != nil {
+		return Build{}, fmt.Errorf("edge builds: %w", err)
+	}
+	var feed atomFeed
+	if err := xml.Unmarshal(raw, &feed); err != nil {
+		return Build{}, fmt.Errorf("edge builds: %w", err)
+	}
+	type candidate struct {
+		version string
+		updated time.Time
+		order   int
+	}
+	var cands []candidate
+	for i, e := range feed.Entries {
+		m := edgeTag.FindStringSubmatch(e.tagName())
+		if m == nil {
+			continue
+		}
+		updated, _ := time.Parse(time.RFC3339, strings.TrimSpace(e.Updated))
+		cands = append(cands, candidate{version: m[1], updated: updated, order: i})
+	}
+	if len(cands) == 0 {
+		return Build{}, fmt.Errorf("no edge build is published")
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if c, ok := Compare(cands[i].version, cands[j].version); ok && c != 0 {
+			return c > 0
+		}
+		if !cands[i].updated.Equal(cands[j].updated) {
+			return cands[i].updated.After(cands[j].updated)
+		}
+		return cands[i].order < cands[j].order
+	})
+	var lastErr error
+	for _, c := range cands {
+		b, err := s.Find(ctx, c.version)
+		if err == nil {
+			return b, nil
+		}
+		lastErr = err
+		if !strings.HasPrefix(err.Error(), "no published build ") {
+			return Build{}, err
+		}
+	}
+	if lastErr != nil {
+		return Build{}, fmt.Errorf("no edge build is published")
+	}
+	return Build{}, fmt.Errorf("no edge build is published")
 }
 
 func hasAsset(r *apiRelease, name string) bool {
