@@ -11,6 +11,9 @@
     "hindsight-api-slim/hindsight_api/api/http.py": "e207a7d651b0257d85ed5a38087d8c47c14ab135fdbcbb61c1fe72d85ba33993",
     "docker/docker-compose/local-llm/docker-compose.yaml": "311087cd17abf8cc0f9c22323c33ee7d69c66b55bd535e93e62f85211100ed47"
   },
-  "fixture_revision": "5dab217bbaaea998da2b12869df405dd0f750006",
-  "fixture_protocol_sha256": "e4364b34b17dc9bde07079f26a68b6ee27ec3c6cafa4af1630be931c454e760f"
+  "fixture_revision": "34afc5386161c49dc32e7fd5b74a9819ac290415",
+  "fixture_protocol_sha256": "afd0568128ba494e1f3b5d0f489e3fd1bd3d17970aa1bd07c0100162e1d47499",
+  "fixture_PROTOCOL_md_sha256": "afd0568128ba494e1f3b5d0f489e3fd1bd3d17970aa1bd07c0100162e1d47499",
+  "fixture_contract_py_sha256": "4e712c6459ec2a8a52476bdfbc2d2249e71b8455708a3e7359472abfde3c7fda",
+  "fixture_comparison_lock_json_sha256": "139c186b08846c822e20e787e395332e41dd0c3cdd91e8afcc9a1fa08c044ece"
 }
