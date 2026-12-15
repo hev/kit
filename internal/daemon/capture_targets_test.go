@@ -65,7 +65,7 @@ func startCaptureFixture(t *testing.T, cfg *Config, home string, resolve capture
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
-		done <- runCapture(ctx, cfg, home, primary, primaryErr, resolve, logger)
+		done <- new(daemonMetrics).runCapture(ctx, cfg, home, primary, primaryErr, resolve, logger)
 	}()
 	var once sync.Once
 	stop := func() {

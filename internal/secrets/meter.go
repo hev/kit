@@ -18,10 +18,13 @@ type MeterReading struct {
 }
 
 type meterState struct {
-	Account   string       `json:"account"`
-	AttemptAt time.Time    `json:"attempt_at"`
-	Flat      string       `json:"flat"`
-	Reading   MeterReading `json:"reading"`
+	// Only a successful local provider check on the designated host can set this.
+	// The ordinary Reading may also contain quota learned from a peer.
+	Designated *MeterReading `json:"designated,omitempty"`
+	Account    string        `json:"account"`
+	AttemptAt  time.Time     `json:"attempt_at"`
+	Flat       string        `json:"flat"`
+	Reading    MeterReading  `json:"reading"`
 }
 
 func meterPath() string { return filepath.Join(policyDir(), "meter.json") }
@@ -60,11 +63,15 @@ func (c *Cache) loadMeter() {
 		c.mu.Unlock()
 	}
 	m := readMeter()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.designatedMeter = nil
 	if m == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if m.Account != "" {
+		c.designatedMeter = m.Designated
+	}
 	if m.AttemptAt.After(c.quotaAt) {
 		c.quotaAt = m.AttemptAt
 	}
@@ -75,10 +82,19 @@ func (c *Cache) loadMeter() {
 	}
 }
 
-func (c *Cache) saveMeter() {
+func (c *Cache) saveMeter(observed *MeterReading, account string) {
+	policy, policyErr := hostPolicy()
 	c.mu.Lock()
 	m := meterState{Account: accountID(), AttemptAt: c.quotaAt, Flat: c.quotaFlat,
 		Reading: MeterReading{CheckedAt: c.quotaSuccessAt, Quota: append([]QuotaRow(nil), c.quota...)}}
+	if policyErr == nil && policy.MeterHost && m.Account == account && account != "" {
+		if observed != nil {
+			c.designatedMeter = observed
+		}
+		m.Designated = c.designatedMeter
+	} else {
+		c.designatedMeter = nil
+	}
 	c.mu.Unlock()
 	c.publishMeterReading(m.Reading)
 	b, err := json.Marshal(m)

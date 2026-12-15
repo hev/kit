@@ -27,11 +27,12 @@ type Drainer struct {
 	// and reports how many.
 	Requeue func(context.Context) (int, error)
 
-	kick chan struct{}
-	once sync.Once
-	mu   sync.Mutex
-	last DrainResult
-	err  error
+	kick   chan struct{}
+	once   sync.Once
+	mu     sync.Mutex
+	failed uint64
+	last   DrainResult
+	err    error
 }
 
 func (d *Drainer) init() {
@@ -45,6 +46,13 @@ func (d *Drainer) Kick() {
 	case d.kick <- struct{}{}:
 	default:
 	}
+}
+
+// FailedDrains counts unsuccessful drain attempts, excluding lock contention and shutdown.
+func (d *Drainer) FailedDrains() uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.failed
 }
 
 // Last is the most recent drain's result and error.
@@ -78,6 +86,9 @@ func (d *Drainer) Run(ctx context.Context) {
 		d.mu.Lock()
 		if !errors.Is(err, ErrDrainBusy) {
 			d.last, d.err = res, err
+			if err != nil {
+				d.failed++
+			}
 		}
 		d.mu.Unlock()
 		switch {
