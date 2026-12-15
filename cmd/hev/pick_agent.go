@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/dispatch"
+	"github.com/hev/kit/internal/foh"
 	"github.com/spf13/cobra"
 )
 
@@ -55,13 +56,17 @@ func runPickerAgent(cmd *cobra.Command, args []string) error {
 	harness := args[0]
 	binary := harness
 	var flags []string
+	prompt := receptionPrompt
+	if harness == "claude" || harness == "pi" || harness == "codex" || harness == "agy" {
+		prompt = pickerReceptionPrompt(cmd.Context())
+	}
 	switch harness {
 	case "claude", "pi":
-		flags = []string{"--append-system-prompt", receptionPrompt}
+		flags = []string{"--append-system-prompt", prompt}
 	case "codex":
-		flags = []string{"-c", "developer_instructions=" + strconv.Quote(receptionPrompt)}
+		flags = []string{"-c", "developer_instructions=" + strconv.Quote(prompt)}
 	case "agy":
-		flags = []string{receptionPrompt}
+		flags = []string{prompt}
 	case "hev":
 		binary, err = os.Executable()
 		if err != nil {
@@ -91,4 +96,13 @@ func runPickerAgent(cmd *cobra.Command, args []string) error {
 	child.Env = append(env, "HEV_PICK_RECEPTION=1")
 	child.Env = child.Environ()
 	return runSecretsChild(child)
+}
+
+// pickerReceptionPrompt always leaves reception usable, including without sign-in.
+func pickerReceptionPrompt(ctx context.Context) string {
+	cfg, err := foh.LoadConfig("")
+	if err != nil {
+		return receptionPrompt
+	}
+	return cfg.ReceptionPrompt(ctx, receptionPrompt)
 }

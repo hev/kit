@@ -120,7 +120,7 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 	}
 	system, err := composer.Compose()
 	if os.Getenv("HEV_PICK_RECEPTION") == "1" {
-		system += "\n" + receptionPrompt
+		system += "\n" + cfg.ReceptionPrompt(ctx, receptionPrompt)
 	}
 	if err != nil {
 		return err
