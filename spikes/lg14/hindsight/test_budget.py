@@ -55,3 +55,16 @@ class BudgetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'invalid'):
                 budget.reserve('embedding', count, 0, 'a')
         self.assertEqual(budget.used['calls'], 0)
+
+    def test_recorded_three_document_reservations_are_not_actual_usage(self):
+        budget = Budget(self.path)
+        budget.reserve('embedding', 3, 0, 'startup')
+        budget.phase = 'ingestion'
+        budget.reserve('generation', 3756, 512, 'doc0')
+        for payload in ('doc1', 'doc2'):
+            with self.assertRaisesRegex(ValueError, 'aggregate phase'):
+                budget.reserve('generation', 3757, 512, payload)
+        self.assertEqual(budget.used, {'calls': 2, 'inputs': 3759, 'outputs': 512})
+        self.assertEqual(budget.phase_tokens['ingestion'], 4268)
+        self.assertEqual(3756 + 512 + 3757 + 512, 8537)
+        self.assertEqual(3756 + 3757 + 3757 + 3 * 512, 12806)

@@ -214,3 +214,59 @@ Success must be predeclared as schema-valid real retain+recall with every input
 occurrence preserved within unchanged aggregate caps; rollback/stop on any
 schema/provenance/accounting failure. Remain halted pending independent review
 and validator; do not execute these proposals from this handoff.
+
+### Round074 offline safety rework (runtime remains halted)
+
+The independent FAIL at `4f07128913e2e20f413ba0cefc04c9f1aad7b86c`
+identified launcher watchdog, setup retry and empty-manifest defects. The launcher
+now starts an independent host timer before Docker launch, kills the uniquely
+named workload at expiry, bounds diagnostic commands by the same deadline and
+force removes before returning. Cleanup has a separate <=2s Docker control-plane
+bound; Docker daemon unresponsiveness remains an explicit cleanup failure, never
+success. The timer cannot guarantee kernel/daemon responsiveness. Missing exit
+status and failed removal fail closed. An atomic persistent admission marker and
+any prior pre-run/execution record prohibit setup retries even without a ledger.
+The marker is never automatically cleared. Both launcher and gateway validate
+all three pinned model entries, required artifacts, sizes and content hashes
+before any runtime import/load. No existing attempt is executed by these tests.
+
+Offline reproduction from repository root (standard library only):
+
+```sh
+python -m unittest discover -s spikes/lg14/hindsight -p 'test_*.py' -v
+python spikes/lg14/hindsight/diagnose.py
+```
+
+Competing hypotheses and falsifiers for independent adversarial review:
+
+* Decoder mismatch: the retained first generation reservation is followed by
+  `constrained JSON decoding unsupported by this greedy Transformers gateway`;
+  the executed gateway explicitly rejects upstream `response_format` schema
+  requests. No model generated malformed JSON: generation inference was zero.
+  Exact assembled request/schema was not captured, so full schema compatibility
+  is unproven. Offline challenge: recover the schema from pinned upstream source
+  and test its complete constraints against a proposed decoder without weights.
+  A decoder accepting only JSON syntax does not establish schema parity.
+* Reservation exhaustion independently persists if decoding is fixed. Document
+  0 counts 3756 prompt +512 reserved output =4268; document 1 counts 3757+512
+  =4269, cumulative 8537 (345 over 8192); document 2 also 4269, hypothetical
+  total 12806 (4614 over). All prompt counts are measured tokenizer counts of
+  refused requests, not model consumption. Prior estimates of assembled prompts
+  were not retained; estimate error cannot honestly be calculated. The small
+  source text/chunk limit is not an assembled-prompt token estimate.
+* Startup embedding used/reserved 3 input tokens. Actual generation input/output
+  was 0/0. After first refusal charged cumulative reservation remains calls=2,
+  input=3759, output=512; headroom is 30 calls/4433 input/1536 output and 3924
+  ingestion combined tokens. Documents 1/2 were denied without extra reservation.
+  These are arithmetic headrooms, not permission for further execution. Offline
+  falsifier: replay recorded counts through Budget (covered by test_budget).
+
+Minimal proposals only: add a schema decoder with complete pinned-schema support
+using unchanged float32 weights/tokenizer/greedy settings; separately investigate
+upstream-supported batching or removing redundant prompt material only if equal
+facts, occurrence identity and full extraction semantics can be proven offline.
+Do not drop documents, strip schema, refund failed reservations, change caps or
+switch models to obtain success. If full semantics cannot fit the existing budget,
+record setup/protocol incompatibility. Independent current-head validator and
+fresh adversarial diagnosis plus explicit owner authorization are required before
+any runtime resumption. No recall, ranking, p95 or performance conclusion exists.

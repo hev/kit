@@ -14,18 +14,13 @@ from budget import Budget
 
 
 def serve(root, output):
+    from model_manifest import validate
+    validate(root)  # Fail before runtime imports or weight loading.
     import torch
     from transformers import AutoTokenizer, AutoModel, AutoModelForCausalLM, AutoModelForSequenceClassification
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     torch.manual_seed(0)
-    manifest = json.loads((root / 'manifest.json').read_text())
-    if manifest['error']:
-        raise ValueError('incomplete model download')
-    for model in manifest['models']:
-        for name, info in model['files'].items():
-            if hashlib.sha256((root / model['kind'] / name).read_bytes()).hexdigest() != info['sha256']:
-                raise ValueError('model content hash mismatch')
     tokens = {k: AutoTokenizer.from_pretrained(root / k, local_files_only=True, trust_remote_code=False)
               for k in ('generation', 'embedding', 'reranker')}
     models = {'generation': AutoModelForCausalLM.from_pretrained(root / 'generation', local_files_only=True, dtype=torch.float32),

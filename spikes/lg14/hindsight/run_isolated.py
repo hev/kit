@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 import subprocess
 import time
+import threading
+
+from model_manifest import validate
 import uuid
 
 import runner
@@ -22,11 +25,17 @@ def run(runtime, checkout, output):
     remaining = min(180, 180 - spent)
     if remaining <= 0:
         raise ValueError('cumulative 180s runtime budget exhausted')
+    if any(runtime.glob('attempt-*/pre-run.json')) or any(runtime.glob('attempt-*/execution.json')) or (runtime / 'execution-admitted').exists():
+        raise ValueError('previous execution admission exists; no model/experiment retry in this runtime')
     if any(p.stat().st_size for p in runtime.glob('attempt-*/ledger.jsonl')):
         raise ValueError('previous model admission exists; no model/experiment retry in this runtime')
+    validate(runtime / 'models')
     for directory in (runtime, checkout, runner.ROOT.parents[2]):
         if not directory.stat().st_mode & 0o005 == 0o005:
             raise ValueError('rootless nonroot container needs public source/runtime directories readable and traversable')
+    # Atomic and persistent even after launch failure/crash; never auto-clear.
+    with (runtime / 'execution-admitted').open('x') as marker:
+        marker.write(str(output) + '\n')
     output.mkdir(exist_ok=False)
     # Rootless Docker maps its nonroot UID outside the host UID. Public output only.
     output.chmod(0o777)
@@ -61,31 +70,52 @@ def run(runtime, checkout, output):
     (output / 'pre-run.json').write_text(json.dumps(manifest, indent=2) + '\n')
     started = time.monotonic()
     created = False
+    deadline = started + remaining
+    def expire():
+        # Independent of blocked launch/inspect/log calls; stop workload first.
+        manifest['error'] = 'hard total watchdog expired; no retry'
+        try:
+            subprocess.run(['docker', 'kill', name], capture_output=True, timeout=2)
+        except Exception:
+            pass  # finally force-removes and records cleanup failure.
+    watchdog = threading.Timer(remaining, expire)
+    watchdog.start()
+    def left(cap):
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError('hard total watchdog expired; no retry')
+        return min(cap, seconds)
     try:
-        launch = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        launch = subprocess.run(command, capture_output=True, text=True, timeout=left(15))
         (output / 'launch-stderr.log').write_text(launch.stderr)
-        created = subprocess.run(['docker', 'inspect', name], capture_output=True, timeout=10).returncode == 0
+        created = subprocess.run(['docker', 'inspect', name], capture_output=True, timeout=left(10)).returncode == 0
         launch.check_returncode()
         try:
-            waited = subprocess.run(['docker', 'wait', name], capture_output=True, text=True, timeout=max(.01, remaining - (time.monotonic() - started)))
+            waited = subprocess.run(['docker', 'wait', name], capture_output=True, text=True, timeout=left(180))
             manifest['container_exit'] = int(waited.stdout.strip())
         except subprocess.TimeoutExpired:
-            manifest['error'] = 'hard total watchdog expired; no retry'
-        manifest['inspection'] = json.loads(subprocess.check_output(['docker', 'inspect', name], timeout=10))[0]
-        (output / 'container.log').write_bytes(subprocess.check_output(['docker', 'logs', name], stderr=subprocess.STDOUT, timeout=10))
+            expire()
+            raise TimeoutError('hard total watchdog expired; no retry')
+        manifest['inspection'] = json.loads(subprocess.check_output(['docker', 'inspect', name], timeout=left(10)))[0]
+        (output / 'container.log').write_bytes(subprocess.check_output(['docker', 'logs', name], stderr=subprocess.STDOUT, timeout=left(10)))
     except Exception as exc:
         manifest['error'] = f'{type(exc).__name__}: {exc}'
         if isinstance(exc, subprocess.CalledProcessError):
             manifest['launch_stderr'] = exc.stderr
     finally:
-        created = created or subprocess.run(['docker', 'inspect', name], capture_output=True, timeout=10).returncode == 0
-        if created:
-            subprocess.run(['docker', 'stop', '--time', '5', name], capture_output=True, timeout=10)
-            removed = subprocess.run(['docker', 'rm', name], capture_output=True, timeout=10)
+        # Force stop before diagnostics, including uncertain/failed detached launches.
+        # Cleanup has a separate 2s control-plane bound and never grants model time.
+        try:
+            removed = subprocess.run(['docker', 'rm', '--force', name], capture_output=True, timeout=2)
             manifest['removed'] = removed.returncode == 0
+        except Exception as exc:
+            manifest['removed'] = False
+            manifest['cleanup_error'] = str(exc)
+        watchdog.cancel()
+        watchdog.join()
         manifest['elapsed_seconds'] = time.monotonic() - started
         (output / 'execution.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    return 2 if manifest['error'] or manifest.get('container_exit') else 0
+    return 2 if manifest['error'] or manifest.get('container_exit') != 0 or not manifest.get('removed') else 0
 
 
 if __name__ == '__main__':
