@@ -20,6 +20,10 @@ func TestCodexInboxCommand(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
 		t.Fatal(err)
 	}
+	home, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const fallback = "pinned"
 	if codexInboxCommand(link, fallback) != fallback {
 		t.Fatal("changed unmanaged command")

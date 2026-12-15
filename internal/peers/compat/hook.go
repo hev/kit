@@ -240,6 +240,11 @@ func codexInboxCommand(exe, fallback string) string {
 	if err != nil || !filepath.IsAbs(home) {
 		return fallback
 	}
+	// executable() resolves symlinks, including aliases such as /var on macOS.
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		return fallback
+	}
 	root := filepath.Join(home, ".hev", "versions")
 	version := filepath.Base(filepath.Dir(exe))
 	if version[0] < '0' || version[0] > '9' || filepath.Base(exe) != "hev" || filepath.Dir(filepath.Dir(exe)) != root {
