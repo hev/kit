@@ -44,6 +44,7 @@ type Runner struct {
 
 // Report describes the outcome of a single hygiene pass.
 type Report struct {
+	Traces          TraceReport              `json:"traces"`
 	DryRun          bool                     `json:"dry_run"`
 	System          bool                     `json:"system,omitempty"`
 	Timestamp       time.Time                `json:"timestamp"`
@@ -200,6 +201,13 @@ func (r Runner) Run(ctx context.Context, cfg Config, dryRun bool) (Report, error
 		rep.BytesFreed += tmpRep.BytesFreed
 	}
 
+	if cfg.PruneTraces {
+		rep.Traces = pruneTraces(ctx, home, cfg.PruneTracesAfterDuration(), start, dryRun)
+		rep.BytesFreed += rep.Traces.BytesFreed
+	}
+	rep.Traces.Enabled = cfg.PruneTraces
+	rep.Traces.After = cfg.PruneTracesAfter
+
 	rep.APFS = r.thinAPFS(ctx, cfg, osName, freeBefore, underPressure, dryRun)
 	if rep.APFS.Error != "" {
 		rep.Errors = append(rep.Errors, rep.APFS.Error)
@@ -260,6 +268,7 @@ func (r Runner) Run(ctx context.Context, cfg Config, dryRun bool) (Report, error
 		}
 		s := State{
 			LastRun:         &start,
+			Traces:          rep.Traces,
 			LastDurationMS:  rep.DurationMS,
 			FreeBytesBefore: rep.FreeBytesBefore,
 			FreeBytesAfter:  rep.FreeBytesAfter,

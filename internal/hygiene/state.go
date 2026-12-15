@@ -11,19 +11,20 @@ import (
 )
 
 // State is the persisted summary stored in ~/.hev/hygiene/state.json.
-// It contains no secrets and no local filesystem paths.
+// It contains no secrets; trace samples use home-relative paths.
 type State struct {
-	LastRun         *time.Time `json:"last_run,omitempty"`
-	LastDurationMS  int64      `json:"last_duration_ms,omitempty"`
-	FreeBytesBefore uint64     `json:"free_bytes_before"`
-	FreeBytesAfter  uint64     `json:"free_bytes_after"`
-	BytesFreed      int64      `json:"bytes_freed"`
-	CompactedRuns   int        `json:"compacted_runs"`
-	PrunedTmpDirs   int        `json:"pruned_tmp_dirs"`
-	EvictedSlots    int        `json:"evicted_slots"`
-	APFSThinned     bool       `json:"apfs_thinned"`
-	UnderPressure   bool       `json:"under_pressure"`
-	LastError       string     `json:"last_error,omitempty"`
+	Traces          TraceReport `json:"traces"`
+	LastRun         *time.Time  `json:"last_run,omitempty"`
+	LastDurationMS  int64       `json:"last_duration_ms,omitempty"`
+	FreeBytesBefore uint64      `json:"free_bytes_before"`
+	FreeBytesAfter  uint64      `json:"free_bytes_after"`
+	BytesFreed      int64       `json:"bytes_freed"`
+	CompactedRuns   int         `json:"compacted_runs"`
+	PrunedTmpDirs   int         `json:"pruned_tmp_dirs"`
+	EvictedSlots    int         `json:"evicted_slots"`
+	APFSThinned     bool        `json:"apfs_thinned"`
+	UnderPressure   bool        `json:"under_pressure"`
+	LastError       string      `json:"last_error,omitempty"`
 }
 
 func stateDir(home string) string {

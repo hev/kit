@@ -8,6 +8,7 @@ import (
 	"path"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,8 @@ const (
 
 // Config holds the [hygiene] section of ~/.hev/config.toml.
 type Config struct {
+	PruneTraces       bool   `toml:"prune_traces" json:"prune_traces"`
+	PruneTracesAfter  string `toml:"prune_traces_after" json:"prune_traces_after"`
 	Enabled           bool   `toml:"enabled" json:"enabled"`
 	Every             string `toml:"every" json:"every"`
 	MinFreeGB         *int   `toml:"min_free_gb,omitempty" json:"min_free_gb"`
@@ -88,6 +91,7 @@ func DefaultConfig() Config {
 	thin := runtime.GOOS == "darwin"
 	return Config{
 		Enabled:           false,
+		PruneTracesAfter:  "336h",
 		Every:             "6h",
 		MinFreeGB:         &minFree,
 		CompactAfter:      "24h",
@@ -137,6 +141,12 @@ func Load(path string) (Config, error) {
 
 // Validate fills defaults for unset fields and validates all bounds.
 func (c *Config) Validate() error {
+	if c.PruneTracesAfter == "" {
+		c.PruneTracesAfter = "336h"
+	}
+	if d, err := traceDuration(c.PruneTracesAfter); err != nil || d < 24*time.Hour {
+		return errors.New("hygiene.prune_traces_after must be a duration of at least 24h (or days, e.g. 14d)")
+	}
 	if c.Every == "" {
 		c.Every = "6h"
 		c.every = DefaultEvery
@@ -307,4 +317,24 @@ func validDockerNames(names []string, limit int) bool {
 		}
 	}
 	return true
+}
+
+// traceDuration also accepts whole days, with overflow checked by ParseDuration.
+func traceDuration(value string) (time.Duration, error) {
+	if strings.HasSuffix(value, "d") {
+		days, err := strconv.ParseUint(strings.TrimSuffix(value, "d"), 10, 32)
+		if err != nil {
+			return 0, err
+		}
+		value = strconv.FormatUint(days*24, 10) + "h"
+	}
+	return time.ParseDuration(value)
+}
+
+func (c Config) PruneTracesAfterDuration() time.Duration {
+	d, err := traceDuration(c.PruneTracesAfter)
+	if err != nil || d < 24*time.Hour {
+		return 336 * time.Hour
+	}
+	return d
 }
