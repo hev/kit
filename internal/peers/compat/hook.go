@@ -232,18 +232,19 @@ func quoteAll(words []string) []string {
 	return out
 }
 
-// Codex hashes the literal command for trust. Use the stable Kit entry point
-// only when it names this exact executable. InboxContext still uses the
-// runtime's PEERS_INBOX_BIN, even if an update retargets the link mid-session.
+// Codex hashes the literal command. Keep it stable across managed upgrades,
+// but run the exact binary pinned by this runtime, even after a link swap.
+// Restrict expansion to one version directory under the trusted absolute root.
 func codexInboxCommand(exe, fallback string) string {
 	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) || filepath.Base(exe) != "hev" {
+	if err != nil || !filepath.IsAbs(home) {
 		return fallback
 	}
-	link := filepath.Join(home, ".local", "bin", "hev")
-	target, err := filepath.EvalSymlinks(link)
-	if err != nil || target != exe {
+	root := filepath.Join(home, ".hev", "versions")
+	version := filepath.Base(filepath.Dir(exe))
+	if version[0] < '0' || version[0] > '9' || filepath.Base(exe) != "hev" || filepath.Dir(filepath.Dir(exe)) != root {
 		return fallback
 	}
-	return shlexQuote(link) + " " + NativeCommand + " inbox-hook"
+	return `case "$PEERS_INBOX_BIN" in ` + shlexQuote(root) + `/*/*/hev) exit 1;; ` +
+		shlexQuote(root) + `/[0-9]*/hev) exec "$PEERS_INBOX_BIN" ` + NativeCommand + ` inbox-hook;; *) exit 1;; esac`
 }
