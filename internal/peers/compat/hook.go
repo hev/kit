@@ -174,11 +174,12 @@ func (p *P) runtime(args []string) int {
 	// This launch wires inbox-hook itself; `hev hook`'s peers-inbox handler
 	// steps aside so the inbox is not injected twice.
 	os.Setenv("PEERS_INBOX_HOOKED", "1")
-	// The hook is this executable's inbox-hook, so it cannot drift from the binder.
+	// Keep the binder pinned for inbox reads and ACKs, even across updates.
 	command := strings.Join(append(quoteAll(peersCommand()), "inbox-hook"), " ")
 	switch capability := registry.HooksFor(harness); {
 	case capability == nil:
 	case capability.Invocation == "config":
+		command = codexInboxCommand(exe, command)
 		// Invocation-only layer: no global settings mutation or trust bypass.
 		args = append([]string{"-c", `hooks.UserPromptSubmit=[{ hooks = [{ type = "command", command = ` + Dumps(command) + `, timeout = 20 }] }]`}, args...)
 	case capability.Invocation == "settings":
@@ -229,4 +230,20 @@ func quoteAll(words []string) []string {
 		out[i] = shlexQuote(w)
 	}
 	return out
+}
+
+// Codex hashes the literal command for trust. Use the stable Kit entry point
+// only when it names this exact executable. InboxContext still uses the
+// runtime's PEERS_INBOX_BIN, even if an update retargets the link mid-session.
+func codexInboxCommand(exe, fallback string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) || filepath.Base(exe) != "hev" {
+		return fallback
+	}
+	link := filepath.Join(home, ".local", "bin", "hev")
+	target, err := filepath.EvalSymlinks(link)
+	if err != nil || target != exe {
+		return fallback
+	}
+	return shlexQuote(link) + " " + NativeCommand + " inbox-hook"
 }
