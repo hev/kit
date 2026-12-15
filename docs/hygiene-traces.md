@@ -28,11 +28,13 @@ file is never updated by cleanup. Custom harness roots are outside this cleanup'
 scope. Codex SQLite files and files outside its sessions directory are excluded.
 
 Under `~/.gemini/antigravity-cli`, cleanup removes a `brain/<id>` conversation
-only if every file is old and every present transcript in
-`.system_generated/logs/` is confirmed ingested. Both the usual dash fingerprint
-and Antigravity's native colon fingerprint (with optional metadata suffix) are
-recognized. If both transcript variants exist but only one has been ingested,
-the conversation is kept. Its matching `conversations/<id>.pb` must also be old
+only if every file is old and its primary transcript in
+`.system_generated/logs/` is confirmed ingested. The primary is
+`transcript_full.jsonl` when present, otherwise `transcript.jsonl`. A companion
+`transcript.jsonl` needs age and safety checks but no separate ingestion entry.
+Missing or stale proof for the primary keeps the conversation, even if the
+companion has proof. Both the usual dash fingerprint and Antigravity's native
+colon fingerprint (with optional metadata suffix) are recognized. Its matching `conversations/<id>.pb` must also be old
 if present. Old `.system_generated/tasks/task-*.log` and `log/cli-*.log` files
 are disposable without ingestion proof, including when their conversation is kept.
 

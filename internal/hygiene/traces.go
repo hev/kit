@@ -171,6 +171,16 @@ func pruneTraces(ctx context.Context, home string, age time.Duration, now time.T
 	}
 	defer homeRoot.Close()
 	proof := traceProof(canonicalHome)
+	// hevd may record the lexical Home prefix (for example /var on macOS).
+	// Normalize only that prefix; never resolve symlinks inside a harness root.
+	if alias := filepath.Clean(home); filepath.IsAbs(alias) && alias != canonicalHome {
+		for name, sigs := range proof {
+			if rel, ok := strings.CutPrefix(name, alias+string(filepath.Separator)); ok {
+				canonical := filepath.Join(canonicalHome, rel)
+				proof[canonical] = append(proof[canonical], sigs...)
+			}
+		}
+	}
 	for _, prefix := range []string{".claude/projects", ".codex/sessions", ".pi/agent/sessions", ".dot/traces", ".gemini/antigravity-cli"} {
 		if _, err := homeRoot.Lstat(filepath.FromSlash(prefix)); os.IsNotExist(err) {
 			continue
@@ -246,9 +256,6 @@ func (p *tracePruner) emptyDirs(dirs []string) {
 	}
 }
 
-func agyTranscript(name string) bool {
-	return name == ".system_generated/logs/transcript.jsonl" || name == ".system_generated/logs/transcript_full.jsonl"
-}
 func agyEphemeral(name string) bool {
 	dir, base := path.Split(name)
 	return (dir == "log/" && strings.HasPrefix(base, "cli-") && strings.HasSuffix(base, ".log")) ||
@@ -304,7 +311,12 @@ func (p *tracePruner) agy() {
 		}
 		base := "brain/" + entry.Name() + "/"
 		var group []traceFile
-		transcripts := 0
+		// Match trace.AgySource.Units: full wins whenever present, even if
+		// its proof is missing or stale. The companion still needs age/safety checks.
+		primary := base + ".system_generated/logs/transcript_full.jsonl"
+		if _, ok := files[primary]; !ok {
+			primary = base + ".system_generated/logs/transcript.jsonl"
+		}
 		reason := ""
 		for _, name := range names {
 			f := files[name]
@@ -312,15 +324,11 @@ func (p *tracePruner) agy() {
 				continue
 			}
 			group = append(group, f)
-			transcript := agyTranscript(strings.TrimPrefix(name, base))
-			if transcript {
-				transcripts++
-			}
-			if r := p.eligible(f, transcript, true); r != "" {
+			if r := p.eligible(f, name == primary, true); r != "" {
 				reason = r
 			}
 		}
-		if transcripts == 0 {
+		if _, ok := files[primary]; !ok {
 			reason = "not_ingested"
 		}
 		pb := "conversations/" + entry.Name() + ".pb"

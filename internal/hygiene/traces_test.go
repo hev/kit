@@ -242,7 +242,7 @@ func TestTraceEmptyDirectoriesAndHardFloor(t *testing.T) {
 }
 
 func TestAgyTraceConversationAndEphemeralLogs(t *testing.T) {
-	for _, kind := range []string{"ingested", "native", "metadata", "missing", "modified", "recent_attachment", "recent_pb", "symlink", "no_transcript", "partial_proof"} {
+	for _, kind := range []string{"ingested", "native", "metadata", "missing", "modified", "recent_attachment", "recent_pb", "symlink", "no_transcript", "both_primary_ingested", "both_primary_missing", "both_primary_modified", "fallback_ingested", "fallback_missing", "recent_companion"} {
 		t.Run(kind, func(t *testing.T) {
 			home := t.TempDir()
 			base := ".gemini/antigravity-cli/"
@@ -288,9 +288,32 @@ func TestAgyTraceConversationAndEphemeralLogs(t *testing.T) {
 					t.Fatal(err)
 				}
 				want = 2
-			case "partial_proof":
-				traceFixture(t, home, brain+".system_generated/logs/transcript.jsonl", 400*time.Hour)
-				want = 2
+			case "both_primary_ingested", "both_primary_missing", "both_primary_modified", "recent_companion":
+				companion := traceFixture(t, home, brain+".system_generated/logs/transcript.jsonl", 400*time.Hour)
+				want = 6
+				if kind == "both_primary_missing" || kind == "both_primary_modified" {
+					units = map[string]string{companion: traceSig(t, companion)}
+					if kind == "both_primary_modified" {
+						units[transcript] = "1-1"
+					}
+					want = 2
+				}
+				if kind == "recent_companion" {
+					if err := os.Chtimes(companion, traceNow, traceNow); err != nil {
+						t.Fatal(err)
+					}
+					want = 2
+				}
+			case "fallback_ingested", "fallback_missing":
+				if err := os.Remove(transcript); err != nil {
+					t.Fatal(err)
+				}
+				fallback := traceFixture(t, home, brain+".system_generated/logs/transcript.jsonl", 400*time.Hour)
+				units = map[string]string{fallback: traceSig(t, fallback)}
+				if kind == "fallback_missing" {
+					units = nil
+					want = 2
+				}
 			}
 			writeTraceProof(t, home, units)
 			dry := pruneTraces(context.Background(), home, 336*time.Hour, traceNow, true)
@@ -302,9 +325,9 @@ func TestAgyTraceConversationAndEphemeralLogs(t *testing.T) {
 			}
 			requireTraceExists(t, recentCli, true)
 			requireTraceExists(t, otherLog, true)
-			requireTraceExists(t, attachment, want != 5)
-			requireTraceExists(t, pb, want != 5)
-			requireTraceExists(t, filepath.Join(home, brain), want != 5)
+			requireTraceExists(t, attachment, want == 2)
+			requireTraceExists(t, pb, want == 2)
+			requireTraceExists(t, filepath.Join(home, brain), want == 2)
 			requireTraceExists(t, filepath.Join(home, base, "brain"), true)
 		})
 	}
@@ -433,5 +456,39 @@ func TestAgyDetectsNewConversationFile(t *testing.T) {
 	traceFixture(t, home, "brain/id/new.txt", time.Hour)
 	if p.sameConversation("brain/id", inventory) {
 		t.Fatal("new file not detected")
+	}
+}
+
+func TestTraceSymlinkedHomeProof(t *testing.T) {
+	for _, canonicalKey := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canonical_key=%t", canonicalKey), func(t *testing.T) {
+			realHome := t.TempDir()
+			home := filepath.Join(t.TempDir(), "home")
+			if err := os.Symlink(realHome, home); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			file := traceFixture(t, home, ".codex/sessions/old.jsonl", 400*time.Hour)
+			key := file
+			if canonicalKey {
+				var err error
+				key, err = filepath.EvalSymlinks(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			target := traceFixture(t, t.TempDir(), "outside.jsonl", 400*time.Hour)
+			link := filepath.Join(home, ".codex/sessions/link.jsonl")
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			writeTraceProof(t, home, map[string]string{key: traceSig(t, file), link: traceSig(t, target)})
+			rep := pruneTraces(context.Background(), home, 336*time.Hour, traceNow, false)
+			if rep.Pruned != 1 || rep.Kept["unsafe_path"] != 1 {
+				t.Fatal(rep)
+			}
+			requireTraceExists(t, file, false)
+			requireTraceExists(t, link, true)
+			requireTraceExists(t, target, true)
+		})
 	}
 }
