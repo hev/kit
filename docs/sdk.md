@@ -1,5 +1,15 @@
 # Build on Kit with Go or TypeScript
 
+The v1 clients target the Kit CLI JSON and peers HTTP v1 contracts at
+[Kit d44c8f5](https://github.com/hev/kit/commit/d44c8f5a98bfe7a8200dd5f79b4a567bf4f73ee8).
+Use that revision or a compatible build. The clients version independently.
+Install the tested CLI with Go 1.26+ using
+`go install github.com/hev/kit/cmd/hev@v0.8.1-0.20261214221425-d44c8f5a98bf`.
+See [kit-go](https://github.com/hev/kit-go) and
+[kit-typescript](https://github.com/hev/kit-typescript) for sources.
+Before release, use a local Go workspace with `go work use /path/to/kit-go`
+or install the tarball from `npm pack` in kit-typescript.
+
 Use these clients to connect tools to the same peers, orders, board and
 traces as your agents. Kit selects the store. Layer provides shared storage
 and hybrid semantic and BM25 retrieval when configured. Starter Kit searches
@@ -30,7 +40,7 @@ a timed-out write because it may have reached Kit.
 
 ## Kit client for Go
 
-From your module run `go get github.com/hev/kit/pkg/client@main` and install
+After release, from your Go 1.26+ module run `go get github.com/hev/kit-go@v1` and install
 the matching `hev` binary. Configure dispatch with a workspace and hosts.
 This example uses the current user's Kit settings.
 
@@ -42,12 +52,12 @@ import (
     "fmt"
     "log"
 
-    "github.com/hev/kit/pkg/client"
+    "github.com/hev/kit-go"
 )
 
 func main() {
     ctx := context.Background()
-    c, err := client.New(client.Options{})
+    c, err := kit.New(kit.Options{})
     if err != nil { log.Fatal(err) }
     peers, err := c.Peers.List(ctx)
     if err != nil { log.Fatal(err) }
@@ -55,7 +65,7 @@ func main() {
     if err != nil { log.Fatal(err) }
     threads, err := c.Board.List(ctx, "memos")
     if err != nil { log.Fatal(err) }
-    hits, err := c.Traces.Search(ctx, "deploy", client.Filters{Since:"7d", Limit:5})
+    hits, err := c.Traces.Search(ctx, "deploy", kit.Filters{Since:"7d", Limit:5})
     if err != nil { log.Fatal(err) }
     fmt.Println(len(peers), len(hosts), len(threads), len(hits))
 }
@@ -64,8 +74,8 @@ func main() {
 ## @hevmind/kit-client
 
 Use Node 20+ or Bun, with a matching `hev` executable and dispatch configured.
-From a checkout run `npm install ./packages/kit-client` or
-`bun add ./packages/kit-client`. The ESM package includes TypeScript
+After release run `npm install @hevmind/kit-client@1` or
+`bun add @hevmind/kit-client@1`. The ESM package includes TypeScript
 declarations and has no runtime dependencies.
 
 ```ts
@@ -87,7 +97,7 @@ example, with a configured host named lab and admitted repo named demo,
 the following submits real work and publishes a thread.
 
 ```go
-run, err := c.Dispatch.Submit(ctx, client.Order{Name:"check-42", Host:"lab", Repo:"demo", Body:"Check the build.\n\n## Acceptance\nReport the build result."})
+run, err := c.Dispatch.Submit(ctx, kit.Order{Name:"check-42", Host:"lab", Repo:"demo", Body:"Check the build.\n\n## Acceptance\nReport the build result."})
 if err != nil { log.Fatal(err) }
 thread, err := c.Board.Post(ctx, "memos", "Build check", run.Name)
 if err != nil { log.Fatal(err) }
@@ -109,3 +119,8 @@ a query, Read takes a numeric thread ID and Reply adds a body to that ID.
 Traces.Search accepts Order, Harness, Since and Limit filters (lowercase
 in JS). Use the hit's session_id or hosted id with Traces.Show. Method
 names start lowercase in JS. Scope and ranking follow hev traces search.
+
+Peer agents can be null and roles can be absent. Check pointers in Go
+and use optional chaining in TypeScript. CLI targets include pane IDs
+such as `%21` and `lab/%21`. Steering notes travel via stdin, including
+literal `-` and text beginning with flags.
