@@ -35,16 +35,17 @@ func (r Ref) Identity() ID { return ID{r.Namespace, r.ID} }
 
 // Record deliberately excludes transcripts, prompts, tools and arbitrary attributes.
 type Record struct {
-	Namespace       string `json:"namespace"`
-	ID              string `json:"id"`
-	Kind            string `json:"kind"`
-	SessionID       string `json:"session_id"`
-	TraceID         string `json:"trace_id,omitempty"`
-	RunID           string `json:"run_id,omitempty"`
-	SourceNamespace string `json:"source_namespace"`
-	SourceRevision  string `json:"source_revision,omitempty"`
-	Label           string `json:"label,omitempty"`
-	BoardID         int64  `json:"board_id,omitempty"`
+	Namespace       string    `json:"namespace"`
+	ID              string    `json:"id"`
+	Kind            string    `json:"kind"`
+	SessionID       string    `json:"session_id"`
+	TraceID         string    `json:"trace_id,omitempty"`
+	RunID           string    `json:"run_id,omitempty"`
+	SourceNamespace string    `json:"source_namespace"`
+	SourceRevision  string    `json:"source_revision,omitempty"`
+	Label           string    `json:"label,omitempty"`
+	BoardID         int64     `json:"board_id,omitempty"`
+	Attempts        []Attempt `json:"attempts,omitempty"`
 }
 
 func (r Record) Identity() ID { return ID{r.Namespace, r.ID} }
@@ -52,6 +53,9 @@ func (r Record) Citations() [][]string {
 	c := [][]string{{"hev", "traces", "show", r.SessionID, "--namespace", r.SourceNamespace}}
 	if r.BoardID > 0 {
 		c = append(c, []string{"hev", "board", "show", fmt.Sprint(r.BoardID)})
+	}
+	for _, a := range r.Attempts {
+		c = append(c, []string{"hev", "traces", "show", a.SessionID, "--namespace", r.SourceNamespace})
 	}
 	return c
 }
@@ -158,6 +162,14 @@ func (m Manifest) Validate(members []string, max int) error {
 		if r.Kind == "session" && r.ID != r.SessionID {
 			return errors.New("session record must preserve original session ID")
 		}
+		if len(r.Attempts) > 100 || (len(r.Attempts) > 0 && (r.Kind != "order" || r.Attempts[0].SessionID != r.SessionID)) {
+			return errors.New("attempts require an order's original first session and at most 100 entries")
+		}
+		for i, a := range r.Attempts {
+			if a.Number != i+1 || !validID(a.SessionID) || len(a.TraceID) > 512 || len(a.SourceRevision) > 512 {
+				return errors.New("attempts require sequential numbers and original session IDs")
+			}
+		}
 	}
 	for _, l := range m.Links {
 		if !label.MatchString(l.ID) || links[l.ID] || !label.MatchString(l.Kind) {
@@ -205,9 +217,10 @@ type Path struct {
 	Links    []CitedLink `json:"links"`
 }
 type Document struct {
-	Reference Ref        `json:"reference"`
-	Record    Record     `json:"metadata"`
-	Citations [][]string `json:"citations"`
+	Reference   Ref          `json:"reference"`
+	Record      Record       `json:"metadata"`
+	Citations   [][]string   `json:"citations"`
+	SourceLinks []SourceLink `json:"source_links,omitempty"`
 }
 type Result struct {
 	Paths     []Path     `json:"paths"`
@@ -358,8 +371,14 @@ func (c *Client) Related(ctx context.Context, seed ID, limits Limits) (Result, e
 	if err := limits.Validate(); err != nil {
 		return result, err
 	}
-	if err := c.call(ctx, "POST", c.graph+"/expand", map[string]any{"seed_ids": []ID{seed}, "limits": limits}, &result); err != nil {
+	var expansion struct {
+		Paths []Path `json:"paths"`
+	}
+	if err := c.call(ctx, "POST", c.graph+"/expand", map[string]any{"seed_ids": []ID{seed}, "limits": limits}, &expansion); err != nil {
 		return result, err
+	}
+	if expansion.Paths != nil {
+		result.Paths = expansion.Paths
 	}
 	if len(result.Paths) > limits.Output {
 		return result, errors.New("gateway exceeded requested output limit")
@@ -417,7 +436,7 @@ func (c *Client) Related(ctx context.Context, seed ID, limits Limits) (Result, e
 		rec.Namespace = r.Namespace
 		rec.ID = r.ID
 		// Only the documented whitelist leaves the client, never arbitrary source attributes.
-		if !validID(rec.SessionID) || !label.MatchString(rec.SourceNamespace) {
+		if (Manifest{Version: 1, Records: []Record{rec}}).Validate([]string{rec.Namespace}, 1) != nil {
 			continue
 		}
 		result.Documents = append(result.Documents, Document{Reference: r, Record: rec, Citations: rec.Citations()})

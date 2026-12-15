@@ -84,3 +84,59 @@ Requires a Layer gateway supporting named document graphs: namespace writes,
 revisioned reference resolution, immutable explicit links, deletion and bounded
 `expand` over `seed_ids`. Graph storage and authorization are configured by the
 gateway operator.
+
+## Transcript links and local refresh
+
+`related ... --dashboard-origin https://dashboard.example.org` adds labeled
+transcript URLs to the display and JSON `source_links`. This is an explicit trust
+decision: use only an origin authorized to serve the selected trace namespace.
+The URL is `/?session=<encoded original session_id>&view=dashboard#transcript`.
+Dispatch `trace_id` is never a transcript ID. Without this flag, citations keep
+their Kit inspection argv and no dashboard URL is produced. Origins must be
+HTTP(S) origins without credentials, paths, queries or fragments; HTTP is
+accepted only on loopback. Neither origin is contacted to generate links.
+Optional `--board-origin https://board.example.org` produces a separate
+`/t/ID` board thread URL. A board's transcript is labeled **Citing session**;
+it does not claim the session authored the post. No origins come from cloud
+configuration, graph attributes or the manifest.
+
+Refresh is a separate local operation that prints a reviewed manifest to stdout:
+
+```
+hev traces graph refresh --manifest scope.json --sources sources.json \
+  --members traces,orders,evidence,runs --max-records 100 > refreshed.json
+```
+
+It makes no gateway requests, changes no input files and performs no sync.
+The explicit source map is version 1:
+
+```json
+{"version":1,"sources":[
+  {"namespace":"orders","id":"order-example","history_file":"./history.json",
+   "result_file":"./latest/result.json"},
+  {"namespace":"evidence","id":"validation-example","result_file":"./validator/result.json"}
+]}
+```
+
+Paths are relative to the source map file. Only listed existing records are
+refreshed; others, including board citing sessions, are preserved. Each file
+must be a regular JSON file of at most 128 KiB. At most 100 source entries and
+100 attempts per order are accepted. There is no directory scan. Kit history
+and result files may contain other fields; only session ID, trace ID, revision
+and attempt number are projected, never raw logs, order text or tools.
+
+For an order, `history_file` supplies numbered `attempts[].result`; optional
+`result_file` supplies the final attempt's current result. Attempt numbers must
+start at 1 without gaps; every attempt needs an actual `session_id`. The first
+attempt remains the order's session, and `attempts` metadata retains each run's
+session, trace ID and source revision for labeled inspection links. Refresh
+rejects removal or replacement of existing attempt sessions, replacement of the
+order's first session, or replacement of a run's original session.
+For a run or evidence record, `result_file` is required and its `head_sha` must
+exactly match the record's nonempty `source_revision`. Evidence takes its session
+from that validator result, rather than guessing from an implementer or trace
+ID. Supply the validator's result file for the cited revision; a wrong revision
+fails the whole refresh without emitting a manifest. This is source selection,
+not independent verification of the validator's claim. Review the output before
+explicitly syncing it; changed metadata invalidates old graph links as above.
+Refresh neither discovers relationships nor promotes suggestions to proof.

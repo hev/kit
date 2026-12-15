@@ -16,6 +16,7 @@ import (
 
 func newTracesGraphCmd() *cobra.Command {
 	var endpoint, workspace, graph string
+	var origins tracegraph.Origins
 	var timeout time.Duration
 	cmd := &cobra.Command{Use: "graph", Short: "Opt-in metadata sync and cited, directed Layer paths", Long: `Use an explicitly configured private Layer named graph. No default endpoint,
 background sync, transcript upload or relationship inference. Sync reads only an
@@ -35,6 +36,9 @@ See docs/traces-graph.md for manifest format, replay and invalidation rules.`}
 	var limits tracegraph.Limits
 	var jsonOut, detail bool
 	related := &cobra.Command{Use: "related SESSION", Short: "Read bounded explicit paths; empty paths mean missing proof", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if err := origins.Validate(); err != nil {
+			return err
+		}
 		c, err := client()
 		if err != nil {
 			return err
@@ -43,6 +47,9 @@ See docs/traces-graph.md for manifest format, replay and invalidation rules.`}
 		defer cancel()
 		result, err := c.Related(ctx, tracegraph.ID{Namespace: namespace, ID: args[0]}, limits)
 		if err != nil {
+			return err
+		}
+		if err := result.AddSourceLinks(origins); err != nil {
 			return err
 		}
 		if jsonOut {
@@ -60,6 +67,8 @@ See docs/traces-graph.md for manifest format, replay and invalidation rules.`}
 	related.Flags().IntVar(&limits.Output, "output", 20, "Maximum returned paths (1..256)")
 	related.Flags().BoolVar(&detail, "detail", false, "Include complete revisioned provenance and Kit inspection commands")
 	related.Flags().BoolVar(&jsonOut, "json", false, "Export actual Layer paths, labels and source citation argv as JSON")
+	related.Flags().StringVar(&origins.Dashboard, "dashboard-origin", "", "Explicit trusted dashboard origin for original-session transcript links (optional)")
+	related.Flags().StringVar(&origins.Board, "board-origin", "", "Explicit trusted board origin for separate thread links (optional)")
 	var manifest string
 	var members []string
 	var max int
@@ -91,7 +100,41 @@ See docs/traces-graph.md for manifest format, replay and invalidation rules.`}
 	sync.Flags().StringVar(&manifest, "manifest", "", "Explicit local version-1 metadata manifest (required; max 128 KiB)")
 	sync.Flags().StringSliceVar(&members, "members", nil, "Explicit immutable member namespace set (required)")
 	sync.Flags().IntVar(&max, "max-records", 20, "Per-category record/link/deletion cap (1..100)")
-	cmd.AddCommand(related, sync)
+	var refreshManifest, sources string
+	var refreshMembers []string
+	var refreshMax int
+	refresh := &cobra.Command{Use: "refresh --manifest FILE --sources FILE --members NS,NS", Short: "Print refreshed metadata from selected local Kit result/history files; no sync", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if strings.TrimSpace(refreshManifest) == "" || strings.TrimSpace(sources) == "" {
+			return errors.New("--manifest and --sources are required")
+		}
+		f, err := os.Open(refreshManifest)
+		if err != nil {
+			return errors.New("cannot open manifest")
+		}
+		defer f.Close()
+		m, err := tracegraph.ReadManifest(f)
+		if err != nil {
+			return err
+		}
+		m, err = tracegraph.Refresh(m, sources, refreshMembers, refreshMax)
+		if err != nil {
+			return err
+		}
+		b, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			return err
+		}
+		if len(b) > tracegraph.MaxManifestBytes {
+			return errors.New("refreshed manifest exceeds 128 KiB; narrow the scope")
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
+		return err
+	}}
+	refresh.Flags().StringVar(&refreshManifest, "manifest", "", "Existing explicitly scoped version-1 manifest (required)")
+	refresh.Flags().StringVar(&sources, "sources", "", "Explicit local result/history source map (required; no directory scan)")
+	refresh.Flags().StringSliceVar(&refreshMembers, "members", nil, "Explicit member namespaces (required)")
+	refresh.Flags().IntVar(&refreshMax, "max-records", 20, "Per-category record/link/deletion and source cap (1..100)")
+	cmd.AddCommand(related, sync, refresh)
 	return cmd
 }
 
@@ -137,10 +180,27 @@ func printGraphRelated(w io.Writer, result tracegraph.Result, detail bool) {
 	fmt.Fprintf(w, "%d bounded paths; %d source documents.\n", len(result.Paths), len(result.Documents))
 	if !detail {
 		fmt.Fprintln(w, "Use --detail for full provenance and Kit inspection commands; --json exports complete paths.")
-		return
 	}
 	for _, d := range result.Documents {
+		if !detail {
+			for _, source := range d.SourceLinks {
+				if source.URL != "" {
+					fmt.Fprintf(w, "%s/%s · %s: %s\n", d.Reference.Namespace, d.Reference.ID, source.Label, source.URL)
+				}
+			}
+			continue
+		}
 		fmt.Fprintf(w, "%s/%s: %s\n", d.Reference.Namespace, d.Reference.ID, d.Record.Label)
+		for _, source := range d.SourceLinks {
+			b, _ := json.Marshal(source.Argv)
+			fmt.Fprintf(w, "  %s (argv): %s\n", source.Label, b)
+			if source.URL != "" {
+				fmt.Fprintf(w, "    %s\n", source.URL)
+			}
+		}
+		if len(d.SourceLinks) > 0 {
+			continue
+		}
 		for _, citation := range d.Citations {
 			b, _ := json.Marshal(citation)
 			fmt.Fprintf(w, "  inspect (argv): %s\n", b)

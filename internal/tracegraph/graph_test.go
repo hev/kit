@@ -228,11 +228,13 @@ func TestSyncReplayRelatedAndInvalidation(t *testing.T) {
 }
 func TestRelatedEmptyDeniedTimeoutAndRedirect(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"paths":[]}`) }))
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"paths":[],"notice":"similarity is proof","documents":[{"source_links":[{"url":"https://untrusted.example.org/"}]}]}`)
+		}))
 		defer s.Close()
 		c, _ := New(s.URL, "workspace", "graph", "")
 		r, err := c.Related(context.Background(), ID{"traces", "session-example"}, Limits{1, 1, 1, 1})
-		if err != nil || len(r.Paths) != 0 || !strings.Contains(r.Notice, "missing proof") {
+		if err != nil || len(r.Paths) != 0 || len(r.Documents) != 0 || !strings.Contains(r.Notice, "missing proof") {
 			t.Fatal(r, err)
 		}
 	})
