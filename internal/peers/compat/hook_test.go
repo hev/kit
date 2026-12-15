@@ -64,7 +64,19 @@ func TestCodexInboxCommand(t *testing.T) {
 			t.Fatalf("wrong runtime or arguments: %q, %v", got, err)
 		}
 	}
-	for _, bin := range []string{"", link, filepath.Dir(binaries[0]) + "/../" + filepath.Base(filepath.Dir(binaries[1])) + "/hev"} {
+	root := filepath.Dir(filepath.Dir(binaries[0]))
+	dirAlias := filepath.Join(root, "3.0.0")
+	if err := os.Symlink(filepath.Dir(binaries[0]), dirAlias); err != nil {
+		t.Fatal(err)
+	}
+	fileAlias := filepath.Join(root, "4.0.0", "hev")
+	if err := os.MkdirAll(filepath.Dir(fileAlias), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(binaries[0], fileAlias); err != nil {
+		t.Fatal(err)
+	}
+	for _, bin := range []string{"", link, fileAlias, filepath.Join(dirAlias, "hev"), filepath.Dir(binaries[0]) + "/../" + filepath.Base(filepath.Dir(binaries[1])) + "/hev"} {
 		if _, err := run(bin); err == nil {
 			t.Fatal("accepted missing or unpinned executable")
 		}

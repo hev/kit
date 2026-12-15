@@ -251,5 +251,7 @@ func codexInboxCommand(exe, fallback string) string {
 		return fallback
 	}
 	return `case "$PEERS_INBOX_BIN" in ` + shlexQuote(root) + `/*/*/hev) exit 1;; ` +
-		shlexQuote(root) + `/[0-9]*/hev) exec "$PEERS_INBOX_BIN" ` + NativeCommand + ` inbox-hook;; *) exit 1;; esac`
+		shlexQuote(root) + `/[0-9]*/hev) ` +
+		`(cd -P "${PEERS_INBOX_BIN%/*}" && [ "$PWD/hev" = "$PEERS_INBOX_BIN" ]) && ` +
+		`[ ! -L "$PEERS_INBOX_BIN" ] && exec "$PEERS_INBOX_BIN" ` + NativeCommand + ` inbox-hook;; *) exit 1;; esac`
 }
