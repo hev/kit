@@ -1,12 +1,18 @@
 package dispatch
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
+
+	"github.com/hev/kit/internal/platformops"
 )
 
 func withinWorkspaceHome(home, path string) bool {
@@ -118,12 +124,24 @@ func readWorkspacePointer(path string) (string, error) {
 	return strings.TrimRight(string(b), "\r\n"), err
 }
 
-func workspaceHead(wt string, m Meta) (string, error) {
-	head, err := command(wt, "git", "rev-parse", "--verify", "HEAD^{commit}")
+// Git probes must respect the pass deadline and leave the index alone on dry runs.
+func compactGit(ctx context.Context, dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := helperCommand(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	return strings.TrimRight(string(out), "\r\n"), err
+}
+
+func workspaceHead(ctx context.Context, wt string, m Meta) (string, error) {
+	head, err := compactGit(ctx, wt, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return "", errors.New("cannot read checkout HEAD")
 	}
-	branch, err := command(wt, "git", "symbolic-ref", "--quiet", "HEAD")
+	branch, err := compactGit(ctx, wt, "symbolic-ref", "--quiet", "HEAD")
 	if m.Parent != "" && err != nil && head == m.Revision {
 		return head, nil
 	}
@@ -136,24 +154,8 @@ func workspaceHead(wt string, m Meta) (string, error) {
 // checkCompactWorkspace validates every safety guard required before removing
 // a dispatch run's worktree. When dryRun is true it avoids mutating remote-tracking
 // refs (skipping git fetch) so dry-run mutates zero files.
-func checkCompactWorkspace(dir string, m Meta, dryRun bool) (string, string, error) {
+func checkCompactWorkspace(ctx context.Context, dir string, m Meta, dryRun bool) (string, string, error) {
 	wt := filepath.Join(dir, "wt")
-	if m.Forward != nil {
-		return "", "", errors.New("run moved to another host")
-	}
-	if processRecordLive(filepath.Join(dir, "harness.json")) {
-		return "", "", errors.New("run still has an active harness")
-	}
-	var result Result
-	if readJSON(filepath.Join(dir, "result.json"), &result) == nil {
-		reconcileLaunch(dir, &result)
-		if result.LaunchUnconfirmed {
-			return "", "", errors.New("run launch is unconfirmed")
-		}
-	}
-	if c := steerCounts(dir); c != nil && c.Halting {
-		return "", "", errors.New("run is halting")
-	}
 	common, err := linkedWorkspace(wt)
 	if err != nil {
 		return "", "", err
@@ -161,30 +163,30 @@ func checkCompactWorkspace(dir string, m Meta, dryRun bool) (string, string, err
 	if _, err := workspaceRestoreRepo(m, common); err != nil {
 		return "", "", err
 	}
-	head, err := workspaceHead(wt, m)
+	head, err := workspaceHead(ctx, wt, m)
 	if err != nil {
 		return "", "", err
 	}
 
 	if head != m.WorkspaceBase {
 		if !dryRun {
-			if _, err = command(wt, "git", "fetch", "--no-tags", "--prune", "--refmap=", "origin", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+			if _, err = compactGit(ctx, wt, "fetch", "--no-tags", "--prune", "--refmap=", "origin", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 				return "", "", errors.New("cannot verify checkout HEAD on origin")
 			}
 		}
-		refs, err := command(wt, "git", "for-each-ref", "--contains="+head, "--count=1", "refs/remotes/origin/")
+		refs, err := compactGit(ctx, wt, "for-each-ref", "--contains="+head, "--count=1", "refs/remotes/origin/")
 		if err != nil || refs == "" {
 			return "", "", errors.New("checkout HEAD is unpushed")
 		}
 	}
-	status, err := command(wt, "git", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=none")
+	status, err := compactGit(ctx, wt, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=none")
 	if err != nil {
 		return "", "", errors.New("cannot inspect tracked checkout changes")
 	}
 	if status != "" {
 		return "", "", errors.New("checkout has uncommitted source changes")
 	}
-	flags, err := command(wt, "git", "ls-files", "-v", "-z")
+	flags, err := compactGit(ctx, wt, "ls-files", "-v", "-z")
 	if err != nil {
 		return "", "", errors.New("cannot inspect checkout index")
 	}
@@ -193,7 +195,7 @@ func checkCompactWorkspace(dir string, m Meta, dryRun bool) (string, string, err
 			return "", "", errors.New("checkout index hides tracked files from status")
 		}
 	}
-	untracked, err := command(wt, "git", "ls-files", "--others", "--directory", "--no-empty-directory", "-z")
+	untracked, err := compactGit(ctx, wt, "ls-files", "--others", "--directory", "--no-empty-directory", "-z")
 	if err != nil {
 		return "", "", errors.New("cannot inspect untracked checkout files")
 	}
@@ -205,19 +207,152 @@ func checkCompactWorkspace(dir string, m Meta, dryRun bool) (string, string, err
 	return common, head, nil
 }
 
-// Callers hold the dispatch root lock and have fenced run launches.
-func compactWorkspace(dir string, m Meta) error {
-	wt := filepath.Join(dir, "wt")
-	if m.Compacted {
-		if _, err := os.Lstat(wt); os.IsNotExist(err) {
-			return nil
+// A run lock spans removal. Admission, amend and clean probe it without
+// waiting while holding root. New runs cannot reuse an existing directory.
+func lockCheckout(dir string) (func(), error) {
+	release, err := platformops.LockPath(filepath.Join(dir, ".compact.lock"), true)
+	if err != nil {
+		return nil, errors.New("checkout busy or unavailable")
+	}
+	return release, nil
+}
+
+func checkCheckoutIdle(dir string) error {
+	if _, err := os.Lstat(filepath.Join(dir, ".compact.lock")); os.IsNotExist(err) {
+		return nil
+	}
+	release, err := lockCheckout(dir)
+	if err == nil {
+		release()
+	}
+	return err
+}
+
+var (
+	errCompactQueued = errors.New("run is queued")
+	errCompactActive = errors.New("run is active or reserved")
+)
+
+type compactCandidate struct {
+	meta   Meta
+	result Result
+	tree   os.FileInfo
+}
+
+func compactAbsent(path string) bool {
+	_, err := os.Lstat(path)
+	return os.IsNotExist(err)
+}
+
+func compactRead(path string, dst any) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 16<<20 {
+		return errors.New("invalid run record")
+	}
+	return readJSON(path, dst)
+}
+
+// Only check this name. Even malformed reservation records fence deletion.
+// The exiting supervisor may compact its own finished attempt.
+func inspectCandidate(dir string, auto bool) (compactCandidate, error) {
+	var c compactCandidate
+	name := filepath.Base(dir)
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return c, errors.New("cannot resolve HOME")
+	}
+	if path, err := workspaceHomePath(home, dir); err != nil || path != dir {
+		return c, errors.New("unsafe run directory")
+	}
+	if compactRead(filepath.Join(dir, "meta.json"), &c.meta) != nil || c.meta.Name != name {
+		return c, errors.New("unreadable metadata")
+	}
+	if c.meta.Forward != nil {
+		return c, errors.New("run moved to another host")
+	}
+	for _, parent := range []string{filepath.Dir(queuePath(name)), classReservationDir()} {
+		if info, err := os.Lstat(parent); !os.IsNotExist(err) && (err != nil || !info.IsDir()) {
+			return c, errors.New("cannot verify run reservations")
 		}
 	}
-	common, head, err := checkCompactWorkspace(dir, m, false)
+	if !compactAbsent(queuePath(name)) {
+		return c, errCompactQueued
+	}
+	if !compactAbsent(classReservationPath(name)) {
+		return c, errors.New("run is reserved")
+	}
+	for _, file := range []string{"admission.json", "harness.json", supervisorLaunchFile} {
+		if !compactAbsent(filepath.Join(dir, file)) {
+			return c, errCompactActive
+		}
+	}
+	sup := filepath.Join(dir, "supervisor.json")
+	if auto {
+		var pid pidRecord
+		if compactRead(sup, &pid) != nil || pid.PID != os.Getpid() || !compactAbsent(filepath.Join(dir, "stop")) {
+			return c, errors.New("supervisor changed or stopping")
+		}
+	} else if !compactAbsent(sup) {
+		return c, errCompactActive
+	}
+	if compactRead(filepath.Join(dir, "result.json"), &c.result) != nil {
+		return c, errors.New("unreadable result")
+	}
+	if c.result.LaunchUnconfirmed {
+		return c, errors.New("run launch is unconfirmed")
+	}
+	if auto && (c.meta.WorkspaceCap == 0 || State(&c.result, false) != "done") {
+		return c, errors.New("run no longer eligible")
+	}
+	c.tree, err = os.Lstat(filepath.Join(dir, "wt"))
+	if err != nil || !c.tree.IsDir() {
+		return c, errors.New("unsafe or missing checkout")
+	}
+	return c, nil
+}
+
+func (c compactCandidate) recheck(dir string, auto bool) error {
+	current, err := inspectCandidate(dir, auto)
 	if err != nil {
 		return err
 	}
+	if !os.SameFile(c.tree, current.tree) || !reflect.DeepEqual(c.meta, current.meta) || !reflect.DeepEqual(c.result, current.result) {
+		return errors.New("run changed during compaction")
+	}
+	return nil
+}
 
+type compactMode int
+
+const (
+	compactManual compactMode = iota
+	compactAuto
+	compactHygiene
+	compactPreview
+)
+
+func compactWorkspace(ctx context.Context, dir string, c compactCandidate, mode compactMode) error {
+	m := c.meta
+	wt := filepath.Join(dir, "wt")
+	dry, auto := mode == compactPreview, mode == compactAuto
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.recheck(dir, auto); err != nil {
+		return err
+	}
+	if !dry {
+		if err := checkCheckoutIdle(dir); err != nil {
+			return err
+		}
+	}
+	if counts := steerCounts(dir); counts != nil && counts.Halting {
+		return errors.New("run is halting")
+	}
+	common, head, err := checkCompactWorkspace(ctx, dir, m, dry)
+	if err != nil || dry {
+		return err
+	}
 	ignore, err := os.CreateTemp(dir, "workspace-excludes-")
 	if err != nil {
 		return errors.New("cannot prepare checkout compaction")
@@ -228,23 +363,105 @@ func compactWorkspace(dir string, m Meta) error {
 	if err != nil || closeErr != nil {
 		return errors.New("cannot prepare checkout compaction")
 	}
-	if current, err := workspaceHead(wt, m); err != nil || current != head {
+	if verified, err := linkedWorkspace(wt); err != nil || verified != common {
+		return errors.New("checkout registration changed during compaction")
+	}
+	if current, err := workspaceHead(ctx, wt, m); err != nil || current != head {
 		return errors.New("checkout HEAD changed during compaction")
 	}
-	prior := m
+	// Stage the recovery marker outside root. A unique file avoids sharing
+	// meta.json.tmp with admission or following a stale temporary symlink.
 	m.Compacted, m.HeadSHA = true, head
-	if err = WriteJSON(filepath.Join(dir, "meta.json"), m); err != nil {
-		return errors.New("cannot record checkout compaction")
+	marker, err := os.CreateTemp(dir, ".compact-meta-*")
+	if err != nil {
+		return errors.New("cannot stage checkout metadata")
 	}
-	if _, err = command(dir, "git", "--git-dir="+common, "-c", "core.excludesFile="+ignore.Name(), "worktree", "remove", "--", wt); err != nil {
+	defer os.Remove(marker.Name())
+	encoder := json.NewEncoder(marker)
+	encoder.SetIndent("", "  ")
+	err = encoder.Encode(m)
+	if closeErr := marker.Close(); err != nil || closeErr != nil {
+		return errors.New("cannot stage checkout metadata")
+	}
+	if counts := steerCounts(dir); counts != nil && counts.Halting {
+		return errors.New("run is halting")
+	}
+	if mode == compactManual || auto {
+		cfg, pro, err := workspacePolicy()
+		if err != nil {
+			return err
+		}
+		if !pro || (auto && !cfg.WorkspacePolicy.AutoCompactDone) {
+			return errWorkspaceLicense
+		}
+	}
+	release, err := c.commit(ctx, dir, mode, marker.Name())
+	if err != nil {
+		return err
+	}
+	defer release()
+	if _, err = compactGit(ctx, dir, "--git-dir="+common, "-c", "core.excludesFile="+ignore.Name(), "worktree", "remove", "--", wt); err != nil {
 		if _, statErr := os.Lstat(wt); statErr == nil {
-			if rollbackErr := WriteJSON(filepath.Join(dir, "meta.json"), prior); rollbackErr != nil {
-				return errors.New("cannot remove checkout or restore its metadata")
+			// Preserve any concurrent adoption or validation metadata.
+			rollback, err := compactRollbackLock()
+			if err != nil {
+				return errors.New("cannot lock dispatch to restore checkout metadata")
+			}
+			defer rollback()
+			var current Meta
+			path := filepath.Join(dir, "meta.json")
+			if compactRead(path, &current) != nil {
+				return errors.New("cannot read checkout metadata")
+			}
+			current.Compacted, current.HeadSHA = c.meta.Compacted, c.meta.HeadSHA
+			if !compactAbsent(path+".tmp") || WriteJSON(path, current) != nil {
+				return errors.New("cannot restore checkout metadata")
 			}
 		}
 		return errors.New("Git refused to remove the checkout")
 	}
 	return nil
+}
+
+// commit revalidates the snapshot under the admission lock, then hands
+// ownership to a per-run lock before Git starts. Both locks are nonblocking.
+func (c compactCandidate) commit(ctx context.Context, dir string, mode compactMode, marker string) (func(), error) {
+	unlock, err := tryWorkspaceDispatchLock()
+	if err != nil {
+		return nil, errors.New("dispatch busy")
+	}
+	defer unlock()
+	if err := c.recheck(dir, mode == compactAuto); err != nil {
+		return nil, err
+	}
+	if (mode == compactManual || mode == compactAuto) && !workspaceEntitled(time.Now()) {
+		return nil, errWorkspaceLicense
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	release, err := lockCheckout(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Rename(marker, filepath.Join(dir, "meta.json")); err != nil {
+		release()
+		return nil, errors.New("cannot record checkout compaction")
+	}
+	return release, nil
+}
+
+// A brief collision with an unrelated RPC should not strand the recovery
+// marker on a checkout Git refused to remove. Never wait with root held.
+func compactRollbackLock() (func(), error) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		unlock, err := tryWorkspaceDispatchLock()
+		if err == nil || time.Now().After(deadline) {
+			return unlock, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // Validate the repository that reopen will use before dropping the checkout.
@@ -314,7 +531,7 @@ func restoreWorkspace(dir string, m *Meta) error {
 			return errors.New("cannot restore the recorded worktree")
 		}
 	}
-	if head, err := workspaceHead(wt, *m); err != nil || head != m.HeadSHA {
+	if head, err := workspaceHead(context.Background(), wt, *m); err != nil || head != m.HeadSHA {
 		return errors.New("restored worktree does not match the recorded HEAD")
 	}
 	m.Compacted = false
@@ -324,97 +541,104 @@ func restoreWorkspace(dir string, m *Meta) error {
 	return nil
 }
 
+const compactPassLimit = 5 * time.Minute
+
 func compactDispatch(name string, all bool) (string, error) {
-	unlock, err := lockRoot()
-	if err != nil {
-		return "", err
+	if !workspaceEntitled(time.Now()) {
+		return "", errWorkspaceLicense
 	}
-	defer unlock()
-	live, err := liveNames()
-	if err == nil {
-		err = addReservations(live)
-	}
-	if err != nil {
-		return "", err
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), compactPassLimit)
+	defer cancel()
 	compact := func(name string) error {
 		dir := filepath.Join(Root(), name)
-		var m Meta
-		if err := readJSON(filepath.Join(dir, "meta.json"), &m); err != nil {
-			return errors.New("order not found")
-		}
-		if live[name] {
-			return errors.New("run is running or halting")
-		}
-		_, pro, err := workspacePolicy()
-		if err != nil {
+		if _, pro, err := workspacePolicy(); err != nil {
 			return err
-		}
-		if !pro {
+		} else if !pro {
 			return errWorkspaceLicense
 		}
-		return compactWorkspace(dir, m)
+		c, err := inspectCandidate(dir, false)
+		if err != nil {
+			if c.meta.Compacted && compactAbsent(filepath.Join(dir, "wt")) {
+				return nil
+			}
+			return err
+		}
+		return compactWorkspace(ctx, dir, c, compactManual)
 	}
 	if !all {
-		if !workspaceEntitled(time.Now()) {
-			return "", errWorkspaceLicense
-		}
 		if err := compact(name); err != nil {
 			return "", err
 		}
 		return "compacted " + name, nil
 	}
-	if !workspaceEntitled(time.Now()) {
-		return "", errWorkspaceLicense
-	}
-	entries, err := os.ReadDir(Root())
-	if err != nil {
-		return "", errors.New("cannot list runs for compaction")
-	}
 	var lines []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() || !ValidName(name) || !exists(filepath.Join(Root(), name, "meta.json")) {
-			continue
-		}
+	err := walkCompactRuns(ctx, func(name string) {
 		if err := compact(name); err != nil {
 			lines = append(lines, fmt.Sprintf("kept %s: %v", name, err))
 		} else {
 			lines = append(lines, "compacted "+name)
 		}
-	}
-	return strings.Join(lines, "\n"), nil
+	})
+	return strings.Join(lines, "\n"), err
 }
 
 func autoCompactDone(dir string) {
-	var m Meta
-	if readJSON(filepath.Join(dir, "meta.json"), &m) != nil || m.WorkspaceCap == 0 {
+	c, err := inspectCandidate(dir, true)
+	if err != nil {
 		return
 	}
 	if cfg, pro, err := workspacePolicy(); err != nil || !pro || !cfg.WorkspacePolicy.AutoCompactDone {
 		return
 	}
-	// Amend can hold the root lock while waiting for this supervisor to exit.
-	unlock, err := tryWorkspaceDispatchLock()
+	ctx, cancel := context.WithTimeout(context.Background(), compactPassLimit)
+	defer cancel()
+	if err := compactWorkspace(ctx, dir, c, compactAuto); err != nil {
+		if log, openErr := os.OpenFile(filepath.Join(dir, "log"), os.O_APPEND|os.O_WRONLY, 0600); openErr == nil {
+			_, _ = fmt.Fprintln(log, "worktree kept:", err)
+			_ = log.Close()
+		}
+	}
+}
+
+// Stream the inventory without the admission lock or a whole-root allocation.
+func walkCompactRuns(ctx context.Context, visit func(string)) error {
+	root := Root()
+	home, err := os.UserHomeDir()
+	if compactAbsent(root) {
+		return nil
+	}
+	if path, pathErr := workspaceHomePath(home, root); err != nil || pathErr != nil || path != root {
+		return errors.New("unsafe dispatch root")
+	}
+	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+		return errors.New("invalid dispatch root")
+	}
+	f, err := os.Open(root)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
-		return
+		return errors.New("cannot list runs for compaction")
 	}
-	defer unlock()
-	var result Result
-	if readJSON(filepath.Join(dir, "result.json"), &result) != nil || State(&result, false) != "done" {
-		return
-	}
-	if readJSON(filepath.Join(dir, "meta.json"), &m) != nil || exists(filepath.Join(dir, "stop")) {
-		return
-	}
-	if cfg, pro, err := workspacePolicy(); err == nil && pro && cfg.WorkspacePolicy.AutoCompactDone {
-		if err := compactWorkspace(dir, m); err != nil {
-			if log, openErr := os.OpenFile(filepath.Join(dir, "log"), os.O_APPEND|os.O_WRONLY, 0600); openErr == nil {
-				_, _ = fmt.Fprintln(log, "worktree kept:", err)
-				_ = log.Close()
+	defer f.Close()
+	for ctx.Err() == nil {
+		entries, err := f.ReadDir(128)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return errors.New("cannot list runs for compaction")
+		}
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if entry.IsDir() && ValidName(entry.Name()) && !compactAbsent(filepath.Join(root, entry.Name(), "meta.json")) {
+				visit(entry.Name())
 			}
 		}
 	}
+	return ctx.Err()
 }
 
 // CompactOptions controls age-bounded compaction of ended dispatch runs.
@@ -446,174 +670,128 @@ type CompactReport struct {
 // Active/running, queued, recent, dirty, unpushed, and out-of-home worktrees
 // are always kept. In DryRun mode, zero files are created or modified.
 func CompactEndedRuns(opts CompactOptions) (CompactReport, error) {
+	return CompactEndedRunsContext(context.Background(), opts)
+}
+
+// CompactEndedRunsContext stops scanning when the caller cancels the pass.
+func CompactEndedRunsContext(ctx context.Context, opts CompactOptions) (CompactReport, error) {
+	return compactEndedRuns(ctx, opts, dirSizeBounded)
+}
+
+func compactEndedRuns(ctx context.Context, opts CompactOptions, size func(context.Context, string, int) int64) (CompactReport, error) {
+	ctx, cancel := context.WithTimeout(ctx, compactPassLimit)
+	defer cancel()
 	rep := CompactReport{Compacted: []string{}}
-	root := Root()
-	if _, err := os.Stat(root); os.IsNotExist(err) {
-		return rep, nil
-	} else if err != nil {
-		return rep, errors.New("cannot inspect dispatch root")
+	if opts.Now.IsZero() {
+		opts.Now = time.Now()
 	}
-
-	if !opts.DryRun {
-		unlock, err := lockRoot()
-		if err != nil {
-			return rep, err
-		}
-		defer unlock()
-	}
-
-	live, err := liveNames()
-	if err == nil {
-		err = addReservations(live)
-	}
-	if err != nil {
-		return rep, err
-	}
-
-	queued := map[string]bool{}
-	if qEntries, qErr := queueEntries(); qErr == nil {
-		for _, qe := range qEntries {
-			if qe.Request.Name != "" {
-				queued[qe.Request.Name] = true
-			}
-		}
-	}
-
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return rep, errors.New("cannot list runs for compaction")
-	}
-
-	now := opts.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
-
-	recordKept := func(name, state, reason string) {
-		act := CompactAction{Name: name, State: state, Action: "kept", Reason: reason}
-		rep.Kept = append(rep.Kept, act)
-		rep.Actions = append(rep.Actions, act)
-	}
-
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() || !ValidName(name) {
-			continue
-		}
-		dir := filepath.Join(root, name)
-		if !exists(filepath.Join(dir, "meta.json")) {
-			continue
-		}
-		var m Meta
-		if err := readJSON(filepath.Join(dir, "meta.json"), &m); err != nil {
-			recordKept(name, "unknown", "unreadable metadata")
-			continue
-		}
+	err := walkCompactRuns(ctx, func(name string) {
+		dir := filepath.Join(Root(), name)
 		wt := filepath.Join(dir, "wt")
-		if m.Compacted {
-			if _, statErr := os.Lstat(wt); os.IsNotExist(statErr) {
-				continue
+		if compactAbsent(wt) {
+			return
+		}
+		c, err := inspectCandidate(dir, false)
+		st := State(&c.result, false)
+		keep := func(reason string) {
+			act := CompactAction{Name: name, State: st, Action: "kept", Reason: reason}
+			rep.Kept = append(rep.Kept, act)
+			rep.Actions = append(rep.Actions, act)
+		}
+		if err != nil {
+			switch err {
+			case errCompactQueued:
+				st = "queued"
+			case errCompactActive:
+				st = "running"
+			default:
+				st = "unknown"
 			}
+			keep(err.Error())
+			return
 		}
-		if live[name] {
-			recordKept(name, "running", "run is active")
-			continue
-		}
-		if queued[name] {
-			recordKept(name, "queued", "run is queued")
-			continue
-		}
-
-		var result Result
-		if err := readJSON(filepath.Join(dir, "result.json"), &result); err != nil && !os.IsNotExist(err) {
-			recordKept(name, "unknown", "unreadable result")
-			continue
-		}
-		reconcileLaunch(dir, &result)
-		st := State(&result, false)
 		switch st {
 		case "done", "failed", StateClosed:
 		default:
-			recordKept(name, st, "state is "+st)
-			continue
-		}
-
-		endedAt := result.End
-		if st == StateClosed && !result.ClosedAt.IsZero() && result.ClosedAt.After(endedAt) {
-			endedAt = result.ClosedAt
-		}
-		if endedAt.IsZero() {
-			recordKept(name, st, "missing end timestamp")
-			continue
-		}
-		if now.Sub(endedAt) < opts.OlderThan {
-			recordKept(name, st, "newer than compact_after")
-			continue
-		}
-		if _, statErr := os.Lstat(wt); os.IsNotExist(statErr) {
-			continue
-		}
-
-		wtBytes := dirSizeBounded(wt, 200000)
-
-		if opts.DryRun {
-			if _, _, err := checkCompactWorkspace(dir, m, true); err != nil {
-				recordKept(name, st, err.Error())
-				continue
-			}
-			act := CompactAction{Name: name, State: st, Action: "would_compact", BytesFreed: wtBytes}
-			rep.Compacted = append(rep.Compacted, name)
-			rep.Actions = append(rep.Actions, act)
-			rep.BytesFreed += wtBytes
-			continue
-		}
-
-		if err := compactWorkspace(dir, m); err != nil {
-			recordKept(name, st, err.Error())
-			continue
-		}
-		act := CompactAction{Name: name, State: st, Action: "compacted", BytesFreed: wtBytes}
-		rep.Compacted = append(rep.Compacted, name)
-		rep.Actions = append(rep.Actions, act)
-		rep.BytesFreed += wtBytes
-	}
-
-	return rep, nil
-}
-
-// dirSizeBounded sums regular file sizes under root without following symlinks.
-func dirSizeBounded(root string, maxEntries int) int64 {
-	var total int64
-	visited := 0
-	var walk func(string)
-	walk = func(dir string) {
-		if visited >= maxEntries {
+			keep("state is " + st)
 			return
 		}
-		entries, err := os.ReadDir(dir)
+		endedAt := c.result.End
+		if st == StateClosed && c.result.ClosedAt.After(endedAt) {
+			endedAt = c.result.ClosedAt
+		}
+		if endedAt.IsZero() {
+			keep("missing end timestamp")
+			return
+		}
+		if opts.Now.Sub(endedAt) < opts.OlderThan {
+			keep("newer than compact_after")
+			return
+		}
+		bytes := size(ctx, wt, 200000)
+		mode := compactHygiene
+		if opts.DryRun {
+			mode = compactPreview
+		}
+		if err := compactWorkspace(ctx, dir, c, mode); err != nil {
+			keep(err.Error())
+			return
+		}
+		action := "compacted"
+		if opts.DryRun {
+			action = "would_compact"
+		}
+		rep.Compacted = append(rep.Compacted, name)
+		rep.Actions = append(rep.Actions, CompactAction{Name: name, State: st, Action: action, BytesFreed: bytes})
+		rep.BytesFreed += bytes
+	})
+	return rep, err
+}
+
+// os.Root confines estimates even if a directory is replaced during the scan.
+func dirSizeBounded(ctx context.Context, root string, maxEntries int) int64 {
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() {
+		return 0
+	}
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return 0
+	}
+	defer tree.Close()
+	var total int64
+	var walk func(string, int)
+	walk = func(dir string, depth int) {
+		if depth > 64 || ctx.Err() != nil || maxEntries <= 0 {
+			return
+		}
+		f, err := tree.Open(dir)
 		if err != nil {
 			return
 		}
-		for _, e := range entries {
-			if visited >= maxEntries {
+		defer f.Close()
+		for maxEntries > 0 && ctx.Err() == nil {
+			entries, err := f.ReadDir(min(128, maxEntries))
+			if err != nil {
 				return
 			}
-			visited++
-			p := filepath.Join(dir, e.Name())
-			info, err := os.Lstat(p)
-			if err != nil {
-				continue
-			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				continue
-			}
-			if info.IsDir() {
-				walk(p)
-			} else if info.Mode().IsRegular() {
-				total += info.Size()
+			maxEntries -= len(entries)
+			for _, e := range entries {
+				if ctx.Err() != nil {
+					return
+				}
+				info, err := e.Info()
+				if err != nil {
+					continue
+				}
+				if info.IsDir() {
+					walk(filepath.Join(dir, e.Name()), depth+1)
+				} else if info.Mode().IsRegular() {
+					total += info.Size()
+				}
 			}
 		}
 	}
-	walk(root)
+	walk(".", 0)
 	return total
 }

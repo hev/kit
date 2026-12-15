@@ -126,11 +126,11 @@ func (r Runner) diskFree(path string) (uint64, error) {
 	return DiskFreeBytes(path)
 }
 
-func (r Runner) compactRuns(opts dispatch.CompactOptions) (dispatch.CompactReport, error) {
+func (r Runner) compactRuns(ctx context.Context, opts dispatch.CompactOptions) (dispatch.CompactReport, error) {
 	if r.CompactRuns != nil {
 		return r.CompactRuns(opts)
 	}
-	return dispatch.CompactEndedRuns(opts)
+	return dispatch.CompactEndedRunsContext(ctx, opts)
 }
 
 // Run executes one bounded hygiene pass. In dryRun mode, zero files are modified
@@ -178,18 +178,18 @@ func (r Runner) Run(ctx context.Context, cfg Config, dryRun bool) (Report, error
 	underPressure := diskErr == nil && minBytes > 0 && freeBefore < minBytes
 	rep.UnderPressure = underPressure
 
-	compactRep, compactErr := r.compactRuns(dispatch.CompactOptions{
+	compactRep, compactErr := r.compactRuns(ctx, dispatch.CompactOptions{
 		OlderThan: cfg.CompactAfterDuration(),
 		Now:       start,
 		DryRun:    dryRun,
 	})
 	if compactErr != nil {
 		rep.Errors = append(rep.Errors, sanitizeError(compactErr, home))
-	} else {
-		rep.CompactedRuns = compactRep.Compacted
-		rep.KeptRuns = compactRep.Kept
-		rep.BytesFreed += compactRep.BytesFreed
 	}
+	// Cancellation can arrive after some checkouts were removed.
+	rep.CompactedRuns = compactRep.Compacted
+	rep.KeptRuns = compactRep.Kept
+	rep.BytesFreed += compactRep.BytesFreed
 
 	tmpRep, tmpErr := PruneTmpDirs(r.resolvedTempDir(), cfg.PruneTmpAfterDuration(), start, dryRun, r.TmpOwned)
 	if tmpErr != nil {

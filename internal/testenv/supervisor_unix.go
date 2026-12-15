@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package testenv
 
@@ -30,11 +30,30 @@ func LiveSupervisor(t *testing.T, dir string) {
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		b, err := exec.CommandContext(ctx, "/bin/ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
+		cmd := exec.CommandContext(ctx, "/bin/ps", "-p", strconv.Itoa(pid), "-o", "lstart=")
+		env := make([]string, 0, len(os.Environ())+3)
+		for _, entry := range os.Environ() {
+			key, _, _ := strings.Cut(entry, "=")
+			switch {
+			case strings.EqualFold(key, "TZ"),
+				strings.EqualFold(key, "LC_ALL"),
+				strings.EqualFold(key, "LC_TIME"),
+				strings.EqualFold(key, "LANG"):
+				continue
+			}
+			env = append(env, entry)
+		}
+		cmd.Env = append(env, "LC_ALL=C", "LANG=C", "TZ=UTC")
+		b, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
 		}
-		created = strings.TrimSpace(string(b))
+		raw := strings.TrimSpace(string(b))
+		ts, err := time.ParseInLocation(time.ANSIC, raw, time.UTC)
+		if err != nil {
+			t.Fatalf("parse UTC ps lstart %q: %v", raw, err)
+		}
+		created = "utc:" + ts.UTC().Format("2006-01-02T15:04:05Z")
 	}
 	body, err := json.Marshal(struct {
 		PID     int    `json:"pid"`

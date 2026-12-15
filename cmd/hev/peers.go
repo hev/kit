@@ -47,7 +47,10 @@ func pinnedPeersArgs(argv []string) ([]string, bool) {
 // their re-entrant calls) never forward to HEV_PEERS_BACKEND, and neither do
 // inbox-hook and runtime, which only this implementation provides.
 func newPeersCommand(pinned bool) *cobra.Command {
-	c := &cobra.Command{Use: "peers [ls|read|send|close|wait|chat|role|inbox|managed|beacon|inbox-hook|runtime]", Short: "List, read and message local or SSH agent peers", DisableFlagParsing: true, SilenceUsage: true, SilenceErrors: true, Long: compat.Usage}
+	c := &cobra.Command{Use: "peers [ls|read|send|close|wait|chat|role|inbox|search|history-sync|managed|beacon|inbox-hook|runtime]", Short: "List, read and message local or SSH agent peers", DisableFlagParsing: true, SilenceUsage: true, SilenceErrors: true, Long: compat.Usage}
+	if pinned || os.Getenv("HEV_PEERS_BACKEND") == "" {
+		c.Long += "\nPicker sessions keep their workspace across directory changes via @session-workspace."
+	}
 	c.RunE = func(c *cobra.Command, args []string) error {
 		// Help never executes a backend; `peers chat --help` is the chat usage.
 		for _, arg := range args {
@@ -55,9 +58,20 @@ func newPeersCommand(pinned bool) *cobra.Command {
 				return c.Help()
 			}
 		}
+		// Keep private input away from external backends, even when a
+		// caller tries to prefix a history command with a sender override.
+		history := func(a []string) bool {
+			return len(a) > 0 && (a[0] == "search" || a[0] == "history-sync")
+		}
+		if history(args) {
+			return runPeerHistory(c, args)
+		}
 		args, err := workspaceRawArgs(args)
 		if err != nil {
 			return err
+		}
+		if history(args) || len(args) >= 3 && args[0] == "--from" && history(args[2:]) {
+			return errHistoryArgs
 		}
 		if len(args) > 0 && args[0] == "owner-key" {
 			keys := newPeersOwnerKeyCommand()
@@ -104,7 +118,9 @@ func newPeersCommand(pinned bool) *cobra.Command {
 			return child.Run()
 		}
 		if nativePeersEngine(args) && !(listing && scope.Enabled) {
-			return peers.New().Run(c.Context(), args, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr())
+			engine := peers.New()
+			engine.Scope = scope
+			return engine.Run(c.Context(), args, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr())
 		}
 		if len(args) > 0 && (args[0] == "list" || args[0] == "show") {
 			args = append([]string{map[string]string{"list": "ls", "show": "read"}[args[0]]}, args[1:]...)

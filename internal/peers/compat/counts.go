@@ -10,7 +10,7 @@ import (
 )
 
 // AgentCounts is the local agent-pane tally hev peers ls would show: panes
-// in the foh/boh roles running a recognised agent, split by peers' own state
+// in the participating roles running a recognised agent, split by peers' own state
 // reading. Headless rows (dispatch workers, managed runners, orphan agent
 // processes) are not panes and are left out.
 type AgentCounts struct {

@@ -74,8 +74,8 @@ func richFixtureSources() Sources {
 				},
 			}
 		},
-		SecretsStatus: func() *secrets.Status {
-			return &secrets.Status{
+		SecretsStatus: func() *secrets.MetricsSnapshot {
+			return &secrets.MetricsSnapshot{
 				Budget: secrets.BudgetStatus{
 					Hourly:     40,
 					UsedHour:   12,
@@ -83,7 +83,6 @@ func richFixtureSources() Sources {
 					UsedDay:    50,
 					LastCaller: "op://vault/secret-item/api_key",
 				},
-				ReadLog: "/home/alice/.hev/secrets/op-reads.log",
 			}
 		},
 		Orchestrators: func() ([]dispatch.OrchestratorState, error) {
@@ -147,7 +146,7 @@ func TestLoopbackDogStatsDAndPrometheusEmissionAndPrivacy(t *testing.T) {
 	// Collect initial UDP batch(es) emitted immediately on Start.
 	var udpLines []string
 	deadline := time.After(3 * time.Second)
-	for len(udpLines) < 20 {
+	for len(udpLines) < len(Collect(ctx, cfg, richFixtureSources())) {
 		select {
 		case pkt := <-receivedCh:
 			if len(pkt) > MaxDatagramBytes {

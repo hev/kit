@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -92,6 +96,7 @@ func (e *Engine) Handler(token string) http.Handler {
 		local := *e
 		local.inboxOnly = true
 		local.remote = true
+		local.remoteTag = r.Header.Get(dispatchtag.Header)
 		var status DeliveryStatus
 		local.deliveryStatus = &status
 		args := []string{"send", q.Target, "-", "--from", q.From}
@@ -119,28 +124,96 @@ func (e *Engine) Handler(token string) http.Handler {
 }
 
 // StartListener is disabled unless listen is explicitly configured. The caller owns shutdown.
+// An address not assigned yet is retried in the background so capture can start.
 func StartListener(ctx context.Context, cfg NetworkConfig) (func(), error) {
+	listen := func(ctx context.Context, network, address string) (net.Listener, error) {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return (&net.ListenConfig{}).Listen(ctx, network, address)
+	}
+	return startListener(ctx, cfg, listen, time.Second, slog.Default())
+}
+
+func bindAddressUnavailable(err error) bool {
+	// Winsock reports WSAEADDRNOTAVAIL rather than the portable errno.
+	return errors.Is(err, syscall.EADDRNOTAVAIL) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10049))
+}
+
+func startListener(parent context.Context, cfg NetworkConfig, listen func(context.Context, string, string) (net.Listener, error), delay time.Duration, logger *slog.Logger) (func(), error) {
 	if cfg.Listen == "" {
 		return func() {}, nil
 	}
 	if len(cfg.Token) < 32 {
 		return nil, fmt.Errorf("peers listener requires a token of at least 32 characters")
 	}
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
+	ctx, cancel := context.WithCancel(parent)
+	// Keep malformed addresses, occupied ports and permission failures synchronous.
+	ln, err := listen(ctx, "tcp", cfg.Listen)
+	if err != nil && !bindAddressUnavailable(err) {
+		cancel()
 		return nil, err
 	}
 	srv := &http.Server{Handler: New().Handler(cfg.Token), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	done := make(chan struct{})
-	go func() { _ = srv.Serve(ln); close(done) }()
+	go func() {
+		defer close(done)
+		if err != nil {
+			logger.Warn("peers listener waiting for bind address; capture continues")
+		}
+		for err != nil {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			ln, err = listen(ctx, "tcp", cfg.Listen)
+			if err != nil && !bindAddressUnavailable(err) {
+				// Do not log raw bind errors: they can contain local configuration data.
+				if ctx.Err() == nil {
+					logger.Error("peers listener bind failed; endpoint disabled")
+				}
+				return
+			}
+			if delay < 30*time.Second {
+				delay = min(delay*2, 30*time.Second)
+			}
+		}
+		if ctx.Err() != nil {
+			ln.Close()
+			return
+		}
+		logger.Info("peers listener bound")
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("peers listener stopped unexpectedly")
+		}
+	}()
 	go func() {
 		select {
 		case <-ctx.Done():
-			srv.Close()
+			drainServer(srv, listenerDrain)
 		case <-done:
 		}
 	}()
-	return func() { srv.Close(); <-done }, nil
+	return func() { cancel(); drainServer(srv, listenerDrain); <-done }, nil
+}
+
+// listenerDrain bounds how long stopping the listener waits for requests in
+// flight. A dispatch RPC runs `hev dispatch rpc` as a child for the request's
+// life (it may be admitting a run); the daemon re-executes onto a new build
+// right after this returns, and must not cut that child off mid-write. The
+// server's write timeout already bounds a request.
+var listenerDrain = 20 * time.Second
+
+// drainServer stops accepting, waits up to d for requests in flight, then
+// closes whatever is left.
+func drainServer(srv *http.Server, d time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	if srv.Shutdown(ctx) != nil {
+		srv.Close()
+	}
 }
 
 type HEVDTransport struct {
@@ -197,7 +270,7 @@ func (t HEVDTransport) Execute(ctx context.Context, host string, args []string, 
 	// One attempt: a configured endpoint that is down, slow or ambiguous is an
 	// error, never a reason to deliver again over SSH.
 	var d delivery
-	if err := hevdnet.PostJSON(ctx, client, host, ep, "/v1/peers/enqueue", q, &d, maxWire); err != nil {
+	if err := hevdnet.PostJSONWith(ctx, client, host, ep, "/v1/peers/enqueue", dispatchtag.Headers(dispatchtag.WorkerTag()), q, &d, maxWire); err != nil {
 		var he *hevdnet.Error
 		if errors.As(err, &he) && he.Unreachable {
 			return fmt.Errorf("%w; message not delivered", err)

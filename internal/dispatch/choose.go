@@ -32,14 +32,19 @@ func resolveChoice(ctx context.Context, target FallbackTarget, defaultHarness, p
 	defaultChoice := target.Harness
 	if defaultChoice == "auto" {
 		defaultChoice = defaultHarness
+		if checkEffort(defaultChoice, target.Effort) != nil {
+			defaultChoice = defaultDispatchHarness
+		}
 	}
 	result := choose.RouteResult{Choice: defaultChoice, Fallback: true, FallbackReason: "invalid choose configuration"}
 	client, err := choose.Load()
 	if err == nil {
 		cfg := &client.Config
 		matches := func(value string) bool {
-			h, m, ok := choose.Candidate(value)
-			return ok && (target.Harness == "auto" || h == target.Harness) &&
+			h, m, effort, ok := choose.Candidate(value)
+			return ok && checkEffort(h, target.Effort) == nil &&
+				(target.Effort == "" || effort == "" || effort == target.Effort) &&
+				(target.Harness == "auto" || h == target.Harness) &&
 				(target.Model == "" || target.Model == "auto" || m == "" || m == target.Model)
 		}
 		if !matches(cfg.Fallback) {
@@ -60,8 +65,11 @@ func resolveChoice(ctx context.Context, target FallbackTarget, defaultHarness, p
 	if result.Fallback {
 		fmt.Fprintf(os.Stderr, "warning: %s; using the choose fallback\n", result.FallbackReason)
 	}
-	harness, model, _ := choose.Candidate(result.Choice)
+	harness, model, effort, _ := choose.Candidate(result.Choice)
 	target.Harness = harness
+	if target.Effort == "" {
+		target.Effort = effort
+	}
 	if target.Model == "auto" || target.Model == "" {
 		target.Model = model
 	}
@@ -76,7 +84,8 @@ func resolveOrderChoice(m *Meta, text string) {
 		return
 	}
 	target, provenance := resolveChoice(context.Background(), FallbackTarget{m.Harness, m.Model, m.Effort}, defaultDispatchHarness, routingPrompt(text))
-	m.Harness, m.Model, m.ChoiceProvenance = target.Harness, target.Model, provenance
+	m.Harness, m.Model, m.Effort = target.Harness, target.Model, target.Effort
+	m.ChoiceProvenance = provenance
 }
 
 // Only the title, Goal and Scope are sent. Frontmatter, acceptance,
@@ -147,7 +156,7 @@ func launchConfirmation(name string, m Meta) string {
 		}
 		// Explicit models need not have passed choose's candidate validation.
 		// Refuse non-identifiers rather than echoing arbitrary configuration.
-		if _, _, ok := choose.Candidate(m.Harness + "/" + m.Model); !ok {
+		if _, _, effort, ok := choose.Candidate(m.Harness + "/" + m.Model); !ok || effort != "" {
 			target += "[REDACTED]"
 		} else {
 			target += choose.Scrub(m.Model, "")

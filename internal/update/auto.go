@@ -3,6 +3,7 @@ package update
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -38,6 +39,11 @@ type AutoResult struct {
 // updates on with a channel chosen; otherwise, when the schedule says so, it
 // updates by the same path as `hev update`, without restarting the daemon's
 // own service: the caller re-executes. Failures back off exponentially.
+//
+// Running dispatch runs and orchestrator rounds do not defer it: each is a
+// detached process with its state on disk, which the re-executed daemon reads
+// as the old one did. A hold, a run being admitted, and work a failed restart
+// could kill (Updater.Busy) defer it, up to [update] max_defer.
 func (u *Updater) Auto(ctx context.Context) AutoResult {
 	if !u.Config.AutoEnabled() {
 		return AutoResult{}
@@ -53,7 +59,8 @@ func (u *Updater) Auto(ctx context.Context) AutoResult {
 	u.By = "daemon"
 	interval := u.Config.CheckInterval()
 	forced := ""
-	if d := u.Deferral(); d.Deferred() {
+	d := u.Deferral()
+	if d.Deferred() {
 		reason := d.String()
 		since := st.DeferredSince
 		if since.IsZero() {
@@ -103,6 +110,9 @@ func (u *Updater) Auto(ctx context.Context) AutoResult {
 	}
 	if forced != "" {
 		rep.Steps = append([]string{forced}, rep.Steps...)
+	}
+	if err == nil && rep.Changed && len(d.Running) > 0 {
+		rep.Steps = append(rep.Steps, "updated beside running work, which keeps running: "+strings.Join(d.Running, ", "))
 	}
 	st, lerr := u.LoadState()
 	if lerr != nil {

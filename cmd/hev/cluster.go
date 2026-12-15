@@ -20,7 +20,7 @@ const clusterWorkspaceHelp = `Workspace scoping:
   - Isolated ring ([workspaces.<name>.cluster] with key_op_ref, seeds, network):
     hosts in that workspace join a separate SWIM ring with its own encryption
     key. Running cluster ls or status on a member of that ring reports the
-    isolated ring; running from a front-of-house host on another ring reports
+    isolated ring; running from a client on another ring reports
     an isolated non-member view without leaking this host's ring.
   - Shared ring ([cluster] without [workspaces.<name>.cluster]):
     cluster ls, owners, and status filter members, counts, rolling windows, and
@@ -139,7 +139,7 @@ func runClusterCommand(cmd *cobra.Command, action, address string) error {
 // clusterOwnersHelp documents the owner fields hev/shell reads.
 const clusterOwnersHelp = `Each member in --json carries what reports to whom on it:
 
-  "owners": [{"owner": "macbook/foh-kit-15", "runs": 2, "orchestrators": 1}],
+  "owners": [{"owner": "macbook/kit-2", "runs": 2, "orchestrators": 1}],
   "owners_at": "2026-11-29T15:20:00Z",
   "owners_stale": false
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/hev/kit/internal/daemon"
 	"github.com/hev/kit/internal/harness"
+	"github.com/hev/kit/internal/layer"
 	"github.com/hev/kit/internal/store"
 	tracepkg "github.com/hev/kit/internal/trace"
 	"github.com/hev/kit/pkg/search"
@@ -60,6 +61,7 @@ var (
 )
 
 func init() {
+	lsCmd.Flags().StringArray("tag", nil, "Only sessions indexed with this dispatch tag")
 	lsCmd.Flags().StringVar(&lsOrder, "order", "", "Only traces belonging to a dispatch order")
 	lsCmd.Flags().StringVar(&lsContext, "context", "", "Only dispatch worker sessions given this context bundle digest")
 	lsCmd.Flags().StringVar(&lsSince, "since", "1d", "Show sessions started within this window (e.g. 1h, 30m, 1d, 5d)")
@@ -75,6 +77,10 @@ func init() {
 }
 
 func runLs(cmd *cobra.Command, args []string) error {
+	tag, err := dispatchTagFlag(cmd)
+	if err != nil {
+		return err
+	}
 	cl, err := traces(traceNamespace)
 	if err != nil {
 		return err
@@ -90,7 +96,7 @@ func runLs(cmd *cobra.Command, args []string) error {
 			[]any{"start", "Gte", day.UnixMilli()},
 			[]any{"start", "Lt", day.AddDate(0, 0, 1).UnixMilli()},
 		}}
-	} else if orderUsesTimeWindow(lsOrder+lsContext, cmd.Flags().Changed("since"), lsAll, lsDays) {
+	} else if orderUsesTimeWindow(lsOrder+lsContext+tag, cmd.Flags().Changed("since"), lsAll, lsDays) {
 		spec := lsSince
 		if lsAll {
 			spec = "5d"
@@ -105,9 +111,19 @@ func runLs(cmd *cobra.Command, args []string) error {
 		filter = []any{"start", "Gte", now.Add(-since).UnixMilli()}
 	}
 	filter = sessionScopeFilter(filter, lsOrder, lsContext)
-	all, err := cl.ListSessionRows(1000, filter)
+	limit := 1000
+	if tag != "" {
+		filter = layer.And(filter, []any{"dispatch_tag", "Eq", tag})
+		limit = -1
+	}
+	all, err := cl.ListSessionRows(limit, filter)
 	if err != nil {
 		return err
+	}
+	for _, s := range all {
+		if tag != "" && s.DispatchTag != tag {
+			return fmt.Errorf("trace archive did not honor --tag")
+		}
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Start > all[j].Start })
 

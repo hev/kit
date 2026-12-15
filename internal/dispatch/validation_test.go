@@ -306,3 +306,87 @@ func TestValidationLaunchFailed(t *testing.T) {
 		}
 	}
 }
+
+// An explicit reservation needs the caller's authority and the inspected head.
+// A later verdict may only update that same implementation revision.
+func TestValidationReservationScopeAndRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name, authority, revision, next, refusal string
+	}{
+		{"current", "validate", "abc", "abc", ""},
+		{"advanced after launch", "validate", "abc", "def", ""},
+		{"advanced before reservation", "validate", "old", "", "head changed"},
+		{"read only", "say", "abc", "", "lacks authority validate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orchHome(t)
+			_, err := ApplyOrchestrator("---\nkind: orchestrator\nname: round\ngoal: test\nmode: once\nauthority: ["+tc.authority+"]\nmanages:\n  runs: {names: [impl]}\n---\ntest\n", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HEV_ORCHESTRATOR", "round")
+			dir := filepath.Join(Root(), "impl")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteJSON(filepath.Join(dir, "meta.json"), Meta{Order: Order{Name: "impl", Repo: "app"}}); err != nil {
+				t.Fatal(err)
+			}
+			result := filepath.Join(dir, "result.json")
+			if err := WriteJSON(result, Result{Head: "abc", End: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			r, err := Handle(Request{Action: "validation-reserve", Name: "impl", Meta: Meta{Revision: tc.revision}, Caller: &Caller{}})
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) || len(validationRecords(dir)) != 0 {
+					t.Fatalf("reservation: %+v %v", r, err)
+				}
+				return
+			}
+			if err != nil || r.Message != "impl-v1" {
+				t.Fatalf("reservation: %+v %v", r, err)
+			}
+			if err := WriteJSON(result, Result{Head: tc.next, End: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			verdict := &Verdict{Verdict: "pass", Items: []VerdictItem{{Item: "tested", Result: "pass", Evidence: []string{"log"}, Note: "ok"}}}
+			if err := recordValidation(dir, ValidationRecord{Name: r.Message, Host: "mini", Revision: "abc", State: "pass", Verdict: verdict}); err != nil {
+				t.Fatal(err)
+			}
+			rows := validationRecords(dir)
+			current := tc.next == "abc"
+			var got Result
+			if err := readJSON(result, &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].Revision != "abc" || (rows[0].State == "stale") == current || exists(filepath.Join(dir, "verdict.json")) != current || (got.Verdict != nil) != current {
+				t.Fatalf("records %+v result %+v", rows, got)
+			}
+		})
+	}
+}
+
+// Selecting a validator cannot add that host to a qualified run grant.
+func TestValidationTargetAdmission(t *testing.T) {
+	for _, tc := range []struct{ scope, model, refusal string }{
+		{"oven/impl, mini/impl", "review", ""},
+		{"oven/impl", "review", "outside manages scope"},
+		{"oven/impl, mini/impl", "other", "configured harness and model"},
+	} {
+		t.Run(tc.scope+tc.model, func(t *testing.T) {
+			orchHome(t)
+			t.Setenv("HEV_DISPATCH_CONFIG", writeDispatchConfig(t, "[validation]\nharness='codex'\nmodel='review'\n"))
+			_, err := ApplyOrchestrator("---\nkind: orchestrator\nname: round\ngoal: test\nmode: once\nauthority: [validate]\nmanages:\n  runs: {names: ["+tc.scope+"]}\n---\ntest\n", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := Request{Action: "start", Name: "impl-v1", Orchestrator: "round", AdmissionOnly: true,
+				Order: "---\nname: impl\nrepo: app\nhost: oven\n---\n## Acceptance\n- Check.\n",
+				Meta:  Meta{Parent: "impl", ParentHostName: "oven", Order: Order{Name: "impl-v1", Host: "mini", Repo: "app", Harness: "codex", Model: tc.model, Validation: "none"}}}
+			_, err = Handle(q)
+			if (err == nil) != (tc.refusal == "") || err != nil && !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("admission: %v", err)
+			}
+		})
+	}
+}

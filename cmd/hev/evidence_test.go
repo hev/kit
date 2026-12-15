@@ -194,3 +194,18 @@ func TestEvidenceClaimPairing(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
+
+func TestDispatchTagEvidence(t *testing.T) {
+	evidenceHome(t)
+	t.Setenv("HEV_DISPATCH_TAG", "map-42")
+	for _, name := range []string{"sample", ""} {
+		t.Setenv("HEV_RUN", name)
+		if _, _, err := runEvidence(t, "", "create", "--title", "Sample "+name, "--source", "browser-use", "--tag", "manual"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, _, err := runEvidence(t, "", "ls", "--json", "--tag", "MAP-42")
+	if err != nil || !strings.Contains(out, "Sample sample") || !strings.Contains(out, "manual") || strings.Count(out, "Sample") != 1 {
+		t.Fatal(out, err)
+	}
+}

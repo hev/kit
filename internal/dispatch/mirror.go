@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -159,18 +160,20 @@ func queuedMirror(entry queueEntry, state string, update time.Time) *kitapi.Mirr
 	return mirrorOrder(entry.Request.Meta, result, state, mirrorOrderTitle(entry.Request.Order), update)
 }
 
-func readOrderMirror(name, selected string) *kitapi.MirroredOrder {
+// Keep the grouping label on the native response envelope. The hosted
+// mirror rejects unknown fields and must continue to receive its v1 body.
+func readOrderMirror(name, selected string) (*kitapi.MirroredOrder, string) {
 	dir := filepath.Join(Root(), name)
 	var m Meta
 	if readJSON(filepath.Join(dir, "meta.json"), &m) != nil {
 		var entry queueEntry
 		if readJSON(queuePath(name), &entry) == nil && checkRunWorkspace(selected, entry.Request.Meta) == nil {
-			return queuedMirror(entry, "queued", entry.Enqueued)
+			return queuedMirror(entry, "queued", entry.Enqueued), entry.Request.Meta.Tag
 		}
-		return nil
+		return nil, ""
 	}
 	if m.Forward != nil || checkRunWorkspace(selected, m) != nil {
-		return nil
+		return nil, ""
 	}
 	var result Result
 	_ = readJSON(filepath.Join(dir, "result.json"), &result)
@@ -212,7 +215,7 @@ func readOrderMirror(name, selected string) *kitapi.MirroredOrder {
 		result.End = time.Now().UTC()
 		stamp = result.End
 	}
-	return mirrorOrder(m, result, state, mirrorTitle(dir), stamp)
+	return mirrorOrder(m, result, state, mirrorTitle(dir), stamp), m.Tag
 }
 
 type mirrorWatch struct {
@@ -278,7 +281,7 @@ func RunOrderMirror() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 7*24*time.Hour)
 	defer cancel()
-	watch.run(ctx, 30*time.Second, func(ctx context.Context) (*kitapi.MirroredOrder, bool) {
+	snapshot := func(ctx context.Context) (*kitapi.MirroredOrder, bool) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		r, err := rpcTransport(ctx, watch.Host, Request{Action: "mirror-snapshot", Name: watch.Order.Name, WorkspaceName: watch.Workspace})
@@ -286,15 +289,21 @@ func RunOrderMirror() {
 			return nil, false
 		}
 		return r.MirroredOrder, true
-	})
+	}
+	if !watch.Watch {
+		if current, _ := snapshot(ctx); current != nil && current.StartedAt.Equal(watch.Order.StartedAt) {
+			watch.Order = *current
+		}
+	}
+	watch.run(ctx, 5*time.Second, snapshot)
 }
 
-func (w mirrorWatch) run(ctx context.Context, interval time.Duration, snapshot func(context.Context) (*kitapi.MirroredOrder, bool)) {
+func (w mirrorWatch) run(ctx context.Context, interval time.Duration, snapshot func(context.Context) (*kitapi.MirroredOrder, bool)) bool {
 	order := &w.Order
 	var sent kitapi.MirroredOrder
 	scrubber, err := redact.New([]byte("hev dispatch mirrored order metadata"))
 	if err != nil {
-		return
+		return false
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -302,31 +311,59 @@ func (w mirrorWatch) run(ctx context.Context, interval time.Duration, snapshot f
 	for {
 		signIn, ok := orderMirrorSignIn(w.Workspace)
 		if !ok || signIn.fingerprint() != w.Binding {
-			return
+			return false
 		}
 		if order != nil {
 			if order.Name != w.Order.Name || order.Host != w.Order.Host ||
 				(!order.StartedAt.Equal(w.Order.StartedAt) && w.Order.State != "queued") {
-				return // a newer attempt has its own publisher
+				return false // a newer attempt has its own publisher
 			}
 			safe := *order
 			for _, field := range []*string{&safe.Title, &safe.Decision, &safe.Error} {
 				*field = cleanMirrorText(scrubber, *field, signIn.Key)
 			}
-			if sent != safe {
-				if err := kitapi.New(signIn.API, signIn.Key).MirrorOrder(ctx, safe); err != nil {
-					mirrorDebug()
-				} else {
-					sent = safe
+			safe.Updates = append([]kitapi.OrderUpdate(nil), order.Updates...)
+			for i := range safe.Updates {
+				u := &safe.Updates[i]
+				u.Text = cleanMirrorText(scrubber, u.Text, signIn.Key)
+				u.Actor = cleanMirrorText(scrubber, u.Actor, signIn.Key)
+			}
+			if !reflect.DeepEqual(sent, safe) {
+				client := kitapi.New(signIn.API, signIn.Key)
+				batch := safe
+				// A lost response may replay a batch. Only suppress updates
+				// acknowledged by this watcher, never advance on failure.
+				known := make(map[kitapi.OrderUpdate]bool, len(sent.Updates))
+				for _, u := range sent.Updates {
+					known[u] = true
+				}
+				var remaining []kitapi.OrderUpdate
+				for _, u := range safe.Updates {
+					if !known[u] {
+						remaining = append(remaining, u)
+					}
+				}
+				for {
+					n := min(32, len(remaining))
+					batch.Updates = remaining[:n]
+					if err := client.MirrorOrder(ctx, batch); err != nil {
+						mirrorDebug()
+						break
+					}
+					remaining = remaining[n:]
+					if len(remaining) == 0 {
+						sent = safe
+						break
+					}
 				}
 			}
 			if !w.Watch || !mirrorActive(order.State) {
-				return
+				return reflect.DeepEqual(sent, safe)
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-ticker.C:
 			var reached bool
 			order, reached = snapshot(ctx)
@@ -335,7 +372,7 @@ func (w mirrorWatch) run(ctx context.Context, interval time.Duration, snapshot f
 			} else if reached {
 				missing++
 				if missing >= 3 {
-					return
+					return false
 				}
 			}
 		}

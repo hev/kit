@@ -19,8 +19,8 @@ func TestPanesKeepsLiteralEscapeOnTmux34(t *testing.T) {
 	// tmux there would shadow a fake anywhere else.
 	bin := filepath.Join(home, ".local", "bin")
 	must(t, os.MkdirAll(bin, 0o755))
-	must(t, os.WriteFile(filepath.Join(home, "plain"), []byte(tmux34Plain+"\n"), 0o644))
-	must(t, os.WriteFile(filepath.Join(home, "quoted"), []byte(tmux34Quoted+"\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(home, "plain"), []byte(tmux34Plain+"\\037hev\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(home, "quoted"), []byte(tmux34Quoted+"\\037hev\n"), 0o644))
 	script := "#!/bin/sh\n" +
 		"echo \"$*\" >> \"" + home + "/calls\"\n" +
 		"case \"$*\" in *list-panes*'#{q:'*) cat \"" + home + "/quoted\";; *list-panes*) cat \"" + home + "/plain\";; esac\n"
@@ -41,7 +41,7 @@ func TestPanesKeepsLiteralEscapeOnTmux34(t *testing.T) {
 			t.Fatalf("round %d: pane %%0 dropped", round)
 		}
 		if found.Title != `literal\037title` || found.Cwd != `/tmp/w\037d $x\y` || found.Session != "alpha" ||
-			found.PID != 1313881 || found.TmuxIdentity != "1313880:$0:1794271619" {
+			found.SessionWorkspace != "hev" || found.PID != 1313881 || found.TmuxIdentity != "1313880:$0:1794271619" {
 			t.Fatalf("round %d: row %+v", round, *found)
 		}
 	}

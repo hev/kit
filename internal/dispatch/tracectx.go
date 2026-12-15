@@ -27,7 +27,7 @@ const (
 
 // Caller is what the dispatching process could learn about who asked.
 type Caller struct {
-	// Session is the calling tmux session name, such as a FOH session.
+	// Session is the calling tmux session name, such as a coordinator session.
 	Session string `json:"session,omitempty"`
 	// Harness and HarnessSession identify the calling agent's own session,
 	// when its harness exposes one in the environment.
@@ -115,7 +115,7 @@ func DetectCaller() Caller {
 	return c
 }
 
-// CallerSession names the caller's own terminal session, such as a FOH tmux
+// CallerSession names the caller's own terminal session, such as a coordinator tmux
 // session on the caller's own server. The CLI sets it.
 var CallerSession func() string
 
@@ -240,7 +240,7 @@ func withoutTraceEnv(env []string) []string {
 	for _, item := range env {
 		key, _, _ := strings.Cut(item, "=")
 		switch strings.ToUpper(key) {
-		case "TRACEPARENT", "TRACESTATE", "HEV_TRACE_ID", "HEV_SPAN_ID", "HEV_RUN":
+		case "TRACEPARENT", "TRACESTATE", "HEV_TRACE_ID", "HEV_SPAN_ID", "HEV_RUN", "HEV_DISPATCH_TAG":
 			continue
 		}
 		out = append(out, item)

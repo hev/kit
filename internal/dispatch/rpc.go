@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/hev/kit/internal/attention"
+	"github.com/hev/kit/internal/dispatchtag"
 	"github.com/hev/kit/internal/hostlabel"
 	"github.com/hev/kit/internal/reviewnotes"
 	"github.com/hev/kit/internal/sandbox"
@@ -94,6 +95,10 @@ type Request struct {
 	// the run's branch, holding only commits after Since when it is set.
 	Bundle bool   `json:"bundle,omitempty"`
 	Since  string `json:"since,omitempty"`
+	// DryRun, Disable and Reset shape host-local recovery RPC requests.
+	DryRun  bool `json:"dry_run,omitempty"`
+	Disable bool `json:"disable,omitempty"`
+	Reset   bool `json:"reset,omitempty"`
 }
 type Row struct {
 	Position     int      `json:"position,omitempty"`
@@ -125,8 +130,11 @@ type Row struct {
 	// Attention reports a Slack notice still retrying or failed here
 	// (https://hevkit.com/docs/notify); empty when every post went through.
 	Attention string `json:"attention,omitempty"`
+	// Recovery summarizes host-local recovery status when non-empty.
+	Recovery string `json:"recovery,omitempty"`
 }
 type Response struct {
+	Tag              string                `json:"tag,omitempty"`
 	Sandboxes        *sandbox.Inventory    `json:"sandbox_inventory,omitempty"`
 	SandboxesRunning int                   `json:"sandboxes_running"`
 	SandboxSummary   []sandbox.Active      `json:"sandboxes"`
@@ -197,6 +205,9 @@ type Response struct {
 	Review *ReviewFetch `json:"review,omitempty"`
 	// Adopt answers adopt.
 	Adopt *AdoptResult `json:"adopt,omitempty"`
+	// Recovery and RecoveryRecord answer host-local recovery RPC actions.
+	Recovery       *RecoveryReport `json:"recovery,omitempty"`
+	RecoveryRecord *RecoveryRecord `json:"recovery_record,omitempty"`
 }
 
 // OrchestratorShowFiles are the state files orchestrate show prints, locally
@@ -221,7 +232,26 @@ func RPC(ctx context.Context, h Host, q Request) (Response, error) {
 	}
 
 	requestOrchestratorIdentity(&q)
-	if q.Orchestrator != "" && !q.AdmissionOnly && !workerInternal(q.Action) {
+	// Leave default starts wire-compatible. Targets derive the same tag
+	// from the order and owner. Only overrides need a new frontmatter key.
+	if q.Action == "start" && q.Meta.Tag != "" {
+		if err := dispatchtag.CheckTag(q.Meta.Tag); err != nil {
+			return Response{}, err
+		}
+		o, err := Parse(q.Order)
+		if err != nil {
+			return Response{}, err
+		}
+		if ResolveTag(o, "", q.Orchestrator) != q.Meta.Tag {
+			q.Order, err = taggedOrder(q.Order, q.Meta.Tag)
+			if err != nil {
+				return Response{}, err
+			}
+		} else if o.Tag == "" {
+			q.Meta.Tag = ""
+		}
+	}
+	if q.Orchestrator != "" && !q.AdmissionOnly && !workerInternal(q) {
 		// Pin a live say to inbox-only delivery so a liveness race cannot turn
 		// a non-launching message into unreserved rework on the target.
 		if q.Action == "say" {
@@ -326,6 +356,9 @@ func rpcTransport(ctx context.Context, h Host, q Request) (Response, error) {
 // target parses orders strictly, so it refuses the context: key before
 // admission rather than launching a worker without its context.
 func remoteError(r Response) error {
+	if r.Error == "unknown key: tag" {
+		return fmt.Errorf("target does not support tag overrides; upgrade hev on the target")
+	}
 	if r.Error == "unknown key: context" || r.Error == "unknown key: context_recipe" {
 		v := r.Version
 		if v == "" {
@@ -382,8 +415,11 @@ func Inventory(c Config, host string) map[string]Response {
 	wg.Wait()
 	return out
 }
-func workerInternal(action string) bool {
-	return action == "validation-reserve" || action == "validation-result"
+
+// An explicit reservation is a caller mutation and needs validate authority.
+// Automatic follow-through and worker callbacks carry no caller.
+func workerInternal(q Request) bool {
+	return (q.Action == "validation-reserve" && q.Caller == nil) || q.Action == "validation-result"
 }
 
 func Handle(q Request) (r Response, handleErr error) {
@@ -420,7 +456,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			return r, err
 		}
 	}
-	if workerInternal(q.Action) {
+	if workerInternal(q) {
 		q.Orchestrator = ""
 	}
 	if e := admitOrchestrator(q); e != nil {
@@ -582,6 +618,9 @@ func Handle(q Request) (r Response, handleErr error) {
 				r.Files[f] = string(b)
 			}
 			r.Files["steer.json"] = steerReceipts(OrchestratorDir(name))
+			if rb, re := os.ReadFile(filepath.Join(OrchestratorDir(name), recoveryFile)); re == nil {
+				r.Files[recoveryFile] = string(rb)
+			}
 			if c := steerCounts(OrchestratorDir(name)); c != nil {
 				r.Message = c.Long()
 			}
@@ -599,9 +638,68 @@ func Handle(q Request) (r Response, handleErr error) {
 	if e = addReservations(live); e != nil {
 		return r, e
 	}
-	r.Running = len(live)
+	occupied, e := occupiedRuns()
+	if e != nil {
+		return r, e
+	}
+	r.Running = len(occupied)
 	if q.Action == "sweep" {
 		return r, SweepQueue()
+	}
+	if q.Action == "recover" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		var rep RecoveryReport
+		if q.DryRun {
+			rep, e = PreviewRecovery(ctx)
+		} else {
+			rep, e = SweepRecovery(ctx)
+		}
+		r.Recovery = &rep
+		return r, e
+	}
+	if q.Action == "recover-status" {
+		rep, err := RecoveryStatus(recoveryNow())
+		r.Recovery = &rep
+		return r, err
+	}
+	if q.Action == "recover-hold" {
+		switch q.Hold {
+		case "set":
+			var dur time.Duration
+			if strings.TrimSpace(q.HoldFor) != "" {
+				dur, e = time.ParseDuration(q.HoldFor)
+				if e != nil || dur <= 0 {
+					return r, fmt.Errorf("hold duration must be positive")
+				}
+			}
+			by := LocalSender()
+			if q.Caller != nil && q.Caller.Session != "" {
+				by = q.Caller.Session
+			}
+			h, err := SetRecoveryHold(dur, q.HoldReason, by)
+			if err != nil {
+				return r, err
+			}
+			rep, _ := RecoveryStatus(recoveryNow())
+			rep.Hold = &h
+			r.Recovery = &rep
+			return r, nil
+		case "release":
+			if err := ReleaseRecoveryHold(); err != nil {
+				return r, err
+			}
+			rep, err := RecoveryStatus(recoveryNow())
+			r.Recovery = &rep
+			return r, err
+		default:
+			return r, fmt.Errorf("unknown recovery hold action %q", q.Hold)
+		}
+	}
+	if q.Action == "recover-control" {
+		rec, err := ControlItemRecovery(q.Name, q.Disable, q.Reset, q.Note)
+		r.RecoveryRecord = &rec
+		return r, err
 	}
 	if q.Action == "workspace-gc" {
 		count, err := gcWorkspaceSlots(time.Now())
@@ -658,7 +756,9 @@ func Handle(q Request) (r Response, handleErr error) {
 			if m.Imported || checkRunWorkspace(q.WorkspaceName, m) != nil {
 				continue
 			}
+			rowActive := occupied[d.Name()]
 			if m.Forward != nil {
+				rowActive = false
 				if q.APILocalOnly {
 					continue
 				}
@@ -671,26 +771,28 @@ func Handle(q Request) (r Response, handleErr error) {
 					rp = &result
 					_ = json.Unmarshal([]byte(remote.Files["meta.json"]), &m)
 					_ = json.Unmarshal([]byte(remote.Files["result.json"]), &result)
-					live[d.Name()] = remote.Active
+					rowActive = remote.Active
 				} else {
 					result.Error = err.Error()
 				}
 			}
 			m.SameHost = m.SameHost || result.SameHost
-			row := Row{Kind: "run", Schedule: loadSchedule(filepath.Join(Root(), d.Name())), Meta: m, State: State(rp, live[d.Name()]), PR: result.PR, Head: result.Head, Trace: result.Session, Validation: result.Validation, Error: result.Error, NotifyError: result.NotifyError, Outcome: result.Outcome, Key: result.Key, Question: result.Question, Reason: result.Reason,
+			row := Row{Kind: "run", Schedule: loadSchedule(filepath.Join(Root(), d.Name())), Meta: m, State: State(rp, rowActive), PR: result.PR, Head: result.Head, Trace: result.Session, Validation: result.Validation, Error: result.Error, NotifyError: result.NotifyError, Outcome: result.Outcome, Key: result.Key, Question: result.Question, Reason: result.Reason,
 				ClosedAt: result.ClosedAt, ClosedBy: result.ClosedBy, ClosedReason: result.ClosedReason, SupersededBy: result.SupersededBy}
 			if q.APILocalOnly && result.Stopped {
 				row.State = "halted"
 			}
-			if q.APILocalOnly && live[d.Name()] && exists(filepath.Join(Root(), d.Name(), "stop")) {
+			if q.APILocalOnly && rowActive && exists(filepath.Join(Root(), d.Name(), "stop")) {
 				row.State = "halting"
 			}
 			if m.Forward == nil {
 				row.Attention = attentionStatus(filepath.Join(Root(), d.Name()))
 				row.Steer = steerCounts(filepath.Join(Root(), d.Name()))
-				if row.Steer != nil && row.Steer.Halting && live[d.Name()] {
+				if row.Steer != nil && row.Steer.Halting && rowActive {
 					row.State = "halting"
 				}
+				rec, hasRec := LoadRecoveryRecord(filepath.Join(Root(), d.Name()))
+				row.Recovery = RecoverySummary(rec, hasRec)
 			}
 			r.Rows = append(r.Rows, row)
 		}
@@ -772,7 +874,13 @@ func Handle(q Request) (r Response, handleErr error) {
 		return routeRPC(ctx, *m.Forward, q)
 	}
 	if q.Action == "mirror-snapshot" {
-		r.MirroredOrder = readOrderMirror(q.Name, workspaceOfRun(q.WorkspaceName))
+		r.MirroredOrder, r.Tag = readOrderMirror(q.Name, workspaceOfRun(q.WorkspaceName))
+		if r.MirroredOrder == nil || !dispatchtag.ValidTag(r.Tag) {
+			r.Tag = ""
+		}
+		if r.MirroredOrder != nil && m.Name == q.Name && !m.Imported && m.Forward == nil && checkRunWorkspace(workspaceOfRun(q.WorkspaceName), m) == nil {
+			r.MirroredOrder.Updates = mirrorUpdates(Root(), m)
+		}
 		return r, nil
 	}
 	if q.MirrorSnapshot && mirrorMutation(q) {
@@ -780,7 +888,7 @@ func Handle(q Request) (r Response, handleErr error) {
 		defer func() {
 			launched := (q.Action == "start" || q.Action == "rework") && m.Start.After(previousStart)
 			if r.MirroredOrder == nil && q.Action != "say" && (handleErr == nil || launched) {
-				r.MirroredOrder = readOrderMirror(q.Name, workspaceOfRun(name))
+				r.MirroredOrder, _ = readOrderMirror(q.Name, workspaceOfRun(name))
 			}
 		}()
 	}
@@ -918,6 +1026,11 @@ func Handle(q Request) (r Response, handleErr error) {
 				unlock()
 			}
 		}()
+		if q.Action == "rework" {
+			if err := checkCheckoutIdle(dir); err != nil {
+				return r, err
+			}
+		}
 		if q.Action == "rework" && readJSON(filepath.Join(dir, "meta.json"), &m) == nil && m.Forward != nil {
 			unlock()
 			locked = false
@@ -931,14 +1044,11 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			return routeRPC(ctx, *m.Forward, q)
 		}
-		live, e = liveNames()
+		occupied, e := occupiedRuns()
 		if e != nil {
 			return r, e
 		}
-		if e = addReservations(live); e != nil {
-			return r, e
-		}
-		if q.Action == "rework" && live[q.Name] {
+		if q.Action == "rework" && (occupied[q.Name] || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) || activeRecoveryLeaseOccupies(dir)) {
 			return r, fmt.Errorf("stop running order before rework")
 		}
 		policy, err := targetPolicy()
@@ -956,7 +1066,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			cap = q.Cap
 		}
 		if q.excludeFinished != "" {
-			delete(live, q.excludeFinished)
+			delete(occupied, q.excludeFinished)
 		}
 		if q.Action == "start" && q.Meta.Parent == "" {
 			entries, err := queueEntries()
@@ -971,7 +1081,7 @@ func Handle(q Request) (r Response, handleErr error) {
 				q = entries[0].Request
 				q.excludeFinished = exclude
 				q.Dequeue = true
-			} else if len(live) >= cap || len(entries) > 0 {
+			} else if len(occupied) >= cap || len(entries) > 0 {
 				// A queued order holds no class slot. Its probe's reservation
 				// is released here, and dequeue admits the class like any start.
 				releaseClassSlotLocked(slot)
@@ -979,10 +1089,10 @@ func Handle(q Request) (r Response, handleErr error) {
 				return enqueue(q)
 			}
 		}
-		if e = CheckCap(len(live), cap); e != nil {
+		if e = CheckCap(len(occupied), cap); e != nil {
 			return r, e
 		}
-		if e = reserveOrchestratorBudget(q, live); e != nil {
+		if e = reserveOrchestratorBudget(q, occupied); e != nil {
 			return r, e
 		}
 		if q.Action == "start" {
@@ -994,7 +1104,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if (o.Name != q.Name && q.Meta.Parent != o.Name) || q.Meta.Name != q.Name {
 				return r, fmt.Errorf("order name mismatch")
 			}
-			if e = admitClass(policy.Classes, o.Class, q.Name, live); e != nil {
+			if e = admitClass(policy.Classes, o.Class, q.Name, occupied); e != nil {
 				return r, e
 			}
 			m = q.Meta
@@ -1045,6 +1155,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if m.Parent == "" {
 				m.Order = o
 			}
+			m.Tag = ResolveTag(o, m.Tag, q.Orchestrator)
 			// Never a sender-supplied value: only a swarm's identity sets it.
 			m.Swarm = swarmIdentity(q.Orchestrator)
 			// Occupancy reads the class from metadata, never the sender's copy.
@@ -1158,7 +1269,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if e = readJSON(filepath.Join(dir, "meta.json"), &m); e != nil {
 				return r, e
 			}
-			if e = admitClass(policy.Classes, m.Class, q.Name, live); e != nil {
+			if e = admitClass(policy.Classes, m.Class, q.Name, occupied); e != nil {
 				return r, e
 			}
 			cfg, err := loadTarget(m.ConfigPath, m.Host)
@@ -1244,6 +1355,8 @@ func Handle(q Request) (r Response, handleErr error) {
 			if m.Every == "" {
 				newAttempt(&m)
 			}
+			m.Recovered = 0
+			resetRecoveryForOperatorRestart(dir, "run", q.Name, true)
 			if e = reserve(dir); e != nil {
 				return r, e
 			}
@@ -1306,6 +1419,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 			return r, e
 		}
+		r.Tag = m.Tag
 		r.Message = launchConfirmation(q.Name, m)
 		if m.Sandbox {
 			receipt, err := awaitSandboxReceipt(dir)
@@ -1327,6 +1441,9 @@ func Handle(q Request) (r Response, handleErr error) {
 			return r, err
 		}
 		defer unlock()
+		if q.Meta.Revision != "" && q.Meta.Revision != currentHead(dir) {
+			return r, fmt.Errorf("implementation head changed before validation reservation")
+		}
 		r.Message, e = reserveValidation(dir, q.Name)
 		if e == nil && q.Caller != nil {
 			// An explicit validate is a follow-up ask on the source run.
@@ -1353,16 +1470,17 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 		}
 	case "show":
+		r.Tag = m.Tag
 		h := history(dir, m)
 		r.History = &h
-		r.Active = live[q.Name]
+		r.Active = occupied[q.Name]
 		var pending Result
 		if readJSON(filepath.Join(dir, "result.json"), &pending) == nil {
 			reconcileLaunch(dir, &pending)
 		}
 		r.Files = map[string]string{}
 		r.ReviewNotes = reviewNotesStatus(dir)
-		for _, f := range []string{"meta.json", "order.md", "status.md", "report.md", "result.json", "inbox.md", "validation.json", "verdict.json", "schedule.json", "round-notes.md", "decisions.json", reviewnotes.FileName, attention.StatusFile} {
+		for _, f := range []string{"meta.json", "order.md", "status.md", "report.md", "result.json", "inbox.md", "validation.json", "verdict.json", "schedule.json", "round-notes.md", "decisions.json", reviewnotes.FileName, attention.StatusFile, recoveryFile} {
 			b, _ := os.ReadFile(filepath.Join(dir, f))
 			if f == "status.md" && len(b) > 12000 {
 				b = b[len(b)-12000:]
@@ -1442,7 +1560,8 @@ func Handle(q Request) (r Response, handleErr error) {
 			}
 		}
 		e = os.WriteFile(filepath.Join(dir, "stop"), nil, 0600)
-		if !supervisorLive(dir) {
+		clearRecoveryEvidenceForTerminalAction(dir, "explicit stop file present")
+		if !supervisorLive(dir) && !processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) && !workerSupervisorMayOccupy(dir) {
 			clearRunLaunch(dir)
 			e = stopHarness(dir)
 			if e == nil {
@@ -1466,6 +1585,10 @@ func Handle(q Request) (r Response, handleErr error) {
 			return r, err
 		}
 		defer unlock()
+		if err := checkCheckoutIdle(dir); err != nil {
+			return r, err
+		}
+
 		live, err = liveNames()
 		if err == nil {
 			err = addReservations(live)
@@ -1482,7 +1605,11 @@ func Handle(q Request) (r Response, handleErr error) {
 		if q.APILocalOnly && checkRunWorkspace(q.WorkspaceName, m) != nil {
 			return r, fmt.Errorf("order not found")
 		}
-		if live[q.Name] {
+		occupiedClean, err := occupiedRuns()
+		if err != nil {
+			return r, err
+		}
+		if live[q.Name] || occupiedClean[q.Name] || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) || activeRecoveryLeaseOccupies(dir) {
 			return r, fmt.Errorf("stop running order before clean")
 		}
 		var result Result

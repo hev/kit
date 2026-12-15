@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,7 +49,7 @@ func (p *P) sendHEVD(host, target string, w who, message string, metadata *Obj, 
 	}
 	q := hevdEnqueue{Target: target, From: from, Message: message, ID: metadata.Str("id"), Order: metadata.Str("order"), Run: metadata.Str("run")}
 	var d hevdDelivery
-	err = hevdnet.PostJSON(context.Background(), nil, host, ep, "/v1/peers/enqueue", q, &d, hevdnet.MaxWire)
+	err = hevdnet.PostJSONWith(context.Background(), nil, host, ep, "/v1/peers/enqueue", dispatchtag.Headers(metadata.Str("dispatch_tag")), q, &d, hevdnet.MaxWire)
 	var he *hevdnet.Error
 	switch {
 	case errors.As(err, &he) && he.Unreachable:
@@ -195,7 +196,11 @@ func requireOwnerPeerTransport(host, transport string) (bool, error) {
 }
 
 func ownerPeerCall(ctx context.Context, host string, ep hevdnet.Endpoint, path, operation string, request, response any) error {
-	err := hevdnet.PostJSONWith(ctx, nil, host, ep, path, map[string]string{hevdnet.OwnerHeader: ep.Owner}, request, response, hevdnet.MaxWire)
+	headers := map[string]string{hevdnet.OwnerHeader: ep.Owner}
+	if tag := dispatchtag.WorkerTag(); operation == "chat" && tag != "" {
+		headers[dispatchtag.Header] = tag
+	}
+	err := hevdnet.PostJSONWith(ctx, nil, host, ep, path, headers, request, response, hevdnet.MaxWire)
 	var he *hevdnet.Error
 	switch {
 	case err == nil:

@@ -130,6 +130,13 @@ var queryCmd = &cobra.Command{
 	Short: "Search your traces (grep in files; semantic + full-text on hev layer)",
 	Long: `Search the trace archive.
 
+When signed in to Kit, --order NAME limits every phrasing to that exact
+dispatch order before ranking. Combine it with --harness and --since.
+Kit rounds --since up to 7, 30 or 90 days, then all time. Results include
+one best passage per session. --plan, --workdir, --context and --regex
+are unavailable. --namespace selects Layer and cannot be combined with
+--order while signed in.
+
 With no hev layer key (Starter Kit) the archive is files on this machine and
 search is grep: a chunk matches when it contains every word of the query
 (case-insensitive; "the", "why" and other stopwords are dropped, simple
@@ -149,7 +156,7 @@ chunk that matches any phrasing is a hit (OR), ranked by the distinct words it
 contains across all of them. Mix a natural-language phrasing with the literal
 tokens you expect.
 
-Scoping flags combine: --order, --context, --plan, --workdir, --harness and
+On files and Layer, --order, --context, --plan, --workdir, --harness and
 --since are ANDed. --context takes a dispatch context bundle digest (from
 hev dispatch show) and keeps chunks from the worker sessions given it.
 --json prints full chunk text with the session and turn ids, for agents and
@@ -158,6 +165,7 @@ scripts; open a hit's context with hev traces show --json <session-id>.
   hev traces search "why did the hev layer preflight fail"
   hev traces search "why did the preflight fail" --also "HEVLAYER_API_KEY 401"
   hev traces search --regex '(?i)exit (status|code) 13[0-9]'
+  hev traces search --order explain-project "architecture"
   hev traces search --plan scoped-key-leak "what did the worker try"
   hev traces search --since 7d --harness codex --json "flaky deploy"`,
 	Args: cobra.MinimumNArgs(1),
@@ -168,12 +176,43 @@ scripts; open a hit's context with hev traces show --json <session-id>.
 		if len(queryAlso)+1 > layer.MaxPhrasings {
 			return fmt.Errorf("1–%d phrasings per query, got %d", layer.MaxPhrasings, len(queryAlso)+1)
 		}
-		if k := kitSignedIn(); k != nil && queryNamespace == "" {
+		queryOrder = ""
+		if cmd.Flags().Changed("order") {
+			names, err := cmd.Flags().GetStringArray("order")
+			if err != nil || len(names) != 1 || names[0] == "" {
+				return fmt.Errorf("--order requires exactly one dispatch order name")
+			}
+			queryOrder = names[0]
+		}
+		tag, err := dispatchTagFlag(cmd)
+		if err != nil {
+			return err
+		}
+		k := kitSignedIn()
+		if k != nil && tag != "" {
+			return fmt.Errorf("--tag is unavailable for signed-in Kit search")
+		}
+		if k != nil && queryOrder != "" && cmd.Flags().Changed("namespace") {
+			return fmt.Errorf("--namespace cannot be combined with --order when signed in to Kit")
+		}
+		if k != nil && queryNamespace == "" {
+			if (cmd.Flags().Changed("since") && strings.TrimSpace(querySince) == "") ||
+				(cmd.Flags().Changed("harness") && strings.TrimSpace(queryHarness) == "") {
+				return fmt.Errorf("--since and --harness require non-empty values when supplied")
+			}
+			for _, name := range []string{"plan", "workdir", "context", "host"} {
+				if cmd.Flags().Changed(name) {
+					return fmt.Errorf("--%s is unavailable when signed in to Kit", name)
+				}
+			}
 			return runKitSearch(cmd.Context(), cmd.OutOrStdout(), kitClient(k), append([]string{strings.Join(args, " ")}, queryAlso...), queryTopK, queryJSON)
 		}
 		filter, err := queryFilter(time.Now())
 		if err != nil {
 			return err
+		}
+		if tag != "" {
+			filter = layer.And(filter, []any{"dispatch_tag", "Eq", tag})
 		}
 		cl, err := traces(queryNamespace)
 		if err != nil {
@@ -230,6 +269,11 @@ scripts; open a hit's context with hev traces show --json <session-id>.
 		}
 		if err != nil {
 			return err
+		}
+		for _, h := range hits {
+			if tag != "" && h.DispatchTag != tag {
+				return fmt.Errorf("trace archive did not honor --tag")
+			}
 		}
 		// The fused set can hold up to one top_k per leg; --top is the
 		// caller's budget.
@@ -568,7 +612,8 @@ func truncLeft(s string, max int) string {
 }
 
 func init() {
-	queryCmd.Flags().StringVar(&queryOrder, "order", "", "Only chunks belonging to a dispatch order")
+	queryCmd.Flags().StringArray("order", nil, "Only results for this exact dispatch order `name`")
+	queryCmd.Flags().StringArray("tag", nil, "Only chunks indexed with this dispatch tag")
 	queryCmd.Flags().StringVar(&queryContext, "context", "", "Only chunks from dispatch worker sessions given this context bundle digest")
 	queryCmd.Flags().StringVar(&queryNamespace, "namespace", "", "Layer namespace (default $HEVLAYER_NAMESPACE or hev-traces)")
 	queryCmd.Flags().IntVar(&queryTopK, "top", 8, "results to return")
@@ -628,7 +673,7 @@ func claudeSummaryBatch(sessions []trace.SessionRow) ([]string, error) {
 		return nil, err
 	}
 	schema := fmt.Sprintf(`{"type":"object","properties":{"titles":{"type":"array","items":{"type":"object","properties":{"task_present":{"type":"boolean"},"summary":{"type":"string"}},"required":["task_present","summary"],"additionalProperties":false},"minItems":%d,"maxItems":%d}},"required":["titles"]}`, len(sessions), len(sessions))
-	prompt := "Write a short plain-language one-line summary of what each coding-agent session worked on, based only on the archived prompt. Do not invent outcomes. For each input return an object {\"task_present\":true,\"summary\":\"...\"}; use task_present=false and an empty summary only when the input is purely injected harness context (AGENTS.md/CLAUDE.md instruction text, environment_context, permission/sandbox text) with no job. A role or persona plus a job to do counts as a task. Task examples: You are the sous chef making one bounded delivery decision for oven-84 (summary: Sous chef delivery decision for oven-84); You are the gaffer for job x6rucn, coordinate this job; Begin a fresh shift, You are the BOH Expediter; Run one iteration of the @hevmind X loop. Name the job in the summary. Never summarize setup as work. Write a concise one-line title for each coding-agent session in the JSON array, preserving array order. Return exactly one title per input through the requested schema.\n\nSessions:\n" + string(rawInput)
+	prompt := "Write a short plain-language one-line summary of what each coding-agent session worked on, based only on the archived prompt. Do not invent outcomes. For each input return an object {\"task_present\":true,\"summary\":\"...\"}; use task_present=false and an empty summary only when the input is purely injected harness context (AGENTS.md/CLAUDE.md instruction text, environment_context, permission/sandbox text) with no job. A role or persona plus a job to do counts as a task. Task examples: You are the coordinator making one bounded delivery decision for oven-84 (summary: Delivery decision for oven-84); You are the worker for job x6rucn, validate the patch; Run one iteration of the @hevmind X loop. Name the job in the summary. Never summarize setup as work. Write a concise one-line title for each coding-agent session in the JSON array, preserving array order. Return exactly one title per input through the requested schema.\n\nSessions:\n" + string(rawInput)
 	// Title generation is plumbing, not an operator trace. Persistence would
 	// let an index loop archive each summarizer invocation as another empty
 	// session, making backfill manufacture the work it is trying to finish.

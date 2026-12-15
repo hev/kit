@@ -7,6 +7,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
+
 	"io"
 	"net"
 	"net/http"
@@ -618,7 +620,7 @@ func runPost(args []string) error {
 		return err
 	}
 	in := map[string]any{
-		"board": *board, "title": *title, "tags": strings.Split(*tags, ","), "body": body,
+		"board": *board, "title": *title, "tags": dispatchtag.WithWorkerTag(strings.Split(*tags, ",")), "body": body,
 	}
 	merge(in, c.poster())
 	if err := withImages(in, ups); err != nil {

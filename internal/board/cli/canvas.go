@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
+
 	"io"
 	"io/fs"
 	"net/http"
@@ -84,7 +86,7 @@ func canvasPublish(args []string) error {
 		summary = string(b)
 	}
 	in := server.CanvasIn{
-		Title: *title, Summary: summary, Tags: splitTags(*tags), To: *to, Files: files, Poster: c.poster(),
+		Title: *title, Summary: summary, Tags: dispatchtag.WithWorkerTag(splitTags(*tags)), To: *to, Files: files, Poster: c.poster(),
 	}
 	var out server.CanvasOut
 	if err := canvasCall(in, &out); err != nil {

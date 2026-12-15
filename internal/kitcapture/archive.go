@@ -2,7 +2,11 @@ package kitcapture
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/hev/kit/internal/filearchive"
 	"github.com/hev/kit/internal/layer"
@@ -40,6 +44,7 @@ func (a *Archive) WriteBlocks(rows []trace.BlockRow) (layer.WriteResult, error) 
 	if err != nil {
 		return res, err
 	}
+	a.Outbox.images.remember(rows)
 	return res, a.deferFull(KindBlocks, sessionIDsOfBlocks(rows), EnqueueRows(a.Outbox, KindBlocks, rows))
 }
 
@@ -124,4 +129,35 @@ func (a *Archive) deferFull(kind string, sessionIDs []string, err error) error {
 		return errors.Join(err, derr)
 	}
 	return nil
+}
+
+// Codex can use the transcript filename plus line number as a fallback
+// turn ID. Keep joins stable without sending the local path to the service.
+func hostedTurnID(id string) string {
+	if !strings.ContainsAny(id, "/\\") {
+		return id
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
+}
+
+// Project only the outgoing copy. Local indexing still needs source paths.
+// Apply this at enqueue so imports and deferred rows follow the same rule.
+func hostedRows[T any](rows []T) []T {
+	switch batch := any(rows).(type) {
+	case []layer.Row:
+		out := slices.Clone(batch)
+		for i := range out {
+			out[i].SourcePath = ""
+			out[i].TurnUUID = hostedTurnID(out[i].TurnUUID)
+			out[i].ParentUUID = hostedTurnID(out[i].ParentUUID)
+		}
+		return any(out).([]T)
+	case []trace.BlockRow:
+		out := slices.Clone(batch)
+		for i := range out {
+			out[i].TurnUUID = hostedTurnID(out[i].TurnUUID)
+		}
+		return any(out).([]T)
+	}
+	return rows
 }

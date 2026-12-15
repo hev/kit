@@ -5,6 +5,10 @@ class Hev < Formula
   license "Apache-2.0"
 
   on_macos do
+    on_arm do
+      depends_on "hev/tap/vouch"
+    end
+
     if Hardware::CPU.arm?
       url "https://github.com/hev/kit/releases/download/v@@VERSION@@/kit_@@VERSION@@_darwin_arm64.tar.gz"
       sha256 "@@SHA_DARWIN_ARM64@@"
@@ -24,13 +28,16 @@ class Hev < Formula
     end
   end
 
+  depends_on "hev/tap/hev-pick"
+
   def install
     bin.install "hev"
   end
 
   def caveats
     <<~EOS
-      Run `hev up` next to start the capture daemon. With no API key, traces are
+      Run `hev ask` for the offline task guide and `hev ask tree` to list topics.
+      Run `hev up` to start the capture daemon. With no API key, traces are
       kept in files on this machine and nothing runs in Docker; `hev serve`
       shows the dashboard. Secrets are scrubbed before transcripts are archived.
       On headless Linux hosts, run `loginctl enable-linger` for your user
@@ -41,6 +48,7 @@ class Hev < Formula
   end
 
   test do
+    assert_match "hev ask tree", shell_output("#{bin}/hev ask")
     assert_equal version.to_s, shell_output("#{bin}/hev --version").strip
   end
 end

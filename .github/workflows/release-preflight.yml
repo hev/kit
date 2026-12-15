@@ -1,15 +1,15 @@
 # Release preflight, run by hand before Adam publishes a draft:
 #
-#   gh workflow run release-preflight.yml -f version=0.7.0
+#   gh workflow run release-preflight.yml -f version=0.9.0
 #
-# Checks out the draft's source commit (a commit on the train branch vX.Y) and
-# runs scripts/release-check.py preflight: the commit is on vX.Y and main is
-# its ancestor (main is fast-forwarded to the tag afterwards), notes final, vet (and GOOS=windows vet) and tests, the five release
-# archives build with the version injected and report it, bundled skills install
-# current in a temporary HOME, the dashboard image builds and is not yet on
-# Docker Hub, and the draft
-# targets this commit. A green run is the "ready to publish" signal. It writes
-# nothing anywhere. See the release-train runbook on hev board for the table.
+# Checks out the draft's source commit (a commit on main) and runs
+# scripts/release-check.py preflight: the commit is on main and linear from
+# the last release, notes final, vet (and GOOS=windows vet) and tests, the
+# five release archives build with the version injected and report it, bundled
+# skills install current in a temporary HOME, the dashboard image builds and
+# is not yet on Docker Hub, dependabot.yml targets main, and the draft targets
+# this commit. A green run is the "ready to publish" signal. It writes nothing
+# anywhere.
 name: release-preflight
 
 on:
@@ -19,7 +19,7 @@ on:
         description: Release version, X.Y.Z
         required: true
       ref:
-        description: "Commit to check (default: the draft's source commit, else the tip of vX.Y)"
+        description: "Commit to check (default: the draft's source commit, else the tip of main)"
         required: false
 
 # Read-only in practice: the script only GETs. contents: write because draft
@@ -45,12 +45,12 @@ jobs:
             REF="$(gh api --paginate --jq ".[] | select(.tag_name == \"v$VERSION\" and .draft) | .target_commitish" \
               "repos/$GITHUB_REPOSITORY/releases?per_page=100" | head -1)"
           fi
-          echo "ref=${REF:-v${VERSION%.*}}" >> "$GITHUB_OUTPUT"
+          echo "ref=${REF:-main}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v7
         with:
           ref: ${{ steps.src.outputs.ref }}
-          fetch-depth: 0 # tags, main and the train branch, for the lineage check
+          fetch-depth: 0 # tags and main, for the lineage check
 
       - uses: actions/setup-go@v6
         with:

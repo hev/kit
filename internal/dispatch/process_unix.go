@@ -4,6 +4,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,6 +16,28 @@ import (
 	"syscall"
 	"time"
 )
+
+var errProcessExited = errors.New("process exited")
+
+var (
+	unixKillProbe     = syscall.Kill
+	linuxReadProcStat = func(pid int) ([]byte, error) {
+		return os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	}
+	psLstartOutput = func(ctx context.Context, pid int) ([]byte, error) {
+		cmd := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=")
+		cmd.Env = utcLocaleEnv(cmd.Env)
+		return cmd.Output()
+	}
+)
+
+// isUnixProcessGoneError reports whether err carries the explicit sentinel
+// confirming a process is positively gone (verified absent via kill(pid, 0) ==
+// ESRCH or confirmed zombie state). Raw syscall errnos (ESRCH, ENOENT, EIO,
+// EPERM) and os.ErrNotExist never qualify on their own.
+func isUnixProcessGoneError(err error) bool {
+	return errors.Is(err, errProcessExited)
+}
 
 func setupChild(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
 func killTree(c *exec.Cmd) {
@@ -35,36 +58,106 @@ func processIdentity(pid int) (string, error) {
 	return processIdentityContext(ctx, pid)
 }
 
+func utcLocaleEnv(env []string) []string {
+	out := make([]string, 0, len(env)+3)
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		switch {
+		case strings.EqualFold(key, "TZ"),
+			strings.EqualFold(key, "LC_ALL"),
+			strings.EqualFold(key, "LC_TIME"),
+			strings.EqualFold(key, "LANG"):
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, "LC_ALL=C", "LANG=C", "TZ=UTC")
+}
+
+func psTaggedUTCIdentityContext(ctx context.Context, pid int) (string, error) {
+	if !validProcessPID(pid) {
+		return "", fmt.Errorf("out-of-range PID %d", pid)
+	}
+	out, err := psLstartOutput(ctx, pid)
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(probeProcessSignalZero(pid), syscall.ESRCH) {
+			return "", errProcessExited
+		}
+		return "", fmt.Errorf("ps lstart query for pid %d failed: %s", pid, err.Error())
+	}
+	raw := strings.TrimSpace(string(out))
+	if raw == "" {
+		if errors.Is(probeProcessSignalZero(pid), syscall.ESRCH) {
+			return "", errProcessExited
+		}
+		return "", fmt.Errorf("ps lstart returned empty output while pid %d is still present", pid)
+	}
+	tUTC, _, ok := parseCanonicalLstartProcessCreatedToken(raw)
+	if !ok {
+		return "", fmt.Errorf("noncanonical UTC ps lstart %q", raw)
+	}
+	identity, ok := formatTaggedUTCProcessIdentitySec(tUTC)
+	if !ok {
+		return "", fmt.Errorf("invalid UTC ps lstart %q", raw)
+	}
+	return identity, nil
+}
+
 func processIdentityContext(ctx context.Context, pid int) (string, error) {
-	if runtime.GOOS == "linux" {
+	if !validProcessPID(pid) {
+		return "", fmt.Errorf("out-of-range PID %d", pid)
+	}
+	if processIdentityGOOS == "linux" {
 		identity, alive, err := linuxProcessStat(pid)
 		if err != nil {
 			return "", err
 		}
 		if !alive {
-			return "", fmt.Errorf("process exited")
+			return "", errProcessExited
 		}
 		return identity, nil
 	}
-	out, err := helperCommand(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
-	if err != nil {
-		return "", err
+	if darwinKernelNative && processIdentityGOOS == "darwin" {
+		identity, alive, err := darwinKernelProcessStat(pid)
+		if err != nil {
+			return "", err
+		}
+		if !alive {
+			return "", errProcessExited
+		}
+		return identity, nil
 	}
-	identity := strings.TrimSpace(string(out))
-	if identity == "" {
-		return "", fmt.Errorf("process exited")
+	if runtime.GOOS == "linux" {
+		_, alive, err := linuxProcessStat(pid)
+		if err != nil {
+			return "", err
+		}
+		if !alive {
+			return "", errProcessExited
+		}
 	}
-	return identity, nil
+	return psTaggedUTCIdentityContext(ctx, pid)
 }
 
 func linuxProcessStat(pid int) (identity string, alive bool, err error) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return "", false, err
+	if !validProcessPID(pid) {
+		return "", false, fmt.Errorf("out-of-range Linux PID %d", pid)
 	}
-	fields := strings.Fields(string(data)[strings.LastIndex(string(data), ")")+1:])
-	if len(fields) < 20 {
-		return "", false, fmt.Errorf("invalid process stat")
+	data, err := linuxReadProcStat(pid)
+	if err != nil {
+		if errors.Is(probeProcessSignalZero(pid), syscall.ESRCH) {
+			return "", false, errProcessExited
+		}
+		return "", false, fmt.Errorf("linux /proc/%d/stat query failed: %s", pid, err.Error())
+	}
+	raw := string(data)
+	closeIdx := strings.LastIndexByte(raw, ')')
+	if closeIdx < 0 {
+		return "", false, fmt.Errorf("invalid process stat for pid %d", pid)
+	}
+	fields := strings.Fields(raw[closeIdx+1:])
+	if len(fields) < 20 || !validDecimalProcessCreatedToken(fields[19]) {
+		return "", false, fmt.Errorf("invalid process stat for pid %d", pid)
 	}
 	return fields[19], fields[0] != "Z" && fields[0] != "X", nil
 }
@@ -83,11 +176,11 @@ func liveProcessRecord(path string) (pidRecord, bool) {
 
 func liveProcessRecordContext(ctx context.Context, path string) (pidRecord, bool) {
 	var p pidRecord
-	if readJSON(path, &p) != nil || p.PID <= 0 || p.Created == "" {
+	if readJSON(path, &p) != nil || !validProcessPID(p.PID) || !isAuthoritativeProcessCreatedToken(p.Created) {
 		return p, false
 	}
 	identity, err := processIdentityContext(ctx, p.PID)
-	return p, err == nil && identity == p.Created && syscall.Kill(p.PID, 0) == nil
+	return p, err == nil && isAuthoritativeProcessCreatedToken(identity) && processCreatedTokensEqual(identity, p.Created) && probeProcessSignalZero(p.PID) == nil
 }
 
 func processRecordLive(path string) bool {
@@ -117,11 +210,19 @@ func terminationSignals() []os.Signal {
 	return []os.Signal{syscall.SIGINT, syscall.SIGHUP, syscall.SIGTERM}
 }
 func recordHarness(dir string, c *exec.Cmd) error {
-	if runtime.GOOS == "linux" {
+	if processIdentityGOOS == "linux" {
 		// Until Wait reaps our child, its PID and start identity are still
 		// available even if it already exited. Let Wait report its result.
 		pid := c.Process.Pid
 		identity, _, err := linuxProcessStat(pid)
+		if err != nil {
+			return err
+		}
+		return WriteJSON(filepath.Join(dir, "harness.json"), pidRecord{PID: pid, Created: identity})
+	}
+	if darwinKernelNative && processIdentityGOOS == "darwin" {
+		pid := c.Process.Pid
+		identity, _, err := darwinKernelProcessStat(pid)
 		if err != nil {
 			return err
 		}
@@ -132,7 +233,7 @@ func recordHarness(dir string, c *exec.Cmd) error {
 func stopHarness(dir string) error {
 	path := filepath.Join(dir, "harness.json")
 	p, live := liveProcessRecord(path)
-	if !live {
+	if !live || !validProcessPID(p.PID) {
 		return nil
 	}
 	err := syscall.Kill(-p.PID, syscall.SIGKILL)
@@ -307,17 +408,101 @@ func (h *groupHolder) release() {
 	h.reaped = true
 }
 
-// processRecordMayBeLive is processRecordLive, except a process that is
-// there but cannot be signalled (another user's) also counts: unknown is not
-// gone.
+// processRecordMayBeLive is processRecordLive, except any process whose
+// identity is ambiguous (another user's EPERM, unexpected query error,
+// same-second mixed-precision UTC, or an unzoned legacy civil-time token on a
+// still-present PID) also counts: unknown is not gone.
 func processRecordMayBeLive(path string) bool {
-	if processRecordLive(path) {
-		return true
-	}
-	var p pidRecord
-	if readJSON(path, &p) != nil || p.PID <= 0 || p.Created == "" {
+	state, _, _ := inspectProcessRecord(path)
+	return state == processRecordLiveNow || state == processRecordAmbiguous
+}
+
+// processPIDMayBeLive reports whether pid is a valid positive 32-bit PID whose
+// process is currently present and non-zombie in the kernel. It never grants
+// signal authority.
+func processPIDMayBeLive(pid int) bool {
+	if !validProcessPID(pid) {
 		return false
 	}
-	identity, err := processIdentity(p.PID)
-	return err == nil && identity == p.Created && syscall.Kill(p.PID, 0) == syscall.EPERM
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := processIdentityContext(ctx, pid)
+	if err != nil {
+		return !isUnixProcessGoneError(err) && !errors.Is(probeProcessSignalZero(pid), syscall.ESRCH)
+	}
+	return !errors.Is(probeProcessSignalZero(pid), syscall.ESRCH)
+}
+
+func currentProcessIdentity() (int, string, error) {
+	pid := os.Getpid()
+	id, err := processIdentity(pid)
+	if err != nil {
+		return 0, "", err
+	}
+	canon, ok := canonicalProcessCreatedToken(id)
+	if !ok || !isAuthoritativeProcessCreatedToken(canon) {
+		return 0, "", fmt.Errorf("noncanonical current process identity %q", id)
+	}
+	return pid, canon, nil
+}
+
+func inspectProcessIdentity(pid int, createdToken string) processRecordState {
+	createdCanon, ok := canonicalProcessCreatedToken(createdToken)
+	if !validProcessPID(pid) || !ok {
+		return processRecordMalformed
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	identity, err := processIdentityContext(ctx, pid)
+	if err != nil {
+		if isUnixProcessGoneError(err) {
+			return processRecordDead
+		}
+		return processRecordAmbiguous
+	}
+	switch classifyObservedProcessIdentity(identity, createdCanon) {
+	case processRecordMalformed:
+		return processRecordMalformed
+	case processRecordDead:
+		return processRecordDead
+	case processRecordAmbiguous:
+		if kerr := probeProcessSignalZero(pid); errors.Is(kerr, syscall.ESRCH) {
+			return processRecordDead
+		}
+		return processRecordAmbiguous
+	case processRecordLiveNow:
+		kerr := probeProcessSignalZero(pid)
+		if kerr == nil {
+			return processRecordLiveNow
+		}
+		if errors.Is(kerr, syscall.ESRCH) {
+			return processRecordDead
+		}
+		return processRecordAmbiguous
+	default:
+		return processRecordAmbiguous
+	}
+}
+
+func childTerminatedByShutdownSignal(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	ee, ok := err.(*exec.ExitError)
+	if !ok {
+		return "", false
+	}
+	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		sig := ws.Signal()
+		if sig == syscall.SIGTERM || sig == syscall.SIGHUP {
+			return sig.String(), true
+		}
+	}
+	switch ee.ExitCode() {
+	case 129:
+		return syscall.SIGHUP.String(), true
+	case 143:
+		return syscall.SIGTERM.String(), true
+	}
+	return "", false
 }

@@ -77,6 +77,8 @@ func TestHEVDUnreachableNeverFallsBack(t *testing.T) {
 	}
 }
 func TestHEVDRealInboxAndRetry(t *testing.T) {
+	t.Setenv("HEV_RUN", "sample")
+	t.Setenv("HEV_DISPATCH_TAG", "map-42")
 	e, call := fixture(t)
 	srv := httptest.NewServer(e.Handler("secret"))
 	defer srv.Close()
@@ -87,6 +89,10 @@ func TestHEVDRealInboxAndRetry(t *testing.T) {
 		if err != nil || !strings.Contains(out.String(), "delivered to session inbox") {
 			t.Fatal(out.String(), err)
 		}
+	}
+	peek, e2 := call("", "inbox", "--peek", "--json")
+	if e2 != nil || !strings.Contains(peek, `"dispatch_tag":"map-42"`) {
+		t.Fatal(peek, e2)
 	}
 	s, err := call("", "inbox", "--count")
 	if err != nil || strings.TrimSpace(s) != "1" {
@@ -109,7 +115,7 @@ func TestHEVDNeverPastesIntoUnregisteredTerminal(t *testing.T) {
 	old := e.Command
 	e.Command = func(ctx context.Context, name string, in io.Reader, args ...string) (string, error) {
 		if name == "tmux" && args[0] == "list-panes" {
-			return "desk\x1f%7\x1f700\x1fcodex\x1f/work\x1f\x1f\n", nil
+			return "desk\x1f%7\x1f700\x1fcodex\x1f/work\x1f\x1f\x1f\n", nil
 		}
 		if name == "tmux" && (args[0] == "load-buffer" || args[0] == "paste-buffer" || args[0] == "send-keys") {
 			t.Fatal("HTTP triggered terminal input")

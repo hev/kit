@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"io"
 	"slices"
 	"strings"
@@ -107,10 +108,10 @@ func clip(s string, n int) string {
 // compactDispatchHeader and compactDispatchRow are ls --compact: the default
 // table without TRACE, ROUNDS, LAST, NEXT and STEER, with ERROR, DECISION
 // and ORCH capped.
-const compactDispatchHeader = "NAME\tHOST\tSENDER\tPOSITION\tKIND\tORCH\tSTATE\tDECISION\tVALIDATION\tAGE\tPR\tERROR"
+const compactDispatchHeader = "NAME\tHOST\tSENDER\tPOSITION\tKIND\tORCH\tSTATE\tDECISION\tVALIDATION\tAGE\tPR\tTAG\tERROR"
 
 func compactDispatchRow(w io.Writer, host string, row dispatch.Row, position string) {
-	fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", row.Name, host, row.Sender, position, row.Kind, clip(row.Orchestrator, compactOrchWidth), row.State, clip(rowDecision(row), compactErrorWidth), row.Validation, time.Since(row.Start).Round(time.Second), row.PR, clip(rowError(row), compactErrorWidth))
+	fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", row.Name, host, row.Sender, position, row.Kind, clip(row.Orchestrator, compactOrchWidth), row.State, clip(rowDecision(row), compactErrorWidth), row.Validation, time.Since(row.Start).Round(time.Second), row.PR, row.Tag, clip(rowError(row), compactErrorWidth))
 }
 
 // dispatchShowSections are the parts dispatch show --section prints.
@@ -210,6 +211,9 @@ func printDispatchBrief(w io.Writer, r dispatch.Response, tail int) {
 	fmt.Fprintf(&b, "PR:       %s\n", dash(res.PR))
 	fmt.Fprintf(&b, "Decision: %s\n", decision)
 	fmt.Fprintf(&b, "Error:    %s\n", dash(errLine))
+	if recSummary := recoverySummaryFromJSON(r.Files["recovery.json"]); recSummary != "" {
+		fmt.Fprintf(&b, "Recovery: %s\n", recSummary)
+	}
 	if tail <= 0 {
 		tail = dispatchBriefTail
 	}
@@ -285,6 +289,13 @@ func printDispatchSections(w io.Writer, r dispatch.Response, v dispatchShowView,
 // emitDispatchShowView prints a show response in the requested view. JSON
 // output is always the full response, untouched.
 func emitDispatchShowView(w io.Writer, r dispatch.Response, asJSON bool, v dispatchShowView, logs func() (string, error)) error {
+	var meta dispatch.Meta
+	if json.Unmarshal([]byte(r.Files["meta.json"]), &meta) == nil && dispatchtag.ValidTag(meta.Tag) {
+		r.Tag = meta.Tag
+		if !asJSON && (v.brief || v.isDefault()) {
+			fmt.Fprintln(w, "Tag:", meta.Tag)
+		}
+	}
 	if asJSON {
 		return json.NewEncoder(w).Encode(r)
 	}

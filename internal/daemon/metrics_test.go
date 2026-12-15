@@ -88,10 +88,7 @@ func TestDaemonMetricsIntegrationAndConfigGuard(t *testing.T) {
 		Self:           membership.Self,
 		ClusterEnabled: membership.Enabled,
 		Orchestrators:  dispatch.ListOrchestrators,
-		SecretsStatus: func() *secrets.Status {
-			st := cache.LocalStatus()
-			return &st
-		},
+		SecretsStatus:  cache.Metrics,
 		CronFailing: func(ctx context.Context) (int, error) {
 			failing := 0
 			for _, j := range jobs {
@@ -135,6 +132,6 @@ func TestDaemonMetricsIntegrationAndConfigGuard(t *testing.T) {
 	}
 
 	// Verify daemon.startMetrics handles nil/disabled config as clean no-op.
-	startMetrics(context.Background(), nil, cache, nil, membership, cronRunner, jobs, slog.New(slog.NewTextHandler(io.Discard, nil)))()
-	startMetrics(context.Background(), &metrics.Config{Enabled: false}, cache, nil, membership, cronRunner, jobs, slog.New(slog.NewTextHandler(io.Discard, nil)))()
+	new(daemonMetrics).startMetrics(context.Background(), nil, cache, nil, membership, cronRunner, jobs, slog.New(slog.NewTextHandler(io.Discard, nil)))()
+	new(daemonMetrics).startMetrics(context.Background(), &metrics.Config{Enabled: false}, cache, nil, membership, cronRunner, jobs, slog.New(slog.NewTextHandler(io.Discard, nil)))()
 }

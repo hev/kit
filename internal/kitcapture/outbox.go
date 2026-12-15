@@ -43,10 +43,11 @@ const (
 // Batches written before outboxes were bound to a team sit directly in the
 // root; nothing ever sends them (see Unbound).
 type Outbox struct {
-	root string
-	dir  string
-	team string
-	seq  atomic.Int64
+	root   string
+	dir    string
+	team   string
+	seq    atomic.Int64
+	images *imageSync
 
 	// Notify is set before capture starts and called after a durable enqueue.
 	Notify   func()
@@ -323,7 +324,7 @@ func EnqueueRows[T any](o *Outbox, kind string, rows []T) error {
 func enqueueRows[T any](o *Outbox, kind string, rows []T, quiet bool) error {
 	limit := uploadRows(kind)
 	for start := 0; start < len(rows); start += limit {
-		bodies, err := kitapi.Batches(rows[start:min(start+limit, len(rows))])
+		bodies, err := kitapi.Batches(hostedRows(rows[start:min(start+limit, len(rows))]))
 		if err != nil {
 			return err
 		}

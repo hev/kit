@@ -19,8 +19,29 @@ const (
 	MetricSecretsOPUsedDaily  = "hev.secrets.op_used_daily"
 	MetricSecretsOPDailyPct   = "hev.secrets.op_daily_pct"
 
-	MetricOrchestratorByState = "hev.orchestrator.by_state"
-	MetricCronFailing         = "hev.cron.failing"
+	MetricOrchestratorByState                   = "hev.orchestrator.by_state"
+	MetricCronFailing                           = "hev.cron.failing"
+	MetricDaemonStartTimeSeconds                = "hev.daemon.start_time_seconds"
+	MetricDaemonUptimeSeconds                   = "hev.daemon.uptime_seconds"
+	MetricDaemonErrors                          = "hev.daemon.errors"
+	MetricSecretsOPBatches                      = "hev.secrets.op_batches"
+	MetricSecretsOPCacheHits                    = "hev.secrets.op_cache_hits"
+	MetricSecretsOPThrottles                    = "hev.secrets.op_throttles"
+	MetricSecretsOPCooldownSeconds              = "hev.secrets.op_cooldown_seconds"
+	MetricSecretsOPAccountUsed                  = "hev.secrets.op_account_used"
+	MetricSecretsOPAccountLimit                 = "hev.secrets.op_account_limit"
+	MetricSecretsOPAccountRemaining             = "hev.secrets.op_account_remaining"
+	MetricSecretsOPAccountUsedPct               = "hev.secrets.op_account_used_pct"
+	MetricSecretsOPAccountResetTimestampSeconds = "hev.secrets.op_account_reset_timestamp_seconds"
+	MetricSecretsOPAccountSampleAgeSeconds      = "hev.secrets.op_account_sample_age_seconds"
+	MetricDispatchQueued                        = "hev.dispatch.queued"
+	MetricDispatchRunning                       = "hev.dispatch.running"
+	MetricDispatchCapacity                      = "hev.dispatch.capacity"
+	MetricDispatchFailed                        = "hev.dispatch.failed"
+	MetricDispatchRecoveries                    = "hev.dispatch.recoveries"
+	MetricStorageFreeBytes                      = "hev.storage.free_bytes"
+	MetricTraceBacklog                          = "hev.trace.backlog"
+	MetricTraceUploadFailures                   = "hev.trace.upload_failures"
 )
 
 // OrchestratorStates is the fixed, ordered allowlist of values for the "state"
@@ -43,7 +64,7 @@ type MetricDef struct {
 	Tags       []string
 }
 
-// AllowlistOrder defines the canonical emission order of all 12 allowlisted metrics.
+// AllowlistOrder defines the canonical emission order of all allowlisted metrics.
 var AllowlistOrder = []MetricDef{
 	{
 		DogStatsD:  MetricClusterMemberAlive,
@@ -117,6 +138,27 @@ var AllowlistOrder = []MetricDef{
 		Help:       "Count of enabled, unpaused, locally eligible cron jobs with consecutive failures.",
 		Tags:       []string{"member"},
 	},
+	{DogStatsD: MetricDaemonStartTimeSeconds, Prometheus: "hev_daemon_start_time_seconds", Help: "Unix time when hevd started.", Tags: []string{"member"}},
+	{DogStatsD: MetricDaemonUptimeSeconds, Prometheus: "hev_daemon_uptime_seconds", Help: "Elapsed seconds since hevd started.", Tags: []string{"member"}},
+	{DogStatsD: MetricDaemonErrors, Prometheus: "hev_daemon_errors", Help: "Primary capture cycles with errors since hevd started.", Tags: []string{"member"}},
+	{DogStatsD: MetricSecretsOPBatches, Prometheus: "hev_secrets_op_batches", Help: "Provider read batches since hevd started, excluding meter checks.", Tags: []string{"member"}},
+	{DogStatsD: MetricSecretsOPCacheHits, Prometheus: "hev_secrets_op_cache_hits", Help: "Local OP cache hits since hevd started.", Tags: []string{"member"}},
+	{DogStatsD: MetricSecretsOPThrottles, Prometheus: "hev_secrets_op_throttles", Help: "OP rate limit responses since hevd started.", Tags: []string{"member"}},
+	{DogStatsD: MetricSecretsOPCooldownSeconds, Prometheus: "hev_secrets_op_cooldown_seconds", Help: "Remaining observed OP cooldown in seconds.", Tags: []string{"member"}},
+	{DogStatsD: MetricSecretsOPAccountUsed, Prometheus: "hev_secrets_op_account_used", Help: "Account requests used at the designated meter sample.", Tags: []string{"member"}},
+	{DogStatsD: MetricSecretsOPAccountLimit, Prometheus: "hev_secrets_op_account_limit", Help: "Account request limit at the designated meter sample.", Tags: []string{"member"}},
+	{DogStatsD: MetricSecretsOPAccountRemaining, Prometheus: "hev_secrets_op_account_remaining", Help: "Account requests remaining at the designated meter sample.", Tags: []string{"member"}},
+	{DogStatsD: MetricSecretsOPAccountUsedPct, Prometheus: "hev_secrets_op_account_used_pct", Help: "Account limit percentage used at the designated meter sample.", Tags: []string{"member"}},
+	{DogStatsD: MetricSecretsOPAccountResetTimestampSeconds, Prometheus: "hev_secrets_op_account_reset_timestamp_seconds", Help: "Account reset Unix time reported by the designated meter.", Tags: []string{"member"}},
+	{DogStatsD: MetricSecretsOPAccountSampleAgeSeconds, Prometheus: "hev_secrets_op_account_sample_age_seconds", Help: "Seconds since the designated account observation.", Tags: []string{"member"}},
+	{DogStatsD: MetricDispatchQueued, Prometheus: "hev_dispatch_queued", Help: "Local dispatch queue entries.", Tags: []string{"member"}},
+	{DogStatsD: MetricDispatchRunning, Prometheus: "hev_dispatch_running", Help: "Live local dispatch supervisors.", Tags: []string{"member"}},
+	{DogStatsD: MetricDispatchCapacity, Prometheus: "hev_dispatch_capacity", Help: "Configured local dispatch concurrency limit.", Tags: []string{"member"}},
+	{DogStatsD: MetricDispatchFailed, Prometheus: "hev_dispatch_failed", Help: "Retained local runs with a nonzero latest exit code.", Tags: []string{"member"}},
+	{DogStatsD: MetricDispatchRecoveries, Prometheus: "hev_dispatch_recoveries", Help: "Successful backstop recoveries since hevd started.", Tags: []string{"member"}},
+	{DogStatsD: MetricStorageFreeBytes, Prometheus: "hev_storage_free_bytes", Help: "Bytes available on the home filesystem.", Tags: []string{"member"}},
+	{DogStatsD: MetricTraceBacklog, Prometheus: "hev_trace_backlog", Help: "Hosted outbox batches pending at the last primary scan.", Tags: []string{"member"}},
+	{DogStatsD: MetricTraceUploadFailures, Prometheus: "hev_trace_upload_failures", Help: "Failed hosted outbox drains since hevd started.", Tags: []string{"member"}},
 }
 
 var allowlistByName = func() map[string]MetricDef {

@@ -338,7 +338,7 @@ func (cr azureCred) clientCredentials(ctx context.Context, p *azureKV, r kvRef, 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return accessToken{}, fmt.Errorf("Azure sign-in unreachable for the %s credential (network error)", cr.kind)
+		return accessToken{}, errOffline
 	}
 	return tokenAnswer(resp, cr.kind)
 }
@@ -429,7 +429,7 @@ func (cr azureCred) managed(ctx context.Context, p *azureKV, r kvRef) (accessTok
 	}
 	resp, err := do("")
 	if err != nil {
-		return accessToken{}, errors.New("Azure managed identity endpoint unreachable (" + cr.flavor + ")")
+		return accessToken{}, errOffline
 	}
 	if cr.flavor == "arc" && resp.StatusCode == http.StatusUnauthorized {
 		// Arc proves local admission with a key file named in the challenge.
@@ -441,7 +441,7 @@ func (cr azureCred) managed(ctx context.Context, p *azureKV, r kvRef) (accessTok
 			return accessToken{}, err
 		}
 		if resp, err = do(key); err != nil {
-			return accessToken{}, errors.New("Azure managed identity endpoint unreachable (arc)")
+			return accessToken{}, errOffline
 		}
 	}
 	return tokenAnswer(resp, credManaged)

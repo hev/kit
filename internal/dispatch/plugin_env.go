@@ -23,7 +23,7 @@ var pluginOnlyEnvSources = []func() []string{sourceEnvNames}
 var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Dispatch and its children cannot run without these, so none can be plugin-only.
-var reservedEnvNames = []string{"PATH", "PATHEXT", "HOME", "USERPROFILE", "SYSTEMROOT", "COMSPEC", "TMPDIR", "TEMP", "TMP", "HEV_ORCHESTRATOR", "HEV_DISPATCH_CONFIG"}
+var reservedEnvNames = []string{"PATH", "PATHEXT", "HOME", "USERPROFILE", "SYSTEMROOT", "COMSPEC", "TMPDIR", "TEMP", "TMP", "HEV_ORCHESTRATOR", "HEV_DISPATCH_CONFIG", "HEV_DISPATCH_TAG", "HEV_RUN"}
 
 // validatePluginEnv checks a declared plugin-only name list.
 func validatePluginEnv(field string, names []string) error {

@@ -5,6 +5,13 @@
   "description": "Flat key: value frontmatter of a dispatch order. The body must contain a ## Acceptance section.",
   "type": "object",
   "additionalProperties": false,
+  "if": {
+    "required": ["effort"],
+    "properties": {"effort": {"const": "persistent"}}
+  },
+  "then": {
+    "properties": {"harness": {"enum": ["codex", "auto"]}}
+  },
   "required": [
     "name",
     "repo"
@@ -35,7 +42,8 @@
         "codex",
         "claude",
         "agy",
-        "grok"
+        "grok",
+        "auto"
       ],
       "default": "codex"
     },
@@ -46,7 +54,8 @@
         "medium",
         "high",
         "xhigh",
-        "max"
+        "max",
+        "persistent"
       ]
     },
     "model": {

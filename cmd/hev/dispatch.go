@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/hev/kit/internal/dispatch"
+	"github.com/hev/kit/internal/dispatchtag"
 	"github.com/hev/kit/internal/nodes"
 	"github.com/hev/kit/internal/peers"
 	"github.com/hev/kit/internal/version"
@@ -27,7 +28,6 @@ func init() {
 	d := newDispatchCommand()
 	v, _, _ := d.Find([]string{"validate"})
 	d.RemoveCommand(v)
-	v.Short = "Validate a completed browser dispatch order"
 	v.Flags().AddFlagSet(d.PersistentFlags())
 	rootCmd.AddCommand(v)
 }
@@ -41,6 +41,7 @@ func newDispatchCommand() *cobra.Command {
 	var adoptTo string
 	var resolve, contextFile, amendContextFile, traceRef, supersedes string
 	d := &cobra.Command{Use: "dispatch ORDER.md", Short: "Send agent work to configured machines", Args: cobra.ExactArgs(1)}
+	d.Flags().StringArray("tag", nil, "Group this dispatch by tag")
 	d.Flags().StringVar(&contextFile, "context-file", "", "Local context recipe for this dispatch only, carried in the order (see hev context plan)")
 	d.Flags().StringVar(&traceRef, "trace", "", "Continue an existing trace (trace ID or W3C traceparent) instead of starting a new one")
 	d.Flags().StringVar(&supersedes, "supersedes", "", "Close [HOST/]OLD_NAME as superseded once this run is admitted (and continue its trace unless --trace is set)")
@@ -130,11 +131,12 @@ func newDispatchCommand() *cobra.Command {
 	d.AddCommand(newDispatchIdentityCommand())
 	// notices reports an unknown --host itself, naming where joined hosts are listed.
 	d.AddCommand(newDispatchNoticesCommand(func() (dispatch.Config, error) { return loadWorkspaceDispatch(dispatch.ConfigPath(configPath)) }, &host))
-	for _, action := range []string{"say", "attach", "ls", "hosts", "show", "logs", "stop", "amend", "rework", "retry", "clean", "validate", "adopt"} {
+	for _, action := range []string{"say", "attach", "ls", "hosts", "show", "logs", "stop", "amend", "rework", "retry", "clean", "validate", "adopt", "reindex"} {
 		action := action
-		var live, compact, active, brief bool
-		var repo, match, states, sections string
+		var live, compact, active, brief, checkOnly bool
+		var tag, repo, match, states, sections string
 		var tail int
+		var legacyHosts, validatorHosts []string
 		c := &cobra.Command{Use: action, Args: cobra.NoArgs}
 		if action != "ls" && action != "hosts" {
 			c.Use += " NAME"
@@ -170,6 +172,12 @@ func newDispatchCommand() *cobra.Command {
 			var view dispatchShowView
 			var e error
 			if action == "ls" {
+				if tag, e = dispatchTagFlag(cmd); e != nil {
+					return e
+				}
+				if tag != "" && orphaned {
+					return fmt.Errorf("--tag cannot be combined with --orphaned")
+				}
 				if stateFilter, e = parseDispatchStateFilter(states, cmd.Flags().Changed("state"), active); e != nil {
 					return e
 				}
@@ -178,6 +186,58 @@ func newDispatchCommand() *cobra.Command {
 				if view, e = parseDispatchShowView(brief, sections, cmd.Flags().Changed("section"), tail, cmd.Flags().Changed("tail")); e != nil {
 					return e
 				}
+			}
+			if action == "validate" {
+				if len(legacyHosts) > 0 && len(validatorHosts) > 0 {
+					return fmt.Errorf("cannot combine --host and --validator-host")
+				}
+				if len(legacyHosts) > 1 || len(validatorHosts) > 1 {
+					return fmt.Errorf("specify only one host selector")
+				}
+				source, _, err := dispatch.SplitRunAddress(args[0])
+				if err != nil {
+					return err
+				}
+				var target string
+				if len(validatorHosts) > 0 {
+					target = validatorHosts[0]
+					if source == "" || strings.TrimSpace(target) == "" {
+						return fmt.Errorf("use validate SOURCE/NAME --validator-host TARGET")
+					}
+				}
+				if len(legacyHosts) > 0 {
+					host = legacyHosts[0]
+					if strings.TrimSpace(host) == "" {
+						return fmt.Errorf("--host requires a host")
+					}
+					if source != "" && source != host {
+						return fmt.Errorf("run address and --host disagree; use SOURCE/NAME --validator-host TARGET")
+					}
+				}
+				cfg, err := load()
+				if err != nil {
+					return err
+				}
+				ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
+				defer cancel()
+				var r dispatch.Response
+				if checkOnly {
+					// Read-only: reports whether validate would be admitted; launches nothing.
+					if target != "" {
+						r, err = dispatch.CheckValidation(ctx, cfg, args[0], target, allowSame)
+					} else {
+						r, err = dispatch.CheckValidationLegacy(ctx, cfg, args[0], host, allowSame)
+					}
+				} else if target != "" {
+					r, err = dispatch.ValidateOn(ctx, cfg, args[0], target, allowSame)
+				} else {
+					r, err = dispatch.Validate(ctx, cfg, args[0], host, allowSame)
+				}
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), r.Message)
+				return nil
 			}
 			cfg, e := load()
 			if e != nil {
@@ -192,44 +252,38 @@ func newDispatchCommand() *cobra.Command {
 					if host != "" && host != namedHost {
 						return fmt.Errorf("run address and --host disagree")
 					}
-					if action != "validate" {
-						host = namedHost
-						args[0] = name
-					}
+					host = namedHost
+					args[0] = name
 				}
 			}
 			cmd.SetContext(dispatch.WorkspaceContext(cmd.Context(), cfg.SelectedWorkspace))
-			if action == "validate" {
-				ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
-				defer cancel()
-				r, err := dispatch.Validate(ctx, cfg, args[0], host, allowSame)
-				if err != nil {
-					return err
-				}
-				fmt.Fprintln(cmd.OutOrStdout(), r.Message)
-				return nil
-			}
 			if action == "adopt" && adoptTo == "" {
 				if adoptTo, e = ownerOwnAddress(cmd.Context()); e != nil {
 					return e
 				}
 			}
 			var inv map[string]dispatch.Response
-			if action == "ls" && !live && !orphaned {
+			if action == "ls" && !live && !orphaned && tag == "" {
 				inv = hostedDispatchInventory(cmd, cfg, host)
 			}
 			if inv == nil {
 				inv = dispatchInventory(cfg, host)
 			}
-			if action == "ls" && repo != "" && !orphaned {
+			if action == "ls" && (repo != "" || tag != "") && !orphaned {
 				for name, response := range inv {
 					var rows []dispatch.Row
 					for _, row := range response.Rows {
-						if row.Repo == repo {
+						if (repo == "" || row.Repo == repo) && (tag == "" || row.Tag == tag) {
 							rows = append(rows, row)
 						}
 					}
 					response.Rows = rows
+					if tag != "" {
+						// Names and sandbox detail cover the entire host, including unrelated orders.
+						response.Names = nil
+						response.Sandboxes = nil
+						response.SandboxSummary = nil
+					}
 					inv[name] = response
 				}
 			}
@@ -253,7 +307,7 @@ func newDispatchCommand() *cobra.Command {
 				} else if compact {
 					fmt.Fprintln(w, compactDispatchHeader)
 				} else {
-					fmt.Fprintln(w, "NAME\tHOST\tSENDER\tPOSITION\tKIND\tORCH\tSTATE\tDECISION\tVALIDATION\tAGE\tPR\tTRACE\tROUNDS\tLAST\tNEXT\tSTEER\tERROR")
+					fmt.Fprintln(w, "NAME\tHOST\tSENDER\tPOSITION\tKIND\tORCH\tSTATE\tDECISION\tVALIDATION\tAGE\tPR\tTAG\tTRACE\tROUNDS\tLAST\tNEXT\tSTEER\tERROR")
 				}
 				for _, n := range dispatch.SortedHosts(inv) {
 					r := inv[n]
@@ -289,7 +343,7 @@ func newDispatchCommand() *cobra.Command {
 								if row.Steer != nil {
 									steerCol = row.Steer.String()
 								}
-								fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", row.Name, n, row.Sender, position, row.Kind, row.Orchestrator, row.State, rowDecision(row), row.Validation, time.Since(row.Start).Round(time.Second), row.PR, row.Trace, row.Schedule.Rounds, roundTime(row.Schedule.Last), roundTime(row.Schedule.Next), steerCol, rowError(row))
+								fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", row.Name, n, row.Sender, position, row.Kind, row.Orchestrator, row.State, rowDecision(row), row.Validation, time.Since(row.Start).Round(time.Second), row.PR, row.Tag, row.Trace, row.Schedule.Rounds, roundTime(row.Schedule.Last), roundTime(row.Schedule.Next), steerCol, rowError(row))
 							}
 						}
 					}
@@ -324,6 +378,9 @@ func newDispatchCommand() *cobra.Command {
 				return fmt.Errorf("order not found or ambiguous; select --host; inventory hosts: %v", dispatch.SortedHosts(inv))
 			}
 			h := cfg.Hosts[matches[0]]
+			if action == "reindex" {
+				return dispatch.ReindexOrder(cmd.Context(), h, cfg.SelectedWorkspace.Name, name)
+			}
 			if action == "attach" {
 				for hops := 0; ; hops++ {
 					if hops == 16 {
@@ -450,7 +507,14 @@ func newDispatchCommand() *cobra.Command {
 			}
 		}
 		if action == "validate" {
+			c.Use = "validate [SOURCE/]NAME"
+			c.Short = "Validate a completed dispatch order"
+			c.Long = "Validate SOURCE/NAME on [validation].host or use SOURCE/NAME --validator-host TARGET to select a separate validator. Both hosts must be in scope. Do not combine --host and --validator-host. Use --check to test that the validator is usable (hosts, model independence, orchestrator scope) without launching anything."
+			// Shadow the inherited flag so repeated selectors cannot silently overwrite each other.
+			c.Flags().StringArrayVar(&legacyHosts, "host", nil, "With NAME, select the validator `HOST` (in an orchestrator, select the source)")
+			c.Flags().StringArrayVar(&validatorHosts, "validator-host", nil, "Validator `TARGET` for SOURCE/NAME, overriding [validation].host")
 			c.Flags().BoolVar(&allowSame, "allow-same-model", false, "Allow the implementer's harness and model")
+			c.Flags().BoolVar(&checkOnly, "check", false, "Only check that the validator is usable (hosts, model independence, orchestrator scope); launch nothing")
 		}
 		if action == "rework" {
 			c.Flags().BoolVar(&fromValidation, "from-validation", false, "Use latest failed browser verdict")
@@ -466,6 +530,7 @@ func newDispatchCommand() *cobra.Command {
 			c.Flags().BoolVar(&live, "live", false, "Query dispatch hosts directly")
 		}
 		if action == "ls" {
+			c.Flags().StringArray("tag", nil, "Only runs with this exact tag (direct inventory)")
 			c.Flags().StringVar(&repo, "repo", "", "Only list runs for this repository")
 			c.Flags().BoolVar(&orphaned, "orphaned", false, "List open runs and live orchestrators whose owner session is gone, with the adopt command")
 			c.Flags().BoolVar(&all, "all", false, "Include completed runs")
@@ -488,6 +553,7 @@ func newDispatchCommand() *cobra.Command {
 		d.AddCommand(c)
 	}
 	d.AddCommand(&cobra.Command{Use: "sweep", Short: "Start waiting FIFO orders in free slots", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return dispatch.SweepQueue() }})
+	d.AddCommand(newDispatchRecoverCommand(load, &host, &asJSON))
 	d.AddCommand(&cobra.Command{Use: "notify-validation NAME", Hidden: true, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error { return dispatch.NotifyValidation(args[0]) }})
 	var scheduledRun bool
 	superviseRun := &cobra.Command{Use: "supervise NAME", Hidden: true, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -574,7 +640,13 @@ func startDispatch(cmd *cobra.Command, c dispatch.Config, h dispatch.Host, o dis
 	}
 	cmd.SetContext(dispatch.WorkspaceContext(cmd.Context(), c.SelectedWorkspace))
 	text = effectiveOrderHost(text, o.Host)
-	var e error
+	tag, e := dispatchTagFlag(cmd)
+	if e != nil {
+		return e
+	}
+	if tag != "" {
+		o.Tag = tag
+	}
 	var old supersededRun
 	if supersedes != "" {
 		old = lookupSuperseded(cmd.Context(), c, supersedes, cmd.ErrOrStderr())
@@ -583,6 +655,11 @@ func startDispatch(cmd *cobra.Command, c dispatch.Config, h dispatch.Host, o dis
 			traceRef = old.TraceRef
 		}
 	}
+	inherited := dispatchtag.WorkerTag()
+	if dispatchtag.ValidTag(old.Tag) {
+		inherited = old.Tag
+	}
+	o.Tag = dispatch.ResolveTag(o, inherited, dispatch.CallerOrchestrator())
 	q := dispatch.Request{Action: "start", Name: o.Name, Order: text, Meta: dispatch.Meta{Order: o, SandboxRequested: h.Driver == "sandbox" || h.Mode == "sandbox", Namespace: h.Namespace, HarnessWrapper: h.HarnessWrapper}, Cap: h.Cap, Workspace: h.Workspace}
 	if e = dispatch.StampTrace(&q.Meta, dispatch.TraceStart{Ref: traceRef, Orchestrator: dispatch.CallerOrchestrator(), Caller: dispatch.DetectCaller(), Text: dispatch.OrderAskText(text)}); e != nil {
 		return e
@@ -614,22 +691,29 @@ func startDispatch(cmd *cobra.Command, c dispatch.Config, h dispatch.Host, o dis
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		return fmt.Errorf("Error: %w", e)
 	}
+	if r.Tag != o.Tag {
+		fmt.Fprintln(cmd.ErrOrStderr(), "Warning: target accepted the order but did not confirm its grouping tag. Check host version and dispatch show.")
+	}
 	out := cmd.OutOrStdout()
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON && cmd.Name() == "dispatch" {
 		receipt := struct {
+			Tag              string                     `json:"tag"`
 			Name             string                     `json:"name"`
 			Host             string                     `json:"host"`
 			Message          string                     `json:"message"`
 			Harness          string                     `json:"harness,omitempty"`
 			Model            string                     `json:"model,omitempty"`
 			ChoiceProvenance *dispatch.ChoiceProvenance `json:"choice_provenance,omitempty"`
-		}{o.Name, o.Host, r.Message, r.Harness, r.Model, r.ChoiceProvenance}
+		}{r.Tag, o.Name, o.Host, r.Message, r.Harness, r.Model, r.ChoiceProvenance}
 		if err := json.NewEncoder(out).Encode(receipt); err != nil {
 			return err
 		}
 		out = cmd.ErrOrStderr()
 	} else {
 		fmt.Fprintln(out, r.Message)
+		if dispatchtag.ValidTag(r.Tag) {
+			fmt.Fprintf(out, "Tag: %s\nhev dispatch ls --tag %s --all\n", r.Tag, r.Tag)
+		}
 	}
 	if supersedes != "" {
 		closeSuperseded(cmd.Context(), c, old, o.Host, o.Name, out, cmd.ErrOrStderr())
@@ -724,6 +808,9 @@ func rowError(row dispatch.Row) string {
 	if row.Attention != "" {
 		parts = append(parts, row.Attention)
 	}
+	if row.Recovery != "" {
+		parts = append(parts, "recovery: "+row.Recovery)
+	}
 	return strings.Join(parts, "; ")
 }
 
@@ -780,6 +867,9 @@ func printDispatchShow(w io.Writer, r dispatch.Response) {
 	}
 	if r.Files["steer.json"] != "" {
 		fmt.Fprintf(w, "--- steer receipts ---\n%s\n", steerReceiptTable(r.Files["steer.json"]))
+	}
+	if recSummary := recoverySummaryFromJSON(r.Files["recovery.json"]); recSummary != "" {
+		fmt.Fprintf(w, "Recovery: %s\n--- recovery.json ---\n%s\n", scrubShown(recSummary), scrubShown(r.Files["recovery.json"]))
 	}
 	for _, notes := range r.ReviewNotes {
 		fmt.Fprintln(w, notes.Line())
@@ -968,4 +1058,18 @@ func loadWorkspaceDispatch(path string) (dispatch.Config, error) {
 		c.ScopeWorkspace(w)
 	}
 	return c, err
+}
+
+func dispatchTagFlag(cmd *cobra.Command) (string, error) {
+	if !cmd.Flags().Changed("tag") {
+		return "", nil
+	}
+	names, err := cmd.Flags().GetStringArray("tag")
+	if err != nil || len(names) != 1 {
+		return "", fmt.Errorf("--tag requires exactly one tag")
+	}
+	if cmd.Name() != "dispatch" && cmd.Name() != "run" {
+		names[0] = strings.ToLower(names[0])
+	}
+	return names[0], dispatchtag.CheckTag(names[0])
 }

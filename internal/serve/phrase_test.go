@@ -96,3 +96,25 @@ func TestPhraseSearchReportsIncompleteScan(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSearchOrderScopesCandidatesBeforeRanking(t *testing.T) {
+	s, f := dashboardFixture(t)
+	f.rows["test-sessions"][0]["order"] = "quartz-extra"
+	f.rows["test-sessions"][1]["order"] = "quartz"
+	for i := 0; i < 350; i++ {
+		f.rows["test"] = append(f.rows["test"], mapOf(layer.Hit{ID: fmt.Sprint(i), SessionID: "trace-0", Text: "preflight transcript", Dist: 10}))
+	}
+	for _, mode := range []string{"phrase", "hybrid"} {
+		path := "/api/search?window=all&q=preflight&top=1&mode=" + mode
+		hits := requestJSON(t, s, path+"&order=quartz")["sessions"].([]any)
+		if len(hits) != 1 || hits[0].(map[string]any)["id"] != "trace-1" || hits[0].(map[string]any)["order"] != "quartz" {
+			t.Fatal(hits)
+		}
+		if len(requestJSON(t, s, path+"&order=quar")["sessions"].([]any)) != 0 {
+			t.Fatal("prefix matched")
+		}
+		if len(requestJSON(t, s, path)["sessions"].([]any)) != 1 {
+			t.Fatal("lost unscoped results")
+		}
+	}
+}

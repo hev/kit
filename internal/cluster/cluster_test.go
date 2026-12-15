@@ -170,10 +170,28 @@ func TestThreeMembersLifecycleAndReplication(t *testing.T) {
 		t.Fatal(e)
 	}
 	eventually(t, 5*time.Second, "graceful leave", func() bool { return stateOf(a, "bravo") == "left" && stateOf(c, "bravo") == "left" })
+	if e := b.Add("op-reads", window, 2); e != nil {
+		t.Fatal(e)
+	}
+	// Simulate gossip ticks draining the left node's transmit queue while isolated
+	// so rejoin must re-broadcast partitioned increments to non-seed peers (c).
+	for i := 0; i < 8; i++ {
+		_ = b.GetBroadcasts(0, 65536)
+	}
 	if e := b.Join(a.Address()); e != nil {
 		t.Fatal(e)
 	}
-	eventually(t, 5*time.Second, "join after explicit leave", func() bool { return allAlive(ns, 3) })
+	eventually(t, 5*time.Second, "join after explicit leave", func() bool {
+		if !allAlive(ns, 3) {
+			return false
+		}
+		for _, n := range ns {
+			if n.Sum("op-reads", window) != 9 {
+				return false
+			}
+		}
+		return true
+	})
 	// A notice from the previous startup must not turn this crash into left.
 	if e := b.Close(false); e != nil {
 		t.Fatal(e)

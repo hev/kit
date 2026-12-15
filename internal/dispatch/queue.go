@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -82,6 +83,7 @@ func enqueue(q Request) (Response, error) {
 	if q.APILocalOnly && o.Host == "" {
 		o.Host = q.Meta.Host
 	}
+	o.Tag = ResolveTag(o, q.Meta.Tag, q.Orchestrator)
 	q.Meta.Order = o
 	q.Meta.Swarm = swarmIdentity(q.Orchestrator)
 	entries, err := queueEntries()
@@ -103,7 +105,7 @@ func enqueue(q Request) (Response, error) {
 	if err := WriteJSON(queuePath(q.Name), queueEntry{Request: q, Enqueued: q.Meta.Start}); err != nil {
 		return Response{}, err
 	}
-	return Response{Message: fmt.Sprintf("queued %s (position %d)", q.Name, len(entries)+1)}, nil
+	return Response{Tag: o.Tag, Message: fmt.Sprintf("queued %s (position %d)", q.Name, len(entries)+1)}, nil
 }
 func controlQueued(q Request) (Response, bool, error) {
 	unlock, err := lockRoot()
@@ -122,7 +124,8 @@ func controlQueued(q Request) (Response, bool, error) {
 		if err := checkRunWorkspace(q.WorkspaceName, e.Request.Meta); err != nil {
 			return Response{}, true, err
 		}
-		r := Response{Message: fmt.Sprintf("queued %s (position %d): waiting for a free host slot and earlier FIFO orders", q.Name, i+1), Files: map[string]string{"order.md": e.Request.Order}}
+		meta, _ := json.Marshal(e.Request.Meta.Order)
+		r := Response{Tag: e.Request.Meta.Tag, Message: fmt.Sprintf("queued %s (position %d): waiting for a free host slot and earlier FIFO orders", q.Name, i+1), Files: map[string]string{"order.md": e.Request.Order, "meta.json": string(meta)}}
 		if q.Action == "stop" {
 			if q.MirrorSnapshot {
 				r.MirroredOrder = queuedMirror(e, "halted", time.Now().UTC())
@@ -164,12 +167,17 @@ func sweepQueue(exclude string) error {
 		}
 		for _, d := range dirs {
 			dir := filepath.Join(Root(), d.Name())
-			if d.IsDir() && ValidName(d.Name()) && !supervisorLive(dir) && !processRecordLive(filepath.Join(dir, "admission.json")) {
-				if err := stopHarness(dir); err != nil {
+			if d.IsDir() && ValidName(d.Name()) && d.Name() != exclude &&
+				!processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) &&
+				!processRecordMayBeLive(filepath.Join(dir, "admission.json")) &&
+				!processRecordBlocksLaunch(filepath.Join(dir, "supervisor.json")) &&
+				!processRecordBlocksLaunch(filepath.Join(dir, "admission.json")) &&
+				!processRecordUnknownOrMalformed(filepath.Join(dir, "harness.json")) &&
+				!recoveryRecordBlocksLaunch(dir) {
+				if err := queueReapOrUnlinkHarness(dir); err != nil {
 					unlock()
 					return err
 				}
-				_ = os.Remove(filepath.Join(dir, "harness.json"))
 			}
 		}
 		entries, err := queueEntries()
@@ -178,8 +186,9 @@ func sweepQueue(exclude string) error {
 			// entry. Preserve that run for inspection and advance the FIFO once
 			// its admission owner is gone; never launch the same name twice.
 			dir := filepath.Join(Root(), entries[0].Request.Name)
-			if exists(dir) && !processRecordLive(filepath.Join(dir, "admission.json")) {
-				if !supervisorLive(dir) {
+			admPath := filepath.Join(dir, "admission.json")
+			if exists(dir) && !processRecordMayBeLive(admPath) && !processRecordBlocksLaunch(admPath) {
+				if !queueDirBlocksAdmissionOverwrite(dir) {
 					var m Meta
 					if readJSON(filepath.Join(dir, "meta.json"), &m) != nil {
 						if err = WriteJSON(filepath.Join(dir, "meta.json"), entries[0].Request.Meta); err != nil {
@@ -230,9 +239,19 @@ func sweepQueue(exclude string) error {
 			}
 			if exists(queuePath(q.Name)) {
 				dir := filepath.Join(Root(), q.Name)
-				if processRecordLive(filepath.Join(dir, "admission.json")) || supervisorLive(dir) {
+				admPath := filepath.Join(dir, "admission.json")
+				supPath := filepath.Join(dir, "supervisor.json")
+				if processRecordMayBeLive(admPath) || processRecordBlocksLaunch(admPath) || supervisorLive(dir) || processRecordMayBeLive(supPath) || processRecordBlocksLaunch(supPath) {
 					unlock()
 					return nil
+				}
+				if exists(dir) && queueDirBlocksAdmissionOverwrite(dir) {
+					if e := os.Remove(queuePath(q.Name)); e != nil {
+						unlock()
+						return e
+					}
+					unlock()
+					continue
 				}
 				if e := os.MkdirAll(dir, 0700); e != nil {
 					unlock()

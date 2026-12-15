@@ -49,13 +49,13 @@ export function mountWorkspace(tier) {
       title: row.summary || row.first_prompt_short || row.id,
       href: '/?' + new URLSearchParams({session: row.id}) + '#transcript'
     }))
-  }];
-  if (tier !== 'oss') sources.push({
+  }, {
     label: 'Board', path: '/api/board/search', query: {top: '8'},
     read: data => (data || []).map(({thread}) => ({
       title: thread.title, href: '/board#board/' + encodeURIComponent(thread.id)
     }))
-  }, ...['Evidence', 'Orders'].map(label => {
+  }];
+  if (tier !== 'oss') sources.push(...['Evidence', 'Orders'].map(label => {
     const path = '/' + label.toLowerCase();
     return {label, path: '/api' + path, read: (data, q) => (data.rows || []).map(row => ({
       title: row.title,

@@ -220,6 +220,11 @@ func findRuleMatches(r rule, text string) [][]int {
 // Text returns scrubbed text and counts of replacements (not overlapping detections).
 // Fingerprints are HMAC-SHA256 truncated to 64 bits, independent of rule name.
 func (s *Scrubber) Text(text string) (string, Counts) {
+	return s.TextWithEdits(text, nil)
+}
+
+// TextWithEdits reports each replacement in source byte coordinates, in order.
+func (s *Scrubber) TextWithEdits(text string, edit func(start, end, replacementLen int)) (string, Counts) {
 	counts := Counts{}
 	if s == nil || text == "" {
 		return text, counts
@@ -349,7 +354,11 @@ func (s *Scrubber) Text(text string) (string, Counts) {
 		out.WriteString(text[cursor:h.start])
 		mac := hmac.New(sha256.New, s.salt)
 		mac.Write([]byte(text[h.start:h.end]))
-		out.WriteString("[REDACTED:" + h.rule + "#" + hex.EncodeToString(mac.Sum(nil)[:8]) + "]")
+		replacement := "[REDACTED:" + h.rule + "#" + hex.EncodeToString(mac.Sum(nil)[:8]) + "]"
+		out.WriteString(replacement)
+		if edit != nil {
+			edit(h.start, h.end, len(replacement))
+		}
 		counts[h.rule]++
 		cursor = h.end
 	}

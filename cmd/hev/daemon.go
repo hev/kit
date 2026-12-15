@@ -19,6 +19,7 @@ import (
 
 	"github.com/hev/kit/internal/attention"
 	"github.com/hev/kit/internal/daemon"
+	"github.com/hev/kit/internal/dispatch"
 	"github.com/hev/kit/internal/filearchive"
 	"github.com/hev/kit/internal/layer"
 	"github.com/hev/kit/internal/peers"
@@ -206,6 +207,7 @@ var daemonStatusCmd = &cobra.Command{
 		}
 		writeCaptureTargets(cmd.OutOrStdout(), status.Targets)
 		writeUpdateStatus(cmd.OutOrStdout())
+		writeDaemonRecoveryStatus(cmd.OutOrStdout(), status.Recovery)
 		if status, configured := license.Inspect(time.Now()); configured {
 			fmt.Fprintf(cmd.OutOrStdout(), "license     %s\n", licenseLine(status))
 		}
@@ -254,6 +256,23 @@ var daemonStatusCmd = &cobra.Command{
 // printStorage says where traces go, without reading a secret: what the
 // running capture daemon reports for itself, and separately what this
 // shell would resolve, flagging the two when they differ.
+func writeDaemonRecoveryStatus(out io.Writer, rep *dispatch.RecoveryReport) {
+	if rep == nil {
+		return
+	}
+	if rep.Hold != nil {
+		fmt.Fprintf(out, "recovery    held (%s)\n", rep.Hold.Reason)
+		return
+	}
+	if !rep.Enabled {
+		fmt.Fprintln(out, "recovery    disabled")
+		return
+	}
+	if rep.Recovered > 0 || rep.Deferred > 0 || rep.Exhausted > 0 || rep.Failed > 0 {
+		fmt.Fprintf(out, "recovery    recovered=%d deferred=%d exhausted=%d failed=%d\n", rep.Recovered, rep.Deferred, rep.Exhausted, rep.Failed)
+	}
+}
+
 func writeCaptureTargets(out io.Writer, targets []daemon.TargetStatus) {
 	for _, target := range targets {
 		fmt.Fprintf(out, "Capture target %s (%s, %s)", target.Name, target.Mode, target.Storage)

@@ -47,6 +47,7 @@ type Presence struct {
 }
 
 type Message struct {
+	Tag  string    `json:"dispatch_tag,omitempty"`
 	ID   string    `json:"id"`
 	TS   time.Time `json:"ts"`
 	From string    `json:"from"`

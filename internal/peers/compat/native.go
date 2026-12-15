@@ -26,6 +26,11 @@ func (p *P) withNative(rows []*Row) []*Row {
 		for i, pane := range rows {
 			if pane.AgentPID == peer.PID || pane.Managed == nil && pane.ID == peer.TmuxPane && intIn(ancestors, pane.PID) {
 				row.Attached = pane.Attached
+				row.SessionWorkspace = pane.SessionWorkspace
+				row.Dispatch = pane.Dispatch
+				if !participates(pane.Role) {
+					row.Role = pane.Role
+				}
 				rows[i] = row
 				replaced = true
 				break
@@ -70,8 +75,18 @@ func (p *P) nativeSender() (who, bool) {
 }
 
 func (p *P) allowsNative(peer nativeinbox.Presence) bool {
-	return participates(peer.Role) && (!p.scope.Enabled ||
-		p.scope.Workspace.AllowsHost(p.selfLabel()) && p.scope.AllowsLocal(nativeRow(peer)))
+	if !participates(peer.Role) {
+		return false
+	}
+	if peer.TmuxPane != "" && p.scope.Workspace.Name != "" {
+		for _, row := range p.visibleRows(p.withNative(p.inventory()), false) {
+			if row.Native != nil && row.Native.PID == peer.PID && row.Native.Name == peer.Name {
+				return true
+			}
+		}
+		return false
+	}
+	return !p.scope.Enabled || p.scope.Workspace.AllowsHost(p.selfLabel()) && p.scope.AllowsLocal(nativeRow(peer))
 }
 
 var nativeOrigin = regexp.MustCompile(`^[A-Za-z0-9._:%$/-]{1,160}$`)
@@ -116,7 +131,7 @@ func (p *P) sendNative(address, input string, interrupt bool, metadata *Obj, rep
 	if interrupt {
 		mode = nativeinbox.Interrupt
 	}
-	if err := store.Send(peer, nativeinbox.Message{ID: id, From: sender.Address, Body: body, Mode: mode}); err != nil {
+	if err := store.Send(peer, nativeinbox.Message{Tag: metadata.Str("dispatch_tag"), ID: id, From: sender.Address, Body: body, Mode: mode}); err != nil {
 		p.die(err.Error())
 	}
 	fmt.Fprintf(p.out, "queued for %s (hev, %s) [id %s]\n", target, mode, id)

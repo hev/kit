@@ -11,7 +11,7 @@ import (
 
 func fixture(t *testing.T) string {
 	t.Helper()
-	p := t.TempDir() // macOS /var is an alias; source roots are explicitly canonical.
+	p := t.TempDir()
 	p, e := filepath.EvalSymlinks(p)
 	if e != nil {
 		t.Fatal(e)
@@ -104,7 +104,7 @@ func TestBadRecipesAndSources(t *testing.T) {
 			t.Errorf("accepted path %q", p)
 		}
 	}
-	if e := os.Symlink(filepath.Join(root, "AGENTS.md"), filepath.Join(root, "linked.md")); e != nil {
+	if e := os.Symlink(filepath.Join(t.TempDir(), "outside.md"), filepath.Join(root, "linked.md")); e != nil {
 		t.Fatal(e)
 	}
 	for _, r := range []Recipe{{Version: 1, Task: "test", Sources: []Source{{Path: "linked.md", Target: "AGENTS.md"}}}, {Version: 1, Task: "test", Sources: []Source{{Path: "missing", Target: "x"}}}, {Version: 1, Task: "test", Sources: []Source{{Path: "AGENTS.md", Target: "../out"}}}, {Version: 1, Task: "test", Sources: []Source{{Path: "AGENTS.md", Target: "x"}, {Path: "CLAUDE.md", Target: "x"}}}, {Version: 1, Task: "test", Sources: []Source{{Path: "AGENTS.md", Target: "x"}, {Path: "CLAUDE.md", Target: "x/y"}}}, {Version: 2, Task: "test", Sources: []Source{{Path: "AGENTS.md", Target: "x"}}}} {
@@ -113,6 +113,9 @@ func TestBadRecipesAndSources(t *testing.T) {
 		}
 	}
 	outside := t.TempDir()
+	if e := os.WriteFile(filepath.Join(outside, "file"), []byte("outside"), 0600); e != nil {
+		t.Fatal(e)
+	}
 	if e := os.Symlink(outside, filepath.Join(root, "escape")); e != nil {
 		t.Fatal(e)
 	}
@@ -204,5 +207,97 @@ func TestRelocatedSources(t *testing.T) {
 	}
 	if !bytes.Equal(encode(x), encode(y)) {
 		t.Fatal("bundle embeds environment-dependent paths")
+	}
+}
+
+// Internal aliases must work through discovery, planning and building; external
+// targets, broken links and directories must never become recipe input.
+func TestSymlinkBoundary(t *testing.T) {
+	root := fixture(t)
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, target string
+		allowed      bool
+	}{
+		{"internal", "AGENTS.md", true}, {"absolute-internal", filepath.Join(root, "AGENTS.md"), true},
+		{"external", outside, false}, {"broken", "absent", false}, {"directory", ".claude", false}, {"root", ".", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.name + ".md"
+			if err := os.Symlink(tc.target, filepath.Join(root, p)); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			_, err := Build(root, Recipe{Version: 1, Task: "test", Sources: []Source{{Path: p, Target: "copy.md"}}})
+			if (err == nil) != tc.allowed {
+				t.Fatalf("allowed=%v: %v", tc.allowed, err)
+			}
+			if err != nil && strings.Contains(err.Error(), outside) {
+				t.Fatal("leaked external path")
+			}
+		})
+	}
+}
+
+func TestInstructionAliasFlow(t *testing.T) {
+	for _, target := range []string{"AGENTS.md", "./AGENTS.md"} {
+		t.Run(target, func(t *testing.T) {
+			root := fixture(t)
+			if err := os.Remove(filepath.Join(root, "CLAUDE.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(root, "CLAUDE.md")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			// Exercise a symlinked ancestor and a root that itself is an alias.
+			alias := filepath.Join(t.TempDir(), "repo")
+			if err := os.Symlink(root, alias); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range []string{root, alias} {
+				found, err := Discover(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(found.Sources) != 3 {
+					t.Fatalf("duplicate sources: %+v", found)
+				}
+				plan, err := MakePlan(r, "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				bundle, err := Build(r, plan.Recipe)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Count(bundle.Context, "<script>alert(1)</script>") != 1 {
+					t.Fatal("duplicated instruction content")
+				}
+			}
+			if err := os.Remove(filepath.Join(root, "CLAUDE.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(t.TempDir(), "outside"), filepath.Join(root, "CLAUDE.md")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Discover(root); err == nil {
+				t.Fatal("discovered broken alias")
+			}
+			outside := filepath.Join(t.TempDir(), "outside.md")
+			if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(root, "CLAUDE.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(root, "CLAUDE.md")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Discover(root); err == nil {
+				t.Fatal("discovered escaping alias")
+			}
+		})
 	}
 }

@@ -109,7 +109,7 @@ func TestFOHOnceSelectsGatewayAlias(t *testing.T) {
 		}
 		_, stderr, code := runHevChild(t, home, []string{"HEV_API_KEY=" + key, "HEV_CONFIG=" + configPath}, args...)
 		if tc.want == "" {
-			if code == 0 || !strings.Contains(stderr, "unsupported FOH model") || len(requests) != 0 {
+			if code == 0 || !strings.Contains(stderr, "unsupported hev kit model") || len(requests) != 0 {
 				t.Fatalf("unsupported model should fail before network access: %d, %q", code, stderr)
 			}
 			continue

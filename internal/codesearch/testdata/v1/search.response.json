@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "results": [
+    {
+      "score": 1.0,
+      "path": "src/demo.rs",
+      "symbol": "greeting",
+      "start_line": 1,
+      "end_line": 1,
+      "content": "pub fn greeting() -> &'static str { \"hello\" }\n",
+      "versions": [
+        {
+          "workspace_id": "workspace-demo",
+          "repo_id": "repo-demo",
+          "host_id": "host-demo",
+          "worktree_id": "worktree-demo",
+          "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "main",
+          "session_id": "session-demo",
+          "dirty": true,
+          "observed_at": 1797184800,
+          "availability": "available"
+        }
+      ]
+    }
+  ],
+  "versions_complete": false
+}

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "context": {
+    "workspace_id": "workspace-demo",
+    "repo_id": "repo-demo",
+    "host_id": "host-demo",
+    "worktree_id": "worktree-demo"
+  },
+  "query": "greeting",
+  "scope": "worktree",
+  "mode": "lexical",
+  "top_k": 10
+}

@@ -112,7 +112,7 @@ func (c *captureCycle) run(ctx context.Context, target Target, logger *slog.Logg
 	return result
 }
 
-func runCapture(ctx context.Context, cfg *Config, home string, primary Target, primaryErr error, resolve captureKeyResolver, logger *slog.Logger) error {
+func (m *daemonMetrics) runCapture(ctx context.Context, cfg *Config, home string, primary Target, primaryErr error, resolve captureKeyResolver, logger *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() {
@@ -157,8 +157,16 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 	var drainer *kitcapture.Drainer
 	var finishScan func()
 	if primary.Kit != nil {
-		logger.Info("signed in to hevmind.com service: capturing to the hevmind.com service API through a local outbox", "team", cfg.Kit.TeamSlug, "archive", primary.Files.Dir(), "outbox", primary.Kit.Outbox.Dir())
+		logger.Info("signed in to hevmind.com service: capturing to the hevmind.com service API through a local outbox", "team", cfg.Kit.TeamSlug)
 		drainer = &kitcapture.Drainer{Outbox: primary.Kit.Outbox, Client: KitClient(cfg.Kit), Logger: logger, Interval: cfg.ScanInterval, Requeue: primary.Kit.Requeue}
+		m.mu.Lock()
+		m.drainer = drainer
+		m.mu.Unlock()
+		if cfg.SyncImages && cfg.CaptureImages && primary.Images != nil && !primary.Images.Off && primary.Images.Store != nil {
+			runImages := primary.Kit.Outbox.EnableImageSync(primary.Images.Store)
+			workers.Add(1)
+			go func() { defer workers.Done(); runImages(ctx, drainer.Client) }()
+		}
 		primary.Kit.Outbox.Logger = logger
 		primary.Kit.Outbox.Notify = drainer.Kick
 		finishScan = primary.Kit.Outbox.BeginScan()
@@ -169,9 +177,29 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 			drainer.Run(ctx)
 		}()
 	}
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		runCodePublications(ctx, cfg, primary, home, logger)
+	}()
+
 	cycle := captureCycle{state: index.LoadState()}
 	cycle.options.FilterTurns = primaryFilterTurns(cfg.workspaces)
 	run := func() {
+		recoveryCtx, cancelRecovery := context.WithTimeout(ctx, 2*time.Minute)
+		recoveryReport, recoveryErr := dispatch.SweepRecoveryBackstop(recoveryCtx)
+		cancelRecovery()
+		if recoveryErr == nil && recoveryReport.Enabled && !recoveryReport.DryRun {
+			m.mu.Lock()
+			m.recoveryObserved = true
+			m.recoveries += uint64(recoveryReport.Recovered)
+			m.mu.Unlock()
+		}
+		if recoveryErr != nil {
+			logger.Warn("dispatch recovery sweep", "error", captureError("sweep dispatch recovery", recoveryErr))
+		} else if recoveryReport.Recovered > 0 || recoveryReport.Exhausted > 0 {
+			logger.Info("dispatch recovery sweep", "recovered", recoveryReport.Recovered, "deferred", recoveryReport.Deferred, "exhausted", recoveryReport.Exhausted)
+		}
 		if err := dispatch.SweepQueueBackstop(); err != nil {
 			logger.Warn("dispatch queue sweep", "error", captureError("sweep dispatch queue", err))
 		}
@@ -181,9 +209,15 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 		if err != nil {
 			logger.Warn("dispatch died-run sweep", "error", captureError("sweep died dispatches", err))
 		}
+		var attachRecovery *dispatch.RecoveryReport
+		if recoveryReport.Recovered > 0 || recoveryReport.Deferred > 0 || recoveryReport.Exhausted > 0 || recoveryReport.Failed > 0 || recoveryReport.Hold != nil || !recoveryReport.Enabled {
+			repCopy := recoveryReport
+			attachRecovery = &repCopy
+		}
 		if primaryErr != nil {
+			m.errors.Add(1)
 			logger.Error("capture target failed", "target", primaryTarget, "error", primaryErr.Error())
-			status.publish(0, primaryStatus, Status{LastRun: time.Now().UTC(), LastError: primaryErr.Error()})
+			status.publish(0, primaryStatus, Status{LastRun: time.Now().UTC(), LastError: primaryErr.Error(), Recovery: attachRecovery})
 			return
 		}
 		primaryStatus.Storage = primary.Mode
@@ -193,12 +227,16 @@ func runCapture(ctx context.Context, cfg *Config, home string, primary Target, p
 		scanCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		result := cycle.run(scanCtx, primary, logger.With("target", primaryTarget))
+		if result.LastError != "" {
+			m.errors.Add(1)
+		}
+		result.Recovery = attachRecovery
 		if drainer != nil {
 			if finishScan != nil {
 				finishScan()
 				finishScan = nil
 			}
-			result.Notice = kitNotice(drainer, primary.Kit.Outbox)
+			result.Notice = m.kitNotice(drainer, primary.Kit.Outbox)
 		}
 		status.publish(0, primaryStatus, result)
 	}

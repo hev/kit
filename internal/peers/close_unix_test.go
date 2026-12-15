@@ -20,6 +20,7 @@ import (
 	"github.com/hev/kit/internal/hevdnet"
 	"github.com/hev/kit/internal/peers/compat"
 	"github.com/hev/kit/internal/testenv"
+	"github.com/hev/kit/internal/workspace"
 )
 
 func TestCloseDryRunProtectionAndHEVDHandoff(t *testing.T) {
@@ -97,6 +98,36 @@ func TestCloseDryRunProtectionAndHEVDHandoff(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+
+	// A session outside the client's directory stays visible only to that
+	// client. Invalid options must never produce additional inventory rows.
+	scope := compat.Scope{Enabled: true, Workspaces: map[string]workspace.Workspace{"hev": {}, "client": {}}}
+	for _, tag := range []string{"client", "unknown", " client", "hev\nclient\x1f", ""} {
+		tm("set-option", "-t", plainID, "@session-workspace", tag)
+		for _, selected := range []string{"client", "hev"} {
+			scope.Workspace.Name = selected
+			want := tag == selected || tag == "" && selected == "hev"
+			_, err := e.Close(ctx, []string{plainID}, true, scope)
+			if (err == nil) != want {
+				t.Fatalf("close tag %q in %s: %v", tag, selected, err)
+			}
+			e.Scope = scope
+			rows, err := e.list(ctx, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := false
+			for _, p := range rows {
+				if p.Session == "plain" {
+					seen = true
+				}
+			}
+			if seen != want {
+				t.Fatalf("native listing tag %q in %s: visible %t", tag, selected, seen)
+			}
+		}
+	}
+	e.Scope = compat.Scope{}
 
 	for _, invalid := range append(append([]string{}, machinery...), "", "foh", "host/foh-kit", "$99999") {
 		if _, err := e.Close(ctx, []string{"plain", invalid}, false, compat.Scope{}); err == nil {

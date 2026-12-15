@@ -48,10 +48,12 @@ const (
 // InstructionFile is one repository instruction, agent or skill file and the
 // form the harness could load it in.
 type InstructionFile struct {
-	Path    string `json:"path"`
-	Kind    string `json:"kind"`
-	Covered bool   `json:"covered"`
-	Form    string `json:"form"`
+	Path string `json:"path"`
+	// Materialize keeps a whole alias independent of a projected target.
+	Materialize bool   `json:"materialize,omitempty"`
+	Kind        string `json:"kind"`
+	Covered     bool   `json:"covered"`
+	Form        string `json:"form"`
 	// SHA256 and Bytes describe what the harness could read: the narrowed
 	// bytes, or the full file; empty for an excluded file.
 	SHA256 string `json:"sha256,omitempty"`
@@ -116,7 +118,10 @@ func gitIndex(wt string) (tags map[string]byte, dirty map[string]bool, err error
 // planInstructions decides each discovered file's form for a recipe, before
 // the bundle is built. Hashes of narrowed bytes are filled in afterwards.
 func planInstructions(root string, recipe weave.Recipe) ([]InstructionFile, error) {
-	found, _ := weave.Discover(root)
+	found, err := weave.DiscoverAliases(root)
+	if err != nil {
+		return nil, err
+	}
 	covered := map[string]weave.Source{}
 	for _, s := range recipe.Sources {
 		if _, dup := covered[s.Path]; dup {
@@ -167,6 +172,59 @@ func planInstructions(root string, recipe weave.Recipe) ([]InstructionFile, erro
 		}
 		files = append(files, f)
 	}
+	// An uncovered alias follows its retained target, including narrowed bytes.
+	// If the target is excluded, exclude the alias too so it cannot dangle.
+	byPath := map[string]int{}
+	for i, f := range files {
+		byPath[f.Path] = i
+	}
+	for i, f := range files {
+		p := filepath.Join(root, filepath.FromSlash(f.Path))
+		st, err := os.Lstat(p)
+		if err != nil || st.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return nil, fmt.Errorf("cannot resolve instruction alias %s", f.Path)
+		}
+		abs, err := filepath.Abs(root)
+		if err != nil {
+			return nil, err
+		}
+		realRoot, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return nil, err
+		}
+		rel, err := filepath.Rel(realRoot, target)
+		if err != nil {
+			return nil, err
+		}
+		j, hasTarget := byPath[filepath.ToSlash(rel)]
+		if f.Form == FormFull {
+			if hasTarget && files[j].Form == FormExcluded {
+				return nil, fmt.Errorf("instruction alias %s cannot be left dangling; retain its target or commit the alias first", f.Path)
+			}
+			continue
+		}
+		if j, ok := byPath[filepath.ToSlash(rel)]; ok && (files[j].Form == FormExcluded || files[j].Form == FormNarrowed) && f.Form == FormWhole && f.Covered {
+			files[i].Materialize = true
+		} else if ok && files[j].Form != FormExcluded && !f.Covered {
+			files[i].Form, files[i].Reason = FormWhole, "alias follows retained instruction target"
+			files[i].SHA256, files[i].Bytes = f.SourceSHA256, f.SourceBytes
+			if targetSource, ok := covered[files[j].Path]; ok && files[j].Form == FormNarrowed {
+				data, err := os.ReadFile(target)
+				if err != nil {
+					return nil, fmt.Errorf("cannot read instruction alias %s", f.Path)
+				}
+				data, _, err = weave.Narrow(data, targetSource.Keep, targetSource.Drop)
+				if err != nil {
+					return nil, fmt.Errorf("cannot narrow instruction alias %s", f.Path)
+				}
+				files[i].SHA256, files[i].Bytes = weave.Hash(data), len(data)
+			}
+		}
+	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, nil
 }
@@ -210,9 +268,7 @@ func applyInstructions(dir string, m Meta) (func() []string, error) {
 	}
 	narrowed := map[string][]byte{}
 	for _, f := range b.Files {
-		if f.Selection != nil {
-			narrowed[f.Path] = f.Data
-		}
+		narrowed[f.Path] = f.Data
 	}
 	tags, dirty, err := gitIndex(wt)
 	if err != nil {
@@ -220,7 +276,7 @@ func applyInstructions(dir string, m Meta) (func() []string, error) {
 	}
 	state := appliedState{Bundle: rec.Bundle}
 	for _, f := range rec.Instructions {
-		if f.Form != FormNarrowed && f.Form != FormExcluded {
+		if f.Form != FormNarrowed && f.Form != FormExcluded && !f.Materialize {
 			continue
 		}
 		if err := weave.CheckPath(f.Path); err != nil {
@@ -231,7 +287,8 @@ func applyInstructions(dir string, m Meta) (func() []string, error) {
 			return noop, fmt.Errorf("instruction file %s changed since the context bundle was built; rework to rebuild it", f.Path)
 		}
 		a := appliedFile{Path: f.Path, Form: f.Form}
-		if f.Form == FormNarrowed {
+		if f.Form == FormNarrowed || f.Materialize {
+			a.Form = FormNarrowed
 			data, ok := narrowed[f.Path]
 			if !ok || weave.Hash(data) != f.SHA256 {
 				return noop, fmt.Errorf("context bundle %s has no narrowed %s matching the record", rec.Bundle, f.Path)
@@ -263,6 +320,16 @@ func applyInstructions(dir string, m Meta) (func() []string, error) {
 		if a.Form == FormExcluded {
 			err = os.Remove(p)
 		} else {
+			// Unlink aliases before writing: never overwrite their tracked target.
+			st, statErr := os.Lstat(p)
+			if statErr != nil {
+				return fail(statErr)
+			}
+			if st.Mode()&os.ModeSymlink != 0 {
+				if err = os.Remove(p); err != nil {
+					return fail(err)
+				}
+			}
 			err = os.WriteFile(p, narrowed[a.Path], 0644)
 		}
 		if err != nil {

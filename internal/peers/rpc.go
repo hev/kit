@@ -12,6 +12,7 @@ import (
 // RPCRequest travels inside dispatch.Request.Note with action "peers". SSH
 // executes only the fixed dispatch RPC command, never peers arguments as shell.
 type RPCRequest struct {
+	Tag   string   `json:"dispatch_tag,omitempty"`
 	Args  []string `json:"args"`
 	Stdin string   `json:"stdin"`
 }
@@ -24,6 +25,7 @@ func HandleRPC(ctx context.Context, note string) dispatch.Response {
 	var out, errout bytes.Buffer
 	local := New()
 	local.remote = true
+	local.remoteTag = q.Tag
 	err := local.Run(ctx, q.Args, strings.NewReader(q.Stdin), &out, &errout)
 	result := dispatch.Response{Log: out.String(), Message: errout.String()}
 	if err != nil {

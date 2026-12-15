@@ -37,7 +37,7 @@ func init() {
 }
 
 func newWorkspaceCmd() *cobra.Command {
-	root := &cobra.Command{Use: "workspace", Short: "Manage front-of-house workspaces"}
+	root := &cobra.Command{Use: "workspace", Short: "Manage workspaces"}
 	for _, action := range []string{"ls", "current", "show"} {
 		args := cobra.NoArgs
 		if action == "show" {

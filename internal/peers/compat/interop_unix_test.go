@@ -326,6 +326,18 @@ func (h *host) same(pane string, normalize func(string) string, args ...string) 
 	h.c.t.Helper()
 	pyOut, pyErr, pyCode := h.run(pyImpl, pane, "", args...)
 	goOut, goErr, goCode := h.run(goImpl, pane, "", args...)
+	// Only human-facing role names changed. Compare JSON byte for byte
+	// with the reference after the usual time normalization.
+	switch args[0] {
+	case "ls":
+		if !contains(args, "--json") {
+			pyOut = strings.NewReplacer("(FOH", "(COORDINATOR", "(BOH", "(WORKER").Replace(pyOut)
+		}
+	case "role":
+		pyOut = strings.NewReplacer(": foh\n", ": coordinator\n", ": boh\n", ": worker\n").Replace(pyOut)
+	case "chef-notify":
+		pyErr = strings.Replace(pyErr, "their FOH.", "their coordinator.", 1)
+	}
 	if normalize != nil {
 		pyOut, goOut = normalize(pyOut), normalize(goOut)
 	}
@@ -709,7 +721,7 @@ func TestInteropInboxHook(t *testing.T) {
 	// No receipt owner: both pass the prompt through with the same system message.
 	other := h.env("")
 	other = append(other, "PEERS_INBOX_BIN="+filepath.Join(h.bin, "peers"))
-	if a, b := run([]string{c.python, hook}, other), run([]string{exe, "inbox-hook"}, append(other, "PEERS_COMPAT_MAIN=1")); a != b || !strings.Contains(a, "FOH inbox held") {
+	if a, b := run([]string{c.python, hook}, other), run([]string{exe, "inbox-hook"}, append(other, "PEERS_COMPAT_MAIN=1")); strings.Replace(a, "FOH inbox held", "Peer inbox held", 1) != b || !strings.Contains(b, "Peer inbox held") {
 		t.Fatalf("%s\n%s", a, b)
 	}
 	// Other events produce nothing.
@@ -746,7 +758,7 @@ func TestInteropWaitPasteAndErrors(t *testing.T) {
 		h.same("alpha", nil, args...)
 	}
 	// hev adds the local role to the reference's role usage.
-	if _, errout, code := h.run(goImpl, "alpha", "", "role", "a", "b", "c"); code != 1 || errout != "peers: role [SESSION] [foh|local|boh|offline]\n" {
+	if _, errout, code := h.run(goImpl, "alpha", "", "role", "a", "b", "c"); code != 1 || errout != "peers: role [SESSION] [coordinator|local|worker|offline]\n" {
 		t.Fatalf("%d %q", code, errout)
 	}
 	// Without a pane the sender comes from process ancestry (or is refused), identically.
@@ -764,8 +776,8 @@ func TestInteropWaitPasteAndErrors(t *testing.T) {
 	if !hasClose {
 		t.Fatal("peer close help is missing")
 	}
-	goHelp = before + after
-	goHelp = strings.Replace(goHelp, "  peers role [SESSION] [foh|local|boh|offline]  inspect/set participation\n", "  peers role [SESSION] [foh|boh|offline]  inspect/set local participation\n", 1)
+	goHelp = strings.Replace(before+after, "messages held for an inbox session;", "messages held for an inbox session (front of house);", 1)
+	goHelp = strings.Replace(goHelp, "  peers role [SESSION] [coordinator|local|worker|offline]  inspect/set participation\n", "  peers role [SESSION] [foh|boh|offline]  inspect/set local participation\n", 1)
 	if strings.Replace(goHelp, "  peers inbox-hook                 UserPromptSubmit hook: inject the bound inbox (peers-inbox-hook)\n  peers runtime codex|claude|pi [ARGS...]\n                                   launch a harness owning a receipt capability (peers-runtime)\n", "", 1) != py {
 		t.Fatalf("help drifted\npython: %s\ngo: %s", py, goHelp)
 	}
@@ -1108,7 +1120,7 @@ sleep 900
 	if rec.Str("name") != "dot" || !strings.HasSuffix(rec.Str("command"), entry+" "+root) {
 		t.Fatal(Dumps(rec))
 	}
-	if ls := h.ok(goImpl, "alpha", "", "ls"); !strings.Contains(ls, "BOH, managed") {
+	if ls := h.ok(goImpl, "alpha", "", "ls"); !strings.Contains(ls, "WORKER, managed") {
 		t.Fatal(ls)
 	}
 	// --from without ancestry cannot borrow the runner.
@@ -1235,6 +1247,20 @@ func TestRolesLocalAndOptInDiscovery(t *testing.T) {
 	for name, role := range map[string]string{"front": "foh", "back": "boh", "o-train": "orchestrator", "quiet": "offline"} {
 		h.tmux("set-option", "-t", "="+name+":", "@peers-role", role)
 	}
+	for _, tc := range []struct{ session, input, label, wire string }{
+		{"front", "foh", "coordinator", "foh"}, {"back", "boh", "worker", "boh"},
+		{"front", "coordinator", "coordinator", "foh"}, {"back", "worker", "worker", "boh"},
+	} {
+		if out := h.ok(goImpl, "front", "", "role", tc.session, tc.input); out != tc.session+": "+tc.label+"\n" {
+			t.Fatalf("role %s: %q", tc.input, out)
+		}
+		if got := strings.TrimSpace(h.tmux("show-options", "-t", "="+tc.session+":", "-qv", "@peers-role")); got != tc.wire {
+			t.Fatalf("stored %q for %s", got, tc.input)
+		}
+	}
+	if _, _, code := h.run(goImpl, "front", "", "role", "quiet", "unknown"); code == 0 {
+		t.Fatal("accepted unknown role")
+	}
 	roles := func() map[string]string {
 		t.Helper()
 		got := map[string]string{}
@@ -1247,7 +1273,7 @@ func TestRolesLocalAndOptInDiscovery(t *testing.T) {
 	if got := roles(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("default roles %v, want %v", got, want)
 	}
-	if ls := h.ok(goImpl, "front", "", "ls"); !strings.Contains(ls, "LOCAL") || !strings.Contains(ls, "FOH") || !strings.Contains(ls, "BOH") {
+	if ls := h.ok(goImpl, "front", "", "ls"); !strings.Contains(ls, "LOCAL") || !strings.Contains(ls, "COORDINATOR") || !strings.Contains(ls, "WORKER") {
 		t.Fatalf("ls flags:\n%s", ls)
 	}
 	if out := h.ok(goImpl, "front", "", "role", "shell"); out != "shell: local\n" {

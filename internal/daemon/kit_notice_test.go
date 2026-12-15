@@ -58,7 +58,12 @@ func TestKitNoticeBillingAndUnbound(t *testing.T) {
 	}
 	cancel()
 	<-done
-	n := kitNotice(d, o)
+	m := &daemonMetrics{drainer: d}
+	n := m.kitNotice(d, o)
+	s := m.snapshot()
+	if s.Backlog == nil || *s.Backlog != 1 || s.UploadFailures == nil || *s.UploadFailures == 0 {
+		t.Fatal("missing hosted outbox telemetry")
+	}
 	for _, want := range []string{"read-only for billing", "billing_read_only", "1 batches kept queued", "1 batches queued before outboxes were bound to a team are not sent"} {
 		if !strings.Contains(n, want) {
 			t.Fatalf("notice %q lacks %q", n, want)
@@ -81,7 +86,7 @@ func TestKitNoticeOutboxUsageAndDeferred(t *testing.T) {
 		}
 	}
 	d := &kitcapture.Drainer{Outbox: o}
-	n := kitNotice(d, o)
+	n := new(daemonMetrics).kitNotice(d, o)
 	for _, want := range []string{"outbox 8/10 batches", "oldest queued"} {
 		if !strings.Contains(n, want) {
 			t.Fatalf("notice %q lacks %q", n, want)
@@ -96,7 +101,7 @@ func TestKitNoticeOutboxUsageAndDeferred(t *testing.T) {
 	if err := o.Defer(kitcapture.KindBlocks, []string{"s1", "s2"}); err != nil {
 		t.Fatal(err)
 	}
-	n = kitNotice(d, o)
+	n = new(daemonMetrics).kitNotice(d, o)
 	for _, want := range []string{"ALERT outbox 9/10 batches", "1 batches not queued", "2 sessions will be queued again"} {
 		if !strings.Contains(n, want) {
 			t.Fatalf("notice %q lacks %q", n, want)

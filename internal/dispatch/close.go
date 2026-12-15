@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,15 +68,16 @@ func closeRun(dir string, q Request) (Response, error) {
 	if err != nil {
 		return r, err
 	}
-	defer unlock()
-	live, err := liveNames()
-	if err == nil {
-		err = addReservations(live)
-	}
-	if err != nil {
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
+	if err := checkCheckoutIdle(dir); err != nil {
 		return r, err
 	}
-	if live[q.Name] {
+	if workerOccupiesSlot(dir) || supervisorLive(dir) || processRecordMayBeLive(filepath.Join(dir, "supervisor.json")) || processRecordLive(filepath.Join(dir, "admission.json")) || processRecordMayBeLive(filepath.Join(dir, "admission.json")) || activeRecoveryLeaseOccupies(dir) {
 		return r, fmt.Errorf("stop running order before close")
 	}
 	resultPath := filepath.Join(dir, "result.json")
@@ -127,21 +129,27 @@ func closeRun(dir string, q Request) (Response, error) {
 	if err := WriteJSON(resultPath, result); err != nil {
 		return r, err
 	}
+	clearRecoveryEvidenceForTerminalAction(dir, "closed")
 	r.Message = "closed " + q.Name
 	if reason != "" {
 		r.Message += ": " + reason
 	}
-	var m Meta
-	if readJSON(filepath.Join(dir, "meta.json"), &m) == nil {
-		if _, pro, _ := workspacePolicy(); pro {
-			if err := compactWorkspace(dir, m); err != nil {
-				r.Message += "\nworktree kept: " + err.Error()
-			}
-		}
-	}
 	r.Files = map[string]string{}
 	if b, err := os.ReadFile(resultPath); err == nil {
 		r.Files["result.json"] = string(b)
+	}
+	unlock()
+	locked = false
+	if _, pro, _ := workspacePolicy(); pro {
+		ctx, cancel := context.WithTimeout(context.Background(), compactPassLimit)
+		defer cancel()
+		c, err := inspectCandidate(dir, false)
+		if err == nil && c.result.ClosedAt.Equal(now) {
+			err = compactWorkspace(ctx, dir, c, compactManual)
+		}
+		if err != nil && !compactAbsent(filepath.Join(dir, "wt")) {
+			r.Message += "\nworktree kept: " + err.Error()
+		}
 	}
 	return r, nil
 }

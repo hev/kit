@@ -20,10 +20,12 @@ func TestChatBothDirections(t *testing.T) {
 	original := e.Command
 	e.Command = func(ctx context.Context, name string, in io.Reader, args ...string) (string, error) {
 		if name == "tmux" && args[0] == "list-panes" {
-			return "desk\x1f%7\x1f700\x1fclaude\x1f/work\x1fdesk\x1fon\nother\x1f%8\x1f701\x1fclaude\x1f/else\x1fother\x1fon\n", nil
+			return "desk\x1f%7\x1f700\x1fclaude\x1f/work\x1fdesk\x1fon\x1f\nother\x1f%8\x1f701\x1fclaude\x1f/else\x1fother\x1fon\x1f\n", nil
 		}
 		return original(ctx, name, in, args...)
 	}
+	t.Setenv("HEV_RUN", "sample")
+	t.Setenv("HEV_DISPATCH_TAG", "map-42")
 	s, err := call("", "chat", "new", "local/other", "--title", "review", "-m", "first message")
 	if err != nil {
 		t.Fatal(err)
@@ -34,6 +36,11 @@ func TestChatBothDirections(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TMUX_PANE", "%8")
+	t.Setenv("HEV_RUN", "")
+	peek, err := call("", "inbox", "--peek", "--json")
+	if err != nil || !strings.Contains(peek, `"dispatch_tag":"map-42"`) {
+		t.Fatal(peek, err)
+	}
 	s, err = call("", "chat", "ls")
 	if err != nil || !strings.Contains(s, id) {
 		t.Fatal(s, err)

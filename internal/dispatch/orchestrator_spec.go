@@ -228,7 +228,7 @@ func (s OrchestratorSpec) Validate() error {
 	if _, ok := harness.DispatchFor(s.Harness); !ok && s.Harness != "auto" {
 		return fmt.Errorf("invalid harness")
 	}
-	if e := checkEffort(s.Effort); e != nil {
+	if e := checkEffort(s.Harness, s.Effort); e != nil {
 		return e
 	}
 	if s.Idle != "skip" && s.Idle != "run" {

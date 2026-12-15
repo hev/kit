@@ -105,7 +105,7 @@ func InboxContext(ctx context.Context) (text, system string, err error) {
 		if ctx.Err() != nil {
 			return "", "", ctx.Err()
 		}
-		return "", "FOH inbox held: receipt ownership unavailable; inspect peers inbox --peek.", nil
+		return "", "Peer inbox held: receipt ownership unavailable; inspect peers inbox --peek.", nil
 	}
 	packet, err := LoadObj(stdout.Bytes())
 	if err != nil {

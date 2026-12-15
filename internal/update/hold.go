@@ -137,14 +137,20 @@ func (u *Updater) recordEvent(e Event) {
 // Deferral is why the daemon would not update this host now.
 type Deferral struct {
 	Hold *Hold `json:"hold,omitempty"`
-	// Busy names the dispatch runs and orchestrator rounds running here.
+	// Busy names the running work an automatic update waits for, each with
+	// why (Updater.Busy).
 	Busy []string `json:"busy,omitempty"`
 	// BusyError is set when running work could not be listed; the daemon
-	// defers then too, since it cannot tell the host is idle.
+	// defers then too, since it cannot tell the host's work would survive.
 	BusyError string `json:"busy_error,omitempty"`
+	// Running names the dispatch runs and orchestrator rounds running here.
+	// They do not defer an automatic update, which re-executes the daemon in
+	// place and leaves them running.
+	Running []string `json:"running,omitempty"`
 }
 
-// Deferred reports whether anything defers an automatic update.
+// Deferred reports whether anything defers an automatic update. Running
+// work alone does not.
 func (d Deferral) Deferred() bool { return d.Hold != nil || len(d.Busy) > 0 || d.BusyError != "" }
 
 func (d Deferral) String() string {
@@ -153,7 +159,7 @@ func (d Deferral) String() string {
 		parts = append(parts, "update "+d.Hold.String())
 	}
 	if len(d.Busy) > 0 {
-		parts = append(parts, "running here: "+strings.Join(d.Busy, ", "))
+		parts = append(parts, "waiting for: "+strings.Join(d.Busy, ", "))
 	}
 	if d.BusyError != "" {
 		parts = append(parts, "could not list running work: "+d.BusyError)
@@ -161,7 +167,8 @@ func (d Deferral) String() string {
 	return strings.Join(parts, "; ")
 }
 
-// Deferral is what would defer an automatic update on this host now.
+// Deferral is what would defer an automatic update on this host now, and
+// what runs here alongside it.
 func (u *Updater) Deferral() Deferral {
 	var d Deferral
 	if h, err := u.LoadHold(); err != nil {
@@ -174,6 +181,13 @@ func (u *Updater) Deferral() Deferral {
 		busy, err := u.Busy()
 		d.Busy = busy
 		if err != nil {
+			d.BusyError = err.Error()
+		}
+	}
+	if u.Running != nil {
+		running, err := u.Running()
+		d.Running = running
+		if err != nil && d.BusyError == "" {
 			d.BusyError = err.Error()
 		}
 	}

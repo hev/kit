@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory(prefix="kq-", dir="/tmp") as tmp:
     script("gh", "exit 1\n")
     script("codex", 'name=$(basename "$(dirname "$PWD")")\n'
            'echo "$name"\n'
+           'echo "$HEV_DISPATCH_TAG" > "$HOME/tag-$name"\n'
            'echo "$name" >> "$HOME/starts"\n'
            'while [ ! -f "$HOME/release-$name" ]; do sleep 0.05; done\n')
     env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
@@ -45,7 +46,8 @@ with tempfile.TemporaryDirectory(prefix="kq-", dir="/tmp") as tmp:
         return run(hev, "dispatch", *args)
     def submit(name):
         order = root / (name + ".md")
-        order.write_text(f"---\nname: {name}\nrepo: {repo}\nhost: local\n---\nTask\n## Acceptance\n- done\n")
+        issue = "MAP-42" if name in ("first", "second") else "MAP-420"
+        order.write_text(f"---\nissue: {issue}\nname: {name}\nrepo: {repo}\nhost: local\n---\nTask\n## Acceptance\n- done\n")
         return cli(str(order))
     def wait_for(check, label):
         deadline = time.monotonic() + 30
@@ -85,11 +87,18 @@ with tempfile.TemporaryDirectory(prefix="kq-", dir="/tmp") as tmp:
         assert "position 2" in submit("third")
         rows = inventory()
         assert [(r["name"], r["position"]) for r in rows if r["state"] == "queued"] == [("second", 1), ("third", 2)], rows
+        # Exact grouping must survive FIFO handoff. A longer issue ID is distinct.
+        for flags in ([], ["--live"]):
+            grouped = json.loads(cli("ls", "--all", "--tag", "MAP-42", "--json", *flags))["local"]["rows"]
+            assert sorted((r["name"], r["tag"]) for r in grouped) == [("first", "map-42"), ("second", "map-42")]
         print(cli("ls"), end="")
         (root / "release-first").touch()
         wait_for(lambda: starts() == ["first", "second"], "completion starts second")
         (root / "release-second").touch()
         wait_for(lambda: starts() == ["first", "second", "third"], "completion starts third")
+        tags = [(root / ("tag-" + n)).read_text().strip() for n in ("first", "second", "third")]
+        assert tags == ["map-42", "map-42", "map-420"], tags
+        print("worker tags:", tags)
         assert "d-third" in peers("ls", "--json")
         assert "third" in peers("read", "d-third")
         peers("send", "d-third", "message without tmux", "--from", "d-first")

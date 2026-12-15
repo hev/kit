@@ -3,6 +3,7 @@ package compat
 import (
 	"bufio"
 	"fmt"
+	"github.com/hev/kit/internal/dispatchtag"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -153,7 +154,7 @@ func heldStatus(pane *Row) string {
 
 func (p *P) cmdChefNotify([]string) {
 	p.die("chef-notify retired with the factory CLI (EOL 2026-11-02). Workers report " +
-		"through their hev dispatch receipt, or `peers send` to their FOH.")
+		"through their hev dispatch receipt, or `peers send` to their coordinator.")
 }
 
 // relayAlias: a bare session name with no pane here resolves to the one machine
@@ -206,6 +207,13 @@ func (p *P) cmdSend(args []string) {
 		args = append(args[:2:2], options...)
 	}
 	metadata := NewObj()
+	tag := dispatchtag.WorkerTag()
+	if os.Getenv("PEERS_REMOTE_FROM") != "" {
+		tag = os.Getenv("PEERS_REMOTE_TAG")
+	}
+	if dispatchtag.ValidTag(tag) {
+		metadata.Set("dispatch_tag", tag)
+	}
 	forwarded := []string{}
 	for _, fk := range [][2]string{{"--id", "id"}, {"--order", "order"}, {"--run", "run"}} {
 		for i, a := range args {
@@ -417,6 +425,9 @@ func relayFingerprint(msg *Obj) string {
 	for _, k := range []string{"from_host", "from", "from_agent", "from_cwd", "to_host", "to", "recipient_incarnation", "message", "order", "run"} {
 		payload[k] = msg.Get(k)
 	}
+	if msg.Has("dispatch_tag") {
+		payload["dispatch_tag"] = msg.Get("dispatch_tag")
+	}
 	thread := msg.Get("thread")
 	if t, ok := thread.(*Obj); ok {
 		thread = t.Get("id")
@@ -492,6 +503,9 @@ func (p *P) snapshotSend(host string, args []string, message string) {
 		id = uuidHex()
 	}
 	record := NewObj("id", id)
+	if t := dispatchtag.WorkerTag(); t != "" {
+		record.Set("dispatch_tag", t)
+	}
 	for _, fk := range [][2]string{{"--order", "order"}, {"--run", "run"}} {
 		if v, ok := argAfter(args, fk[0]); ok {
 			record.Set(fk[1], v)
@@ -823,6 +837,9 @@ func (p *P) deliverPendingLocked(rows []*Row) error {
 				return refuse("recipient incarnation changed or legacy relay is unbound")
 			}
 			add := NewObj()
+			if tag := msg.Str("dispatch_tag"); dispatchtag.ValidTag(tag) {
+				add.Set("dispatch_tag", tag)
+			}
 			for _, k := range []string{"order", "run"} {
 				if msg.Has(k) {
 					add.Set(k, msg.Get(k))

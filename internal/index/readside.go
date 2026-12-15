@@ -39,6 +39,7 @@ func ReadSideRows(turns []trace.Turn, host string) ([]trace.SessionRow, []trace.
 	rows := trace.Sessions(turns, func(string) string { return "" }, host)
 	for i := range rows {
 		a := attribute(trace.Turn{SessionID: rows[i].SessionID, Workdir: rows[i].Workdir})
+		rows[i].DispatchTag = a.tag
 		rows[i].Order, rows[i].Issue, rows[i].Sender = a.order, a.issue, a.sender
 		sessionContext(&rows[i])
 		sessionTrace(&rows[i])

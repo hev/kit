@@ -19,7 +19,7 @@ var (
 
 	// hevCmdRe matches plain-text `hev <subcommand>...` tokens inside rendered
 	// Markdown or tool lines so hev CLI invocations share one consistent style.
-	hevCmdRe = regexp.MustCompile(`\bhev\s+(?:up|d|s|dispatch|orchestrate|steer|secrets|cluster|peers|board|traces|watch|workspace|foh|cron|service|preview|evidence|pro|review|skills|hooks|update|config|context|swarm|climb|login|status|down|stop)\b(?:[ \t]+(?:--?[a-zA-Z0-9_-]+|[a-zA-Z0-9_./:@-]+))*`)
+	hevCmdRe = regexp.MustCompile(`\bhev\s+(?:up|d|s|dispatch|orchestrate|steer|secrets|cluster|peers|board|traces|watch|workspace|kit|foh|cron|service|preview|evidence|pro|review|skills|hooks|update|config|context|swarm|climb|login|status|down|stop)\b(?:[ \t]+(?:--?[a-zA-Z0-9_-]+|[a-zA-Z0-9_./:@-]+))*`)
 )
 
 type mdCacheKey struct {

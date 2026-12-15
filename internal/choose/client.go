@@ -59,7 +59,7 @@ func (c *Client) Route(ctx context.Context, req RouteRequest) (RouteResult, erro
 	started := time.Now()
 	fallback := func(reason string) (RouteResult, error) {
 		result := RouteResult{Choice: c.Config.Fallback, LatencyMS: time.Since(started).Milliseconds(), Fallback: true, FallbackReason: reason}
-		if _, _, ok := Candidate(result.Choice); !ok {
+		if _, _, _, ok := Candidate(result.Choice); !ok {
 			return result, errors.New(reason)
 		}
 		return result, nil

@@ -64,11 +64,7 @@ func (e *Engine) apiExecute(ctx context.Context, q apiRequest) (int, any) {
 	}
 	filtered := peers[:0]
 	for _, peer := range peers {
-		row := &compat.Row{Session: peer.Session, Cwd: peer.Cwd}
-		if peer.Run {
-			row.Dispatch = peer.Session
-		}
-		if scope.AllowsLocal(row) {
+		if scope.AllowsLocal(peer.scopeRow()) {
 			filtered = append(filtered, peer)
 		}
 	}
@@ -179,9 +175,9 @@ func (e *Engine) apiPresence(ctx context.Context, p Peer, id string) Message {
 	if p.Run {
 		m["dispatch"] = p.Session
 	} else if role, err := e.tmux(ctx, "show-options", "-qv", "-t", "="+p.Session+":", "@peers-role"); err == nil {
-		switch strings.TrimSpace(role) {
+		switch wire := compat.WireRole(strings.TrimSpace(role)); wire {
 		case "foh", "boh", "offline":
-			m["role"] = strings.TrimSpace(role)
+			m["role"] = wire
 		}
 	}
 	if ms, err := e.view(p.Session, p.Identity); err == nil {

@@ -18,9 +18,23 @@ const (
 	Agy      = "agy"
 	Dot      = "dot"
 	Grok     = "grok"
-	// FOH is hev foh, kit's optional native front-of-house harness (RFC 0029).
+	// FOH identifies the native hev kit harness (RFC 0029).
 	FOH = "hev"
 )
+
+// Efforts lists the reasoning levels recognized by dispatch and choose.
+var Efforts = []string{"low", "medium", "high", "xhigh", "max", "persistent"}
+
+// CheckEffort accepts the harness default or a supported reasoning level.
+func CheckEffort(name, effort string) error {
+	if effort != "" && !slices.Contains(Efforts, effort) {
+		return fmt.Errorf("invalid effort: want one of %s", strings.Join(Efforts, ", "))
+	}
+	if effort == "persistent" && name != Codex {
+		return fmt.Errorf("invalid effort: persistent requires codex")
+	}
+	return nil
+}
 
 type Descriptor struct {
 	Name, Binary, TraceName string

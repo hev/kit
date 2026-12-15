@@ -3,6 +3,7 @@ package dispatch
 import (
 	"fmt"
 	"github.com/BurntSushi/toml"
+	"github.com/hev/kit/internal/harness"
 	"github.com/hev/kit/internal/hevpaths"
 	"github.com/hev/kit/internal/trace"
 	"github.com/hev/kit/internal/workspace"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 type Host struct {
@@ -71,6 +73,84 @@ func (c Config) OrchestratorFallbacks() FallbackChain {
 	return c.Fallbacks
 }
 
+// RecoveryConfig bounds automatic host-local recovery ([recovery]).
+type RecoveryConfig struct {
+	Enabled     *bool  `toml:"enabled"`
+	MaxAttempts *int   `toml:"max_attempts"`
+	Backoff     string `toml:"backoff"`
+	MaxBackoff  string `toml:"max_backoff"`
+}
+
+const (
+	defaultRecoveryMaxAttempts = 3
+	defaultRecoveryBackoff     = 30 * time.Second
+	defaultRecoveryMaxBackoff  = 10 * time.Minute
+)
+
+func (r RecoveryConfig) EnabledOrDefault() bool {
+	return r.Enabled == nil || *r.Enabled
+}
+
+func (r RecoveryConfig) MaxAttemptsOrDefault() int {
+	if r.MaxAttempts == nil {
+		return defaultRecoveryMaxAttempts
+	}
+	return *r.MaxAttempts
+}
+
+func (r RecoveryConfig) BackoffOrDefault() time.Duration {
+	if strings.TrimSpace(r.Backoff) == "" {
+		return defaultRecoveryBackoff
+	}
+	d, err := time.ParseDuration(r.Backoff)
+	if err != nil || d <= 0 {
+		return defaultRecoveryBackoff
+	}
+	return d
+}
+
+func (r RecoveryConfig) MaxBackoffOrDefault() time.Duration {
+	base := r.BackoffOrDefault()
+	if strings.TrimSpace(r.MaxBackoff) == "" {
+		if base > defaultRecoveryMaxBackoff {
+			return base
+		}
+		return defaultRecoveryMaxBackoff
+	}
+	d, err := time.ParseDuration(r.MaxBackoff)
+	if err != nil || d <= 0 {
+		return defaultRecoveryMaxBackoff
+	}
+	return d
+}
+
+func (r RecoveryConfig) validate() error {
+	if r.MaxAttempts != nil && *r.MaxAttempts < 0 {
+		return fmt.Errorf("recovery.max_attempts must be at least 0")
+	}
+	var base time.Duration
+	if strings.TrimSpace(r.Backoff) != "" {
+		d, err := time.ParseDuration(r.Backoff)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("recovery.backoff must be a positive duration")
+		}
+		base = d
+	}
+	if strings.TrimSpace(r.MaxBackoff) != "" {
+		d, err := time.ParseDuration(r.MaxBackoff)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("recovery.max_backoff must be a positive duration")
+		}
+		if base == 0 {
+			base = defaultRecoveryBackoff
+		}
+		if d < base {
+			return fmt.Errorf("recovery.max_backoff must be at least recovery.backoff")
+		}
+	}
+	return nil
+}
+
 type Config struct {
 	SelectedWorkspace workspace.Selection `toml:"-"`
 	Fallbacks         FallbackChain       `toml:"fallbacks"`
@@ -78,6 +158,7 @@ type Config struct {
 	// Classes caps concurrent runs per order class on this target.
 	Classes    map[string]int   `toml:"classes"`
 	Admission  Admission        `toml:"admission"`
+	Recovery   RecoveryConfig   `toml:"recovery"`
 	Validation ValidationConfig `toml:"validation"`
 	// Orchestrate.Follow sets the follow-through orchestrator's round
 	// harness and model ([orchestrate.follow]).
@@ -134,6 +215,7 @@ func loadConfig(path, host string, target bool) (Config, error) {
 			Cap            *int                      `toml:"cap"`
 			Classes        map[string]int            `toml:"classes"`
 			Admission      Admission                 `toml:"admission"`
+			Recovery       RecoveryConfig            `toml:"recovery"`
 			Checkout       toml.Primitive            `toml:"checkout"`
 			Workspace      toml.Primitive            `toml:"workspace"`
 			Hosts          map[string]toml.Primitive `toml:"hosts"`
@@ -145,6 +227,7 @@ func loadConfig(path, host string, target bool) (Config, error) {
 		md, e = toml.DecodeFile(path, &raw)
 		if e == nil {
 			c.Admission = raw.Admission
+			c.Recovery = raw.Recovery
 			c.Classes = raw.Classes
 			c.Fallbacks, c.Orchestrate, c.LegacyExpedite = raw.Fallbacks, raw.Orchestrate, raw.LegacyExpedite
 			c.Harnesses = raw.Harnesses
@@ -217,6 +300,9 @@ func loadConfig(path, host string, target bool) (Config, error) {
 			}
 		}
 	}
+	if err := harness.CheckEffort(c.Validation.Harness, c.Validation.Effort); err != nil {
+		return c, fmt.Errorf("validation: %w", err)
+	}
 	for _, chain := range []FallbackChain{c.Fallbacks, c.Orchestrate.Fallbacks, c.Orchestrate.Follow.Fallbacks, c.LegacyExpedite.Fallbacks} {
 		if err := chain.validate(); err != nil {
 			return c, err
@@ -236,6 +322,9 @@ func loadConfig(path, host string, target bool) (Config, error) {
 		}
 	}
 	if err := checkHarnesses(c.Harnesses); err != nil {
+		return c, err
+	}
+	if err := c.Recovery.validate(); err != nil {
 		return c, err
 	}
 	for _, key := range md.Keys() {

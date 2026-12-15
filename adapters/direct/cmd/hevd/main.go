@@ -90,7 +90,7 @@ func run(args []string) error {
 		}
 	}
 	if !allowed {
-		return errors.New("requested model unavailable; FOH must select an eligible node")
+		return errors.New("requested model unavailable; the coordinator must select an eligible node")
 	}
 	s, err := nativejob.Open(cfg.Journal, nativejob.Enrollment{HostID: cfg.Node, ExecutorID: cfg.Incarnation})
 	if err != nil {

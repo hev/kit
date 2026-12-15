@@ -23,7 +23,7 @@ func roundIdentityForAncestors(ancestors map[int]bool) string {
 }
 
 func requestOrchestratorIdentity(q *Request) {
-	if workerInternal(q.Action) {
+	if workerInternal(*q) {
 		q.Orchestrator = ""
 		return
 	}
