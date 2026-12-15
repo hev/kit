@@ -3,6 +3,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+
 	"context"
 	"os"
 	"os/exec"
@@ -90,5 +96,41 @@ echo "$*"
 	out, err := child.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "XP-style pairing across models") || strings.Contains(string(out), "must-not-cross") {
 		t.Fatalf("reception profile or pairing instructions missing: %v", err)
+	}
+}
+
+func TestPickerReceptionLaunchesWithGatewayPrompt(t *testing.T) {
+	const prompt = "Gateway reception for launched harness"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/prompts/reception" {
+			t.Error("unexpected gateway path")
+		}
+		hash := sha256.Sum256([]byte(prompt))
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "reception", "sha256": fmt.Sprintf("%x", hash), "prompt": prompt})
+	}))
+	defer srv.Close()
+	home := t.TempDir()
+	cfg := filepath.Join(home, "config.toml")
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("[workspaces.acme]\ndir='~/acme'\nlogin='own'\n[kit]\napi=%q\nkey='hev_0123456789abcdef0123456789abcdef'\n", srv.URL)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, harness := range []string{"claude", "codex", "agy"} {
+		t.Run(harness, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(home, harness), []byte("#!/bin/sh\necho \"$*\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			child := exec.CommandContext(ctx, exe, "pick-agent", harness)
+			child.Env = []string{"HOME=" + home, "PATH=" + home, "HEV_TEST_AS_HEV=1", "HEV_CONFIG=" + cfg, "HEV_WORKSPACE=acme"}
+			out, err := child.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), prompt) || strings.Contains(string(out), receptionPrompt) {
+				t.Fatalf("launched reception missing gateway prompt: %v", err)
+			}
+		})
 	}
 }

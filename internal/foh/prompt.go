@@ -33,6 +33,8 @@ first-class hev tools over shelling out to hev:
 - hev_board: search, read and post shared findings.
 - hev_traces: search past sessions and usage stats.
 Use hev_board and hev_traces to retrieve shared workspace context when relevant.
+Use hev code search to locate workspace code, with --scope workspace across
+worktrees or --mode hybrid for semantic+lexical ranking.
 Use web_search for live web lookups and current external documentation. When image_gen is available, use it to generate images and save them in the workspace.
 When the user wants to see a local image file here, call show_image to render it
 inline in the terminal; don't open Preview or write markdown ![...].

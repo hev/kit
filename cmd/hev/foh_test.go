@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -514,5 +516,30 @@ func TestFOHOnceReasoningEffort(t *testing.T) {
 				t.Fatal("missing chat request")
 			}
 		})
+	}
+}
+
+func TestFOHPickerReceptionGatewayPrompt(t *testing.T) {
+	const key = "hev_0123456789abcdef0123456789abcdef"
+	const prompt = "Gateway reception appended to Kit system prompt"
+	var sawPrompt atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/prompts/reception" {
+			hash := sha256.Sum256([]byte(prompt))
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "reception", "sha256": fmt.Sprintf("%x", hash), "prompt": prompt})
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		sawPrompt.Store(strings.Contains(string(body), prompt) && strings.Contains(string(body), "You are hev kit"))
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"pong\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	out, _, code := runHevChild(t, t.TempDir(), []string{"HEV_API_KEY=" + key, "HEV_FOH_BASE_URL=" + srv.URL, "HEV_PICK_RECEPTION=1"}, "kit", "--once", "ping")
+	if code != 0 || strings.TrimSpace(out) != "pong" || !sawPrompt.Load() {
+		t.Fatal("Kit picker reception did not use gateway system prompt")
 	}
 }

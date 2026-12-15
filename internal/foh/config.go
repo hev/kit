@@ -255,6 +255,18 @@ func (c Config) Gateway(ctx context.Context) (Provider, error) {
 
 // AccountGateway resolves the default gateway without selecting an inference model scope.
 func (c Config) AccountGateway(ctx context.Context) (*Client, error) {
+	client, err := c.accountGateway(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateClientTarget(client.BaseURL, client.APIKey); err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+// accountGateway resolves credentials without imposing inference-only key rules.
+func (c Config) accountGateway(ctx context.Context) (*Client, error) {
 	key := strings.TrimSpace(os.Getenv("HEV_API_KEY"))
 	fromEnv := key != ""
 	if key == "" && strings.TrimSpace(c.APIKeyRef) != "" {
@@ -277,9 +289,6 @@ func (c Config) AccountGateway(ctx context.Context) (*Client, error) {
 		}
 	}
 	base = strings.TrimSuffix(strings.TrimRight(base, "/"), "/v1/inference")
-	if err := validateClientTarget(base, key); err != nil {
-		return nil, err
-	}
 	return NewClient(base, key), nil
 }
 
