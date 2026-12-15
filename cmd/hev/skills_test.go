@@ -189,9 +189,8 @@ func TestBundledSkillCommands(t *testing.T) {
 	})
 }
 
-// The context review skill is bundled for owners, describes plan → propose →
-// one-screen review → dispatch, never edits instruction files, and
-// hev-dispatch routes to it with the no-files and skip cases.
+// The owner context skill plans, narrows, verifies and dispatches directly,
+// preserves explicit review and full-context requests, and never edits sources.
 func TestContextReviewSkill(t *testing.T) {
 	b, err := skills.FS.ReadFile("hev-context/SKILL.md")
 	if err != nil {
@@ -204,13 +203,13 @@ func TestContextReviewSkill(t *testing.T) {
 		t.Fatal("members dispatch nothing; the review is owner-only")
 	}
 	text := string(b)
-	for _, want := range []string{"hev context plan", "hev context build", "--context-file", "one screen", "yes or an edit", "digest", "never edit a repository's instruction", "Don't offer or open a change", "**Skip.**", "nothing to narrow"} {
+	for _, want := range []string{"hev context plan", "hev context build", "--context-file", "dispatch immediately", "unless the user explicitly asked", "review context first", "context digest", "kept/dropped", "byte savings", "never edit a repository's instruction", "Don't offer or open a change", "**Skip.**", "nothing to narrow"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("hev-context lacks %q", want)
 		}
 	}
 	d, _ := skills.FS.ReadFile("hev-dispatch/SKILL.md")
-	for _, want := range []string{"`hev-context` skill", "finds no instruction files", "says to skip the review", "never prompts"} {
+	for _, want := range []string{"`hev-context` skill", "finds no instruction files", "dispatch immediately", "unless the user explicitly asked", "review context first", "context digest", "byte savings", "explicitly asks to use the full context", "never prompts"} {
 		if !strings.Contains(string(d), want) {
 			t.Errorf("hev-dispatch lacks %q", want)
 		}
