@@ -1434,7 +1434,7 @@ function statsView(){
   ft.append(tile('$ per prompt', fmtUsd(S.cost_per_prompt), 'spend over prompts'));
   f.append(ft);
   const fc=el('div',{class:'charts'});
-  const d1=el('div',{class:'chart'}); d1.append(el('h4',{},'Tokens per day by model'), el('div',{class:'sub'},'filtered projects · top 4 models, rest folded · days in UTC'));
+  const d1=el('div',{class:'chart'}); d1.append(el('h4',{},'Tokens per day by model'), el('div',{class:'sub'},'filtered projects · top 4 families overall + leader for last 3 displayed dates (UTC)'));
   const sd1=document.createElementNS('http://www.w3.org/2000/svg','svg'); d1.append(sd1); fc.append(d1);
   const d2=el('div',{class:'chart'}); d2.append(el('h4',{},'Spend per day'), el('div',{class:'sub'},'list rates · a trace counts on the day it started'));
   const sd2=document.createElementNS('http://www.w3.org/2000/svg','svg'); d2.append(sd2); fc.append(d2);
@@ -1453,21 +1453,32 @@ function statsView(){
     const dayList=S.daily.map(d=>d.day);
     const dayRows=day=>S.daily.find(d=>d.day===day);
     const openDay=(day,models=[])=>{params.delete('q');params.set('since',day+'T00:00:00Z');const next=new Date(day+'T00:00:00Z');next.setUTCDate(next.getUTCDate()+1);params.set('until',next.toISOString());params.delete('weekday');params.delete('hour');if(models.length){params.delete('model');models.forEach(m=>params.append('model',m));}saveFilters();customOpen=true;rangeBar();refreshArchive('traces');};
-    const byFamily=Object.create(null); const costByDay=Object.create(null);
+    const byFamily=new Map(); const costByDay=Object.create(null);
+    const recentDays=new Set(dayList.slice(-3));
     for (const d of S.daily){
       costByDay[d.day]=d.spend;
       for(const [m,u] of Object.entries(d.models)){
         const fam=modelFamily(m)||m;
-        const entry=byFamily[fam]||(byFamily[fam]={days:{},raw:new Set()});
+        if (!byFamily.has(fam)) byFamily.set(fam,{name:shortModel(fam),days:{},raw:new Set(),total:0,recent:0});
+        const entry=byFamily.get(fam);
         entry.days[d.day]=(entry.days[d.day]||0)+u.tokens;
         entry.raw.add(m);
+        entry.total+=u.tokens;
+        if (recentDays.has(d.day)) entry.recent+=u.tokens;
       }
     }
-    const families=Object.entries(byFamily).sort((a,b)=>Object.values(b[1].days).reduce((x,y)=>x+y,0)-Object.values(a[1].days).reduce((x,y)=>x+y,0));
-    const top=families.slice(0,4); const rest=families.slice(4);
-    const cols=['var(--c-out)','var(--c-in)','var(--c-cw)','var(--c-git)','var(--c-cr)'];
-    const ser=top.map(([fam,entry],i)=>({name:shortModel(fam),models:[...entry.raw],color:cols[i],values:dayList.map(day=>entry.days[day]||0)}));
-    if (rest.length) ser.push({name:'other',models:rest.flatMap(([,entry])=>[...entry.raw]),color:cols[4],values:dayList.map(day=>rest.reduce((a,[,entry])=>a+(entry.days[day]||0),0))});
+    const families=[...byFamily.values()].sort((a,b)=>b.total-a.total);
+    const top=families.slice(0,4);
+    // Break recent ties in window order, keeping an existing top series when tied.
+    let leader;
+    for (const family of families){
+      if (family.name.trim() && family.recent>(leader?.recent??0)) leader=family;
+    }
+    if (leader && !top.includes(leader)) top.push(leader);
+    const rest=families.filter(family=>!top.includes(family));
+    const cols=['var(--c-out)','var(--c-in)','var(--c-cw)','var(--c-git)','var(--warn)'];
+    const ser=top.map((entry,i)=>({name:entry.name,models:[...entry.raw],color:cols[i],values:dayList.map(day=>entry.days[day]||0)}));
+    if (rest.length) ser.push({name:'other',models:rest.flatMap(entry=>[...entry.raw]),color:'var(--c-cr)',values:dayList.map(day=>rest.reduce((a,entry)=>a+(entry.days[day]||0),0))});
     if (ser.length){ columns(sd1, ser, {fmt:fmtTok, tip:(i,si)=>dayList[i]+' · '+ser[si].name+'\n'+ser[si].models.reduce((n,m)=>n+(dayRows(dayList[i]).models[m]?.traces||0),0)+' traces · '+fmtTok(ser[si].values[i]), click:(i,si)=>openDay(dayList[i],ser[si].models), xlabel:i=>dayList[i].slice(5)}); d1.append(legend(ser.map(s=>[s.color,s.name]))); }
     columns(sd2, [{color:'var(--c-model)', values:dayList.map(d=>costByDay[d]||0)}], {fmt:fmtUsd, tip:i=>`${dayList[i]}\n${fmtUsd(costByDay[dayList[i]]||0)} · ${dayRows(dayList[i]).traces} traces`, click:i=>openDay(dayList[i]), xlabel:i=>dayList[i].slice(5)});
     const grid=S.prompt_grid||Array.from({length:7},()=>Array(24).fill(0)); let hmax=1;
