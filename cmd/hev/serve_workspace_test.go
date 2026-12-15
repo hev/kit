@@ -90,7 +90,12 @@ func TestServeWorkspaceUsesConfiguredProSources(t *testing.T) {
 			t.Fatalf("GET %s exposed private source metadata", path)
 		}
 	}
-	check(build(), "/api/evidence?q=needle", 403, "requires Kit Pro")
+	oss := build()
+	check(oss, "/board", 200, `"board":{"enabled":true`)
+	check(oss, "/api/board/search?q=needle", 200, "needle board")
+	for _, path := range []string{"/api/evidence?q=needle", "/api/orders?q=needle", "/api/peers", "/api/settings"} {
+		check(oss, path, 403, "requires Kit Pro")
+	}
 	now := time.Now()
 	expiry := now.Add(time.Hour)
 	writeJSON(filepath.Join(home, ".hev", "license-status.json"), license.Status{
