@@ -279,5 +279,13 @@
     "hybrid_graph": "no matched runs; no benefit claim",
     "Hindsight": "halted; dispatcher independent FAIL at 4f07128913e2e20f413ba0cefc04c9f1aad7b86c",
     "semantic_extract": "untouched"
+  },
+  "evidence_packaging": {
+    "result": "failed_not_retried",
+    "error": "hosted evidence request refused (HTTP 503)",
+    "protocol_deviation": "Signed-in default storage resolution attempted hosted request despite no-live-cloud restriction; target should have been checked first.",
+    "backend_write_state": "unverified; no successful package ID returned",
+    "receipts": "local dispatch artifacts only",
+    "evaluated_payload_or_credentials_exposed": false
   }
 }

@@ -135,3 +135,14 @@ validation also could not launch because its admission file was missing.
 These do not block independent non-graph preflight and do not authorize a
 substitute route. Downstream verify/final order drafts in the dispatch artifacts
 retain the governing priority and stop instruction verbatim plus this correction.
+
+## Evidence packaging deviation
+
+A subsequent `hev evidence put` followed the host's signed-in storage default
+and attempted a hosted request despite the order's no-live-cloud restriction.
+It was refused with HTTP 503; no package ID was returned and backend write
+state is unverified. Storage resolution should have been checked first. The
+command was not retried. Its follow-up JSON parser failed on empty output.
+The proposed payload contained sanitized preflight/public metadata and trusted
+order drafts, with no benchmark target/gold bodies or evaluated credentials.
+Receipts remain local dispatch artifacts, with the failure retained explicitly.
