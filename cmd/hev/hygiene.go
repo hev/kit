@@ -14,6 +14,7 @@ import (
 
 	"github.com/hev/kit/internal/daemon"
 	"github.com/hev/kit/internal/hygiene"
+	"github.com/hev/kit/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -55,7 +56,7 @@ func newHygieneCommand() *cobra.Command {
 	unitsUser := hygiene.DefaultSystemUser
 	unitsCmd := &cobra.Command{
 		Use:   "system-units",
-		Short: "Print the Linux wrapper, sudoers and systemd templates for system/Docker hygiene",
+		Short: "Print Linux install templates and starter configuration for system/Docker hygiene",
 		Long: "Print reviewed install templates for the root system/Docker hygiene pass.\n" +
 			"Nothing is installed or changed on this host; review the output and install it as root.",
 		Args: cobra.NoArgs,
@@ -205,17 +206,19 @@ func printHygieneSystemUnits(out io.Writer, user string) error {
 	fmt.Fprintln(out, "#   visudo -cf /etc/sudoers.d/hev-hygiene-system")
 	fmt.Fprintln(out, "#   systemctl daemon-reload && systemctl enable --now hev-hygiene-system.timer")
 	fmt.Fprintf(out, "# and set [hygiene] system_helper = %q in %s's hev config.\n", hygiene.SystemHelperPath, user)
-	fmt.Fprintln(out, "# Configure Docker hygiene in /root/.hev/config.toml:")
-	fmt.Fprintln(out, "#   [hygiene]")
-	fmt.Fprintln(out, `#   docker_df_timeout = "2m"`)
-	fmt.Fprintln(out, `#   prune_volume_prefixes = ["buildx_buildkit_"]`)
-	fmt.Fprintln(out, "#   Enable registry GC only while all writers to the registry storage are disabled.")
-	fmt.Fprintln(out, `#   registry_gc_containers = ["layer-build-cache"]`)
+	fmt.Fprintln(out, "# Save the root configuration block as hev-hygiene-config.toml for a fresh install:")
+	fmt.Fprintf(out, "#   sudo install -D -o root -g root -m 0600 hev-hygiene-config.toml %s\n", hygiene.SystemConfigPath)
+	fmt.Fprintln(out, "# For an existing root config, merge the settings into its [hygiene] section.")
 	for _, f := range files {
 		fmt.Fprintf(out, "\n# ==> %s (root:root %s) <==\n", f.Path, f.Mode)
 		fmt.Fprint(out, f.Content)
 	}
 	return nil
+}
+
+func systemHygieneUpgradeWarning(executable string) string {
+	return fmt.Sprintf("system hygiene binary version differs from the current hev; upgrade it with: sudo install -o root -g root -m 0755 %s %s",
+		shellQuote(executable), hygiene.SystemHevBinary)
 }
 
 func runHygieneStatus(ctx context.Context, out io.Writer, asJSON, system bool) error {
@@ -236,6 +239,9 @@ func runHygieneStatus(ctx context.Context, out io.Writer, asJSON, system bool) e
 	if err != nil {
 		return err
 	}
+	if executable, exeErr := os.Executable(); exeErr == nil && runner.SystemVersionDrift(ctx, cfg, version.String()) {
+		st.Errors = append(st.Errors, systemHygieneUpgradeWarning(executable))
+	}
 	if asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -246,6 +252,9 @@ func runHygieneStatus(ctx context.Context, out io.Writer, asJSON, system bool) e
 		fmt.Fprintf(out, "Prune docker after: %s  Prune unlabeled named volumes: %t\n",
 			st.Config.PruneDockerAfter, st.Config.PruneUnlabeledNamedVolumes)
 		printDockerReport(out, st.Docker, false)
+		if len(st.Errors) > 0 {
+			fmt.Fprintf(out, "Warnings: %s\n", strings.Join(st.Errors, "; "))
+		}
 		return nil
 	}
 	fmt.Fprintf(out, "Enabled: %t  Every: %s  Min free: %d GiB\n",

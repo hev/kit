@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/hygiene"
+	"github.com/hev/kit/internal/version"
 )
 
 func TestHygieneCLIRunAndStatus(t *testing.T) {
@@ -187,7 +188,9 @@ func TestHygieneCLIDelegationDegrades(t *testing.T) {
 	home := setupHygieneCLIHome(t, "[hygiene]\nmin_free_gb = 0\nthin_apfs_snapshots = false\nsystem_helper = \"/usr/local/sbin/hev-hygiene-system\"\n")
 	var calls [][]string
 	stubHygieneExec(t, func(_ context.Context, name string, args ...string) ([]byte, error) {
-		calls = append(calls, append([]string{name}, args...))
+		if name != hygiene.SystemHevBinary {
+			calls = append(calls, append([]string{name}, args...))
+		}
 		return []byte("sudo: a password is required " + home), &exec.ExitError{}
 	})
 	for _, args := range [][]string{{"run", "--dry-run"}, {"status"}, {"status", "--json"}} {
@@ -204,7 +207,59 @@ func TestHygieneCLIDelegationDegrades(t *testing.T) {
 	}
 }
 
-// Rule: system-units prints the four templates for a valid --user and refuses
+// Warn in both status formats only when a configured Linux helper has a
+// readable version different from the running hev.
+func TestHygieneCLIStatusSystemVersionDrift(t *testing.T) {
+	for _, tc := range []struct {
+		name, os, helper, systemVersion string
+		probeErr                        error
+		wantProbe, wantWarning          bool
+	}{
+		{"different", "linux", hygiene.SystemHelperPath, "old", nil, true, true},
+		{"matching", "linux", hygiene.SystemHelperPath, version.String(), nil, true, false},
+		{"no helper", "linux", "", "old", nil, false, false},
+		{"no binary", "linux", hygiene.SystemHelperPath, "/private/version", os.ErrNotExist, true, false},
+		{"non-Linux", "darwin", hygiene.SystemHelperPath, "old", nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupHygieneCLIHome(t, "[hygiene]\nsystem_helper = \""+tc.helper+"\"\n")
+			probes := 0
+			stubHygieneExec(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if name == "sudo" {
+					return []byte(`{"system":true,"docker":{}}`), nil
+				}
+				probes++
+				deadline, ok := ctx.Deadline()
+				if name != hygiene.SystemHevBinary || strings.Join(args, " ") != "--version" || !ok || time.Until(deadline) > 2*time.Second {
+					t.Fatalf("unexpected version probe: %s %v, deadline %v", name, args, deadline)
+				}
+				return []byte(tc.systemVersion + "\n"), tc.probeErr
+			})
+			hygieneRunner.OS = tc.os
+			for _, args := range [][]string{{"status"}, {"status", "--json"}} {
+				out, err := runHygieneCLI(args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				const command = "sudo install -o root -g root -m 0755 "
+				if strings.Contains(out, command) != tc.wantWarning || strings.Contains(out, "/private/version") {
+					t.Fatalf("unexpected status: %s", out)
+				}
+				if len(args) > 1 {
+					var status hygiene.StatusReport
+					if err := json.Unmarshal([]byte(out), &status); err != nil || strings.Contains(strings.Join(status.Errors, " "), command) != tc.wantWarning {
+						t.Fatalf("unexpected JSON warnings: %s (%v)", out, err)
+					}
+				}
+			}
+			if (tc.wantProbe && probes != 2) || (!tc.wantProbe && probes != 0) {
+				t.Fatalf("version probe ran %d times", probes)
+			}
+		})
+	}
+}
+
+// Rule: system-units prints the install templates for a valid --user and refuses
 // anything else without printing templates.
 func TestHygieneCLISystemUnits(t *testing.T) {
 	out, err := runHygieneCLI("system-units", "--user", "cluster-chief")
@@ -219,10 +274,12 @@ func TestHygieneCLISystemUnits(t *testing.T) {
 		"cluster-chief ALL=(root) NOPASSWD: /usr/local/sbin/hev-hygiene-system run --json",
 		"ExecStart=/usr/local/bin/hev hygiene run --system",
 		"StateDirectory=hev",
-		"/root/.hev/config.toml",
-		"docker_df_timeout",
-		"prune_volume_prefixes",
-		"registry_gc_containers",
+		"#   sudo install -D -o root -g root -m 0600 hev-hygiene-config.toml /root/.hev/config.toml",
+		"# ==> /root/.hev/config.toml (root:root 0600) <==",
+		"\n[hygiene]\n",
+		`# docker_df_timeout = "2m"`,
+		`# prune_volume_prefixes = ["buildx_buildkit_"]`,
+		`# registry_gc_containers = ["layer-build-cache"]`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q:\n%s", want, out)

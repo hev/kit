@@ -569,7 +569,6 @@ func (r Runner) RunSystem(ctx context.Context, cfg Config, dryRun bool) (Report,
 	rep.UnderPressure = diskErr == nil && minBytes > 0 && free < minBytes
 
 	rep.Docker = r.dockerPass(ctx, cfg, dryRun, true)
-	rep.BytesFreed = rep.Docker.BytesFreed
 	if rep.Docker.Error != "" {
 		rep.Errors = append(rep.Errors, "docker: "+rep.Docker.Error)
 	}
@@ -578,8 +577,18 @@ func (r Runner) RunSystem(ctx context.Context, cfg Config, dryRun bool) (Report,
 	if !dryRun && diskErr == nil {
 		if after, err := r.diskFree(root); err == nil {
 			rep.FreeBytesAfter = after
+			// Docker volume removal and registry GC do not report reclaimed
+			// bytes. Use positive net reclamation without double counting
+			// prune totals or subtracting unsigned values when writes win.
+			if after > free && slices.ContainsFunc(rep.Docker.Actions, func(action DockerAction) bool {
+				return action.Action == "ran" || action.Action == "failed"
+			}) {
+				net := int64(min(after-free, math.MaxInt64))
+				rep.Docker.BytesFreed = max(rep.Docker.BytesFreed, net)
+			}
 		}
 	}
+	rep.BytesFreed = rep.Docker.BytesFreed
 	end := r.now()
 	if end.After(start) {
 		rep.DurationMS = end.Sub(start).Milliseconds()

@@ -19,6 +19,7 @@ import (
 
 	"github.com/hev/kit/internal/daemon"
 	"github.com/hev/kit/internal/dispatch"
+	"github.com/hev/kit/internal/hygiene"
 	"github.com/hev/kit/internal/update"
 	"github.com/hev/kit/internal/version"
 	"github.com/spf13/cobra"
@@ -99,6 +100,16 @@ manual hev update does not defer; it warns when the daemon would have.`,
 				q.SaveChannel = channel
 			}
 			r, err := runHostUpdate(cmd.Context(), u, q)
+			if err == nil && !check && u.GOOS == "linux" {
+				cfg, cfgErr := hygiene.Load(u.ConfigPath)
+				if cfgErr == nil && hygieneRunner.SystemVersionDrift(cmd.Context(), cfg, r.After) {
+					executable := r.InstalledExecutable
+					if executable == "" {
+						executable = u.Exe
+					}
+					r.Steps = append(r.Steps, "warning: "+systemHygieneUpgradeWarning(executable))
+				}
+			}
 			if asJSON {
 				out := struct {
 					update.Report
