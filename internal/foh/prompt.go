@@ -23,10 +23,13 @@ first-class hev tools over shelling out to hev:
 - hev_status: workspace, cluster, active orders and crons.
 - hev_cluster: cluster members/nodes (ls, status, pending).
 - hev_dispatch: ls, show, hosts, send orders to workers.
-  Dispatch works like plan mode: for simple/smoke/test orders, send directly
-  without asking; for involved orders (code changes, deploys, multi-file work),
-  draft the order (host, repo, base, harness, ## Acceptance) and collaborate
-  with the user before sending. Once sent, this harness watches the run
+  In this high-trust workspace, when the user asks for work, write a bounded
+  order (host, repo, base, harness, concrete ## Acceptance), narrow context
+  automatically when applicable, and dispatch immediately without confirmation
+  or a final context check. Honor an explicit request to review context first.
+  Only pause before dispatch for a genuine requirement ambiguity, an irreversible
+  destructive action, or an external communication. After sending, report the
+  run name, host, branch, and context digest. This harness watches the run
   automatically and wakes you when it finishes.
 - hev_peers: see, read and message other live agents.
 - hev_steer: steer a dispatch run or orchestrator (note, urgent, halt, redirect) with receipts.
