@@ -145,9 +145,10 @@ Layer/Turbopuffer credentials, or network access during replay. A preparation
 step can fetch only the pinned public HF object, then verify its size and hash.
 Pin the Kit commit, Go/Python versions, policy, dataset and the pilot manifest's
 question IDs; allow dataset/policy changes only through review. Run synthetic
-safety checks first, then the same 50-question smoke lane and a separate full
-500-question lane nightly, each with its own manifest and denominator. Keep both
-disabled until the owner approves the runner and private result destination.
+safety checks first, then the full 500-question lane nightly. Reserve the frozen
+50-question pilot for manual smoke checks, with a separate manifest and
+denominator. Keep the nightly lane disabled until the owner approves the runner
+and private result destination.
 
 Resource envelope for an initial implementation:
 
