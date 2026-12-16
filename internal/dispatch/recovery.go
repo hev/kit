@@ -3474,6 +3474,17 @@ func reconcileRecovery(ctx context.Context, dryRun bool) (RecoveryReport, error)
 	}
 	rep.Hold = hold
 
+	// Resolve lazily, only for eligible items, and share the result across both
+	// orchestrators and workers. The next sweep always probes afresh.
+	networkChecked, networkOnline := false, false
+	networkReady := func() bool {
+		if !networkChecked {
+			networkOnline = recoveryNetworkReady(ctx)
+			networkChecked = true
+		}
+		return networkOnline
+	}
+
 	recordItem := func(item RecoveryItem) {
 		switch item.Action {
 		case "enrolled":
@@ -3512,7 +3523,7 @@ func reconcileRecovery(ctx context.Context, dryRun bool) (RecoveryReport, error)
 		if err := ctx.Err(); err != nil {
 			return rep, err
 		}
-		item, err := reconcileOrchestrator(ctx, name, policy, hold, bootID, now, dryRun)
+		item, err := reconcileOrchestrator(ctx, name, policy, hold, bootID, now, dryRun, networkReady)
 		if err != nil && sweepErr == nil {
 			sweepErr = err
 		}
@@ -3528,7 +3539,7 @@ func reconcileRecovery(ctx context.Context, dryRun bool) (RecoveryReport, error)
 		if err := ctx.Err(); err != nil {
 			return rep, err
 		}
-		item, err := reconcileWorker(ctx, name, policy, hold, bootID, now, dryRun)
+		item, err := reconcileWorker(ctx, name, policy, hold, bootID, now, dryRun, networkReady)
 		if err != nil && sweepErr == nil {
 			sweepErr = err
 		}
@@ -3741,7 +3752,7 @@ func workerHalted(dir string, start time.Time) bool {
 	return state.Halted && (state.HaltedAt == nil || start.IsZero() || !state.HaltedAt.Before(start))
 }
 
-func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold *RecoveryHold, bootID string, now time.Time, dryRun bool) (RecoveryItem, error) {
+func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold *RecoveryHold, bootID string, now time.Time, dryRun bool, networkReady func() bool) (RecoveryItem, error) {
 	dir := OrchestratorDir(name)
 	maxAttempts := policy.Recovery.MaxAttemptsOrDefault()
 	item := RecoveryItem{Kind: "orch", Name: "o-" + name, MaxAttempts: maxAttempts}
@@ -4065,6 +4076,14 @@ func reconcileOrchestrator(ctx context.Context, name string, policy Config, hold
 		}
 	}
 
+	if !networkReady() {
+		item.Action, item.Reason = "deferred", "waiting for network"
+		if !dryRun {
+			persistBoundRecoveryDisposition(dir, "orch", name, maxAttempts, "deferred", item.Reason, bound, now)
+		}
+		return item, nil
+	}
+
 	wasMidRound := ev.wasMidRound
 
 	if dryRun {
@@ -4274,7 +4293,7 @@ func orchestratorInterruptionKey(_ string, st OrchestratorState, rec RecoveryRec
 	return ""
 }
 
-func reconcileWorker(ctx context.Context, name string, policy Config, hold *RecoveryHold, bootID string, now time.Time, dryRun bool) (RecoveryItem, error) {
+func reconcileWorker(ctx context.Context, name string, policy Config, hold *RecoveryHold, bootID string, now time.Time, dryRun bool, networkReady func() bool) (RecoveryItem, error) {
 	dir := filepath.Join(Root(), name)
 	maxAttempts := policy.Recovery.MaxAttemptsOrDefault()
 	item := RecoveryItem{Kind: "run", Name: name, MaxAttempts: maxAttempts}
@@ -4691,6 +4710,14 @@ func reconcileWorker(ctx context.Context, name string, policy Config, hold *Reco
 			}
 			return item, nil
 		}
+	}
+
+	if !networkReady() {
+		item.Action, item.Reason = "deferred", "waiting for network"
+		if !dryRun {
+			persistBoundRecoveryDisposition(dir, "run", name, maxAttempts, "deferred", item.Reason, bound, now)
+		}
+		return item, nil
 	}
 
 	if dryRun {

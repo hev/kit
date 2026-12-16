@@ -37,6 +37,8 @@ func setupRecoveryEnv(t *testing.T, configTOML string) (setNow func(time.Time), 
 	clock := time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC)
 	boot := "boot-alpha-1111"
 
+	oldNetwork := recoveryNetworkReady
+	recoveryNetworkReady = func(context.Context) bool { return true }
 	oldNow := recoveryNow
 	oldBoot := hostBootID
 	oldRunLauncher := runLauncher
@@ -52,6 +54,7 @@ func setupRecoveryEnv(t *testing.T, configTOML string) (setNow func(time.Time), 
 		return boot
 	}
 	t.Cleanup(func() {
+		recoveryNetworkReady = oldNetwork
 		recoveryNow = oldNow
 		hostBootID = oldBoot
 		runLauncher = oldRunLauncher

@@ -112,7 +112,7 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
    - **Invariant evidence binding (`recovery.json` `bound`)**: Before any durable
      deferral — host-wide `held`, per-item `disabled`, `[recovery] enabled = false`
      in `dispatch.toml`, capacity/class/orchestrator-concurrency/checkout/update-switch
-     deferral, orphan-reap wait, failed-launch backoff, or `exhausted` — recovery
+     deferral, network-readiness wait, orphan-reap wait, failed-launch backoff, or `exhausted` — recovery
      persists the exact observed attempt, generation (`meta_start`, `attempt_start`),
      `span_id`, `round`, confirmed lease `(lease_boot_id, lease_pid, lease_created)`,
      and dead `supervisor.json` `(pid, created)` state into `recovery.json` (`bound`).
@@ -189,6 +189,24 @@ a confirmed, complete supervisor lease in `dir/recovery.json`:
      when a repeater/orchestrator lease was asleep/waiting, or when only `last_ended`
      exists) is never killed and blocks any duplicate launch (`unexplained live ...
      harness; refusing duplicate launch`).
+
+### Waiting for Network
+
+Before launching a recovered worker or orchestrator, each sweep runs one shared,
+lazy TCP readiness probe with a maximum two-second timeout (including DNS). It
+uses `HEVLAYER_ENDPOINT` (`LAYER_ENDPOINT` fallback), then `[layer].endpoint` in
+`HEV_CONFIG` / `~/.hev/config.toml`, or the public hosted Layer gateway on port
+443 when no endpoint is configured. HTTP endpoints default to port 80; explicit
+ports are respected. The check requires no credentials and sends no API request.
+
+When the probe fails, eligible items persist `status = "deferred"`, reason
+`waiting for network`, and their exact `bound` interruption evidence in
+`recovery.json`. Accepted shutdown evidence (`accepted_boot_id`) remains pinned.
+Offline sweeps launch no supervisor or harness and consume no recovery attempt.
+The first subsequent online sweep resumes normal recovery with the existing
+budgets, attempt limits, backoff, and launch rechecks. Explicit stop, close,
+retire, halt, disable, and hold controls continue to take precedence. A dry-run
+checks readiness too, but does not persist the deferral.
 
 ### What Is Preserved
 
