@@ -19,6 +19,9 @@ import (
 
 func TestReceptionPromptGuidance(t *testing.T) {
 	for _, guidance := range []string{
+		"high-trust workspace", "dispatch bounded orders directly",
+		"without asking for confirmation or a final context check",
+		"unless the user explicitly requests context review",
 		"hev ask", "hev code search", "--scope workspace", "across worktrees",
 		"--mode hybrid", "semantic+lexical ranking", "XP-style pairing across models",
 		"peers send", "hev review run", "fresh-context hev dispatch on another model",
