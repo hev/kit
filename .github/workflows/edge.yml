@@ -95,7 +95,7 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "Edge build $v" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: picker-*
           path: picker-builds

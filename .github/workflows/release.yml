@@ -92,7 +92,7 @@ jobs:
 
       # Cross-compiled from Linux, which Go does for darwin without comment as
       # long as cgo is off. modernc sqlite is pure Go.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: picker-*
           path: picker-builds
