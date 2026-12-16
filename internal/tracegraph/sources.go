@@ -65,7 +65,7 @@ func (r Record) sourceLinks(o Origins) []SourceLink {
 		name = "First attempt transcript"
 	}
 	if r.Kind == "evidence" {
-		name = "Evidence source transcript"
+		name = "Historical source fallback (possibly implementation; not reviewer proof)"
 	}
 	if r.BoardID > 0 {
 		name = "Citing session"
@@ -91,6 +91,9 @@ func (r *Result) AddSourceLinks(o Origins) error {
 	}
 	for i := range r.Documents {
 		r.Documents[i].SourceLinks = r.Documents[i].Record.sourceLinks(o)
+		if r.Documents[i].Record.Kind == "evidence" {
+			r.Documents[i].NavigationNotice = "Reviewer proof unavailable: no revision-matched local citation overlay. Historical source may be an implementation session."
+		}
 	}
 	return nil
 }

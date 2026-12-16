@@ -141,3 +141,121 @@ func TestTracesGraphReadablePaths(t *testing.T) {
 		t.Fatal(detail.String())
 	}
 }
+
+func TestTracesGraphCitationOverlayCLI(t *testing.T) {
+	dir := t.TempDir()
+	rec := tracegraph.Record{Namespace: "evidence", ID: "review-example", Kind: "evidence", SessionID: "implementation-session", SourceNamespace: "archive", SourceRevision: "rev-a"}
+	ref := tracegraph.Ref{Namespace: rec.Namespace, ID: rec.ID, Revision: "graph-revision"}
+	path := tracegraph.Path{Vertices: []tracegraph.Ref{ref}}
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/namespaces/anchor/graphs/named/expand":
+			json.NewEncoder(w).Encode(map[string]any{"paths": []tracegraph.Path{path}, "source_links": []any{"injected"}, "notice": "injected proof"})
+		case "/v2/namespaces/evidence/documents/review-example":
+			if r.Method != "GET" {
+				t.Error("unexpected write", r.Method)
+			}
+			json.NewEncoder(w).Encode(map[string]any{"attributes": rec})
+		case "/v2/namespaces/anchor/graphs/named/references":
+			json.NewEncoder(w).Encode(ref)
+		default:
+			t.Error("unexpected request", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	write := func(name, body string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	raw, _ := json.Marshal(tracegraph.Manifest{Version: 1, Records: []tracegraph.Record{rec}})
+	scope := write("scope.json", string(raw))
+	sources := write("sources.json", `{"version":1,"sources":[{"namespace":"evidence","id":"review-example","result_file":"result.json"}]}`)
+	write("result.json", `{"session_id":"reviewer-session","trace_id":"reviewer-trace","head_sha":"rev-a","private":"never export"}`)
+	refresh := newTracesGraphCmd()
+	out := new(bytes.Buffer)
+	refresh.SetOut(out)
+	refresh.SetArgs([]string{"refresh", "--manifest", scope, "--sources", sources, "--members", "evidence"})
+	if err := refresh.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	overlay := write("overlay.json", out.String())
+	run := func(extra ...string) (string, error) {
+		t.Helper()
+		c := newTracesGraphCmd()
+		c.SilenceErrors, c.SilenceUsage = true, true
+		out := new(bytes.Buffer)
+		c.SetOut(out)
+		c.SetErr(new(bytes.Buffer))
+		args := []string{"related", "session-example", "--endpoint", server.URL, "--workspace", "anchor", "--graph", "named"}
+		c.SetArgs(append(args, extra...))
+		err := c.Execute()
+		return out.String(), err
+	}
+	for _, format := range []string{"json", "detail", "concise"} {
+		args := []string{"--citation-overlay", overlay, "--overlay-members", "evidence", "--dashboard-origin", "https://dashboard.example.org"}
+		if format != "concise" {
+			args = append(args, "--"+format)
+		}
+		body, err := run(args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"reviewer-session", "Historical source fallback", "navigation only", "not independent proof"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s missing %q: %s", format, want, body)
+			}
+		}
+		if strings.Contains(body, "injected") || strings.Contains(body, "never export") {
+			t.Fatal("untrusted fields escaped")
+		}
+		if format == "json" {
+			var result tracegraph.Result
+			if err := json.Unmarshal([]byte(body), &result); err != nil {
+				t.Fatal(err)
+			}
+			d := result.Documents[0]
+			if d.Record.SessionID != "implementation-session" || d.Citations[0][3] != "implementation-session" || result.Paths[0].Vertices[0] != ref {
+				t.Fatal("immutable source changed", body)
+			}
+		}
+	}
+	body, err := run("--citation-overlay", overlay, "--overlay-members", "evidence", "--json")
+	if err != nil || strings.Contains(body, `"url"`) {
+		t.Fatal("absent origin fallback unsafe", body, err)
+	}
+	body, err = run()
+	if err != nil || !strings.Contains(body, "Reviewer proof unavailable") {
+		t.Fatal("unlabeled historical fallback", body, err)
+	}
+	for _, bad := range []string{
+		strings.ReplaceAll(out.String(), "rev-a", "rev-b"),
+		strings.ReplaceAll(out.String(), "review-example", "missing-document"),
+		`{"version":1,"records":[],"paths":[]}`,
+		strings.ReplaceAll(out.String(), `"version": 1`, `"version": 1, "links": [{"id":"injected"}]`),
+	} {
+		write("overlay.json", bad)
+		body, err := run("--citation-overlay", overlay, "--overlay-members", "evidence", "--json")
+		if err == nil || body != "" {
+			t.Fatal("invalid overlay emitted output", body, err)
+		}
+	}
+	write("overlay.json", out.String())
+	before := requests
+	for _, args := range [][]string{
+		{"--overlay-members", "evidence"},
+		{"--citation-overlay", overlay, "--overlay-members", "outside"},
+		{"--citation-overlay", overlay, "--overlay-members", "evidence", "--dashboard-origin", "https://user:secret@example.org"},
+	} {
+		body, err := run(args...)
+		if err == nil || body != "" || requests != before {
+			t.Fatal("unsafe input reached network", body, err)
+		}
+	}
+}

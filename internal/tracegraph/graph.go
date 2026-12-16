@@ -84,6 +84,9 @@ func ReadManifest(r io.Reader) (Manifest, error) {
 	if len(b) > MaxManifestBytes {
 		return m, errors.New("manifest exceeds 128 KiB")
 	}
+	if err := uniqueManifestKeys(json.NewDecoder(bytes.NewReader(b)), 0); err != nil {
+		return m, err
+	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&m); err != nil {
@@ -93,6 +96,51 @@ func ReadManifest(r io.Reader) (Manifest, error) {
 		return m, errors.New("manifest must contain one JSON object")
 	}
 	return m, nil
+}
+
+// Duplicate JSON keys can hide a graph field behind a later empty value.
+// Reject them at every level before decoding the public manifest whitelist.
+func uniqueManifestKeys(d *json.Decoder, depth int) error {
+	if depth > 32 {
+		return errors.New("manifest JSON nesting exceeds limit")
+	}
+	token, err := d.Token()
+	if err != nil {
+		return errors.New("invalid manifest JSON")
+	}
+	delim, compound := token.(json.Delim)
+	if !compound {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for d.More() {
+			key, err := d.Token()
+			name, ok := key.(string)
+			// encoding/json matches struct fields without regard to case.
+			name = strings.ToLower(name)
+			if err != nil || !ok || seen[name] {
+				return errors.New("invalid or duplicate manifest JSON key")
+			}
+			seen[name] = true
+			if err := uniqueManifestKeys(d, depth+1); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for d.More() {
+			if err := uniqueManifestKeys(d, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		return errors.New("invalid manifest JSON delimiter")
+	}
+	if _, err := d.Token(); err != nil {
+		return errors.New("invalid manifest JSON")
+	}
+	return nil
 }
 
 var label = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
@@ -217,10 +265,11 @@ type Path struct {
 	Links    []CitedLink `json:"links"`
 }
 type Document struct {
-	Reference   Ref          `json:"reference"`
-	Record      Record       `json:"metadata"`
-	Citations   [][]string   `json:"citations"`
-	SourceLinks []SourceLink `json:"source_links,omitempty"`
+	Reference        Ref          `json:"reference"`
+	Record           Record       `json:"metadata"`
+	Citations        [][]string   `json:"citations"`
+	SourceLinks      []SourceLink `json:"source_links,omitempty"`
+	NavigationNotice string       `json:"navigation_notice,omitempty"`
 }
 type Result struct {
 	Paths     []Path     `json:"paths"`

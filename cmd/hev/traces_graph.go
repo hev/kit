@@ -35,9 +35,30 @@ See docs/traces-graph.md for manifest format, replay and invalidation rules.`}
 	var namespace string
 	var limits tracegraph.Limits
 	var jsonOut, detail bool
+	var overlayFile string
+	var overlayMembers []string
+	var overlayMax int
 	related := &cobra.Command{Use: "related SESSION", Short: "Read bounded explicit paths; empty paths mean missing proof", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if err := origins.Validate(); err != nil {
 			return err
+		}
+		var overlay tracegraph.Manifest
+		if overlayFile != "" {
+			f, err := os.Open(overlayFile)
+			if err != nil {
+				return errors.New("cannot open citation overlay")
+			}
+			overlay, err = tracegraph.ReadManifest(f)
+			f.Close()
+			if err != nil {
+				return err
+			}
+			// Validate the local scope and reject graph fields before any request.
+			if err := tracegraph.ValidateCitationOverlay(overlay, overlayMembers, overlayMax); err != nil {
+				return err
+			}
+		} else if cmd.Flags().Changed("overlay-members") || cmd.Flags().Changed("overlay-max-records") {
+			return errors.New("overlay options require --citation-overlay")
 		}
 		c, err := client()
 		if err != nil {
@@ -51,6 +72,11 @@ See docs/traces-graph.md for manifest format, replay and invalidation rules.`}
 		}
 		if err := result.AddSourceLinks(origins); err != nil {
 			return err
+		}
+		if overlayFile != "" {
+			if err := result.ApplyCitationOverlay(overlay, overlayMembers, overlayMax, origins); err != nil {
+				return err
+			}
 		}
 		if jsonOut {
 			enc := json.NewEncoder(cmd.OutOrStdout())
@@ -69,6 +95,9 @@ See docs/traces-graph.md for manifest format, replay and invalidation rules.`}
 	related.Flags().BoolVar(&jsonOut, "json", false, "Export actual Layer paths, labels and source citation argv as JSON")
 	related.Flags().StringVar(&origins.Dashboard, "dashboard-origin", "", "Explicit trusted dashboard origin for original-session transcript links (optional)")
 	related.Flags().StringVar(&origins.Board, "board-origin", "", "Explicit trusted board origin for separate thread links (optional)")
+	related.Flags().StringVar(&overlayFile, "citation-overlay", "", "Opt-in records-only local refresh output; revision-matched navigation, no sync")
+	related.Flags().StringSliceVar(&overlayMembers, "overlay-members", nil, "Explicit allowed overlay namespaces (required with --citation-overlay)")
+	related.Flags().IntVar(&overlayMax, "overlay-max-records", 20, "Local citation overlay record cap (1..100; max 128 KiB)")
 	var manifest string
 	var members []string
 	var max int
@@ -142,6 +171,9 @@ func printGraphRelated(w io.Writer, result tracegraph.Result, detail bool) {
 	fmt.Fprintln(w, result.Notice)
 	docs := make(map[tracegraph.Ref]tracegraph.Document, len(result.Documents))
 	for _, d := range result.Documents {
+		if d.NavigationNotice != "" {
+			fmt.Fprintf(w, "%s/%s · %s\n", d.Reference.Namespace, d.Reference.ID, d.NavigationNotice)
+		}
 		docs[d.Reference] = d
 	}
 	short := func(s string, n int) string {

@@ -132,6 +132,8 @@ attempt remains the order's session, and `attempts` metadata retains each run's
 session, trace ID and source revision for labeled inspection links. Refresh
 rejects removal or replacement of existing attempt sessions, replacement of the
 order's first session, or replacement of a run's original session.
+An omitted optional run `trace_id` preserves the existing ID; replacing an
+existing run trace ID is rejected.
 For a run or evidence record, `result_file` is required and its `head_sha` must
 exactly match the record's nonempty `source_revision`. Evidence takes its session
 from that validator result, rather than guessing from an implementer or trace
@@ -140,3 +142,36 @@ fails the whole refresh without emitting a manifest. This is source selection,
 not independent verification of the validator's claim. Review the output before
 explicitly syncing it; changed metadata invalidates old graph links as above.
 Refresh neither discovers relationships nor promotes suggestions to proof.
+
+## Read-only citation overlay
+
+To navigate to a revision-matched reviewer without changing the graph, first
+prepare a **records-only** scope (no links or deletions) containing only the
+records you intend to refresh. Run the local refresh above against explicitly
+chosen validator results, then opt in when reading:
+
+```
+hev traces graph related session-example --endpoint "$PRIVATE_LAYER_URL" \
+  --workspace my-workspace --graph my-graph --namespace traces \
+  --citation-overlay refreshed.json --overlay-members evidence,orders,runs \
+  --overlay-max-records 20 --dashboard-origin https://dashboard.example.org
+```
+
+The overlay is a version-1 manifest limited to 128 KiB and 20 records by default
+(explicit maximum 100). Every entry must select a distinct returned document by
+its original namespace and ID and exactly match its nonempty `source_revision`.
+Unknown or duplicate fields, links, deletions, absent documents, unscoped identities, changed
+kind/source namespace/run/board identity and replaced order/run sessions fail
+the whole command without output. Refresh a narrower scope if traversal does
+not return every selected document. Origins still require explicit trusted flags.
+
+Only `source_links` and a labeled `navigation_notice` are overlaid. Actual Layer
+paths, graph revisions, link IDs, provenance, document metadata and original
+`citations` remain unchanged. Evidence adds a **Reviewer citation (revision
+matched; navigation only)** from the selected local result and retains the
+**Historical source fallback (possibly implementation; not reviewer proof)**.
+Without a matching overlay, reviewer proof is labeled unavailable. An invalid
+revision is an error, not permission to relabel the historical source as review.
+Orders keep the first session and every existing attempt identity; run sessions
+cannot change. Board thread and citing-session links remain separate. Navigation
+does not independently verify a result or turn a suggestion into proof.

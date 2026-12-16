@@ -151,6 +151,13 @@ func Refresh(m Manifest, sourceFile string, members []string, max int) (Manifest
 			if r.Kind == "run" && latest.SessionID != r.SessionID {
 				return Manifest{}, errors.New("refresh would replace the run's original session")
 			}
+			if r.Kind == "run" {
+				if latest.TraceID == "" {
+					latest.TraceID = r.TraceID
+				} else if r.TraceID != "" && latest.TraceID != r.TraceID {
+					return Manifest{}, errors.New("refresh would replace the run's original trace identity")
+				}
+			}
 			r.SessionID, r.TraceID = latest.SessionID, latest.TraceID
 		default:
 			return Manifest{}, errors.New("refresh sources support only order, run and evidence records; other identities stay unchanged")

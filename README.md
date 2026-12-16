@@ -63,6 +63,9 @@ selected metadata. `refresh --manifest FILE --sources FILE` prints a local metad
 update for review without syncing. An explicit trusted `--dashboard-origin` on
 `related` adds transcript links using original session IDs. See
 [opt-in trace graphs](docs/traces-graph.md) for setup and manifest examples.
+`related --citation-overlay refreshed.json --overlay-members evidence` uses
+revision-matched local refresh output for labeled navigation without changing
+the graph or its original source citations.
 
 Use `hev COMMAND --help` for the flags in your build. On older builds
 without `hev ask`, start with `hev --help`.
