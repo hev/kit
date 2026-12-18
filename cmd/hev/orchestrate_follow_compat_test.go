@@ -105,7 +105,7 @@ func TestFollowLaunchNamesForOwnerVersion(t *testing.T) {
 			}
 			followOwnAddress = func(context.Context) (string, error) { return "desk/foh", nil }
 			followNow = func() time.Time { return time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC) }
-			followInventory = func(dispatch.Config, string) map[string]dispatch.Response {
+			followInventory = func(dispatch.Config, string, *dispatch.ListFilter) map[string]dispatch.Response {
 				worker := dispatch.Response{Version: "v0.7.4", FollowNames: true, Rows: []dispatch.Row{{Meta: dispatch.Meta{Order: dispatch.Order{Name: "task", Repo: "sample", Reply: "desk/foh"}}, State: "done"}}}
 				return map[string]dispatch.Response{"owner": tc.owner, "worker": worker}
 			}

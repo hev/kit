@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hev/kit/pkg/kitapi"
@@ -15,6 +20,52 @@ import (
 const hostedOrdersPath = "/v1/orders"
 
 var errHostedOrders = errors.New("hosted orders unavailable")
+
+// HostedError is a hosted Orders read failure with a fixed, non-secret
+// reason code. It never carries the API origin, the key, a server body or a
+// decode message: only one of the reason words below.
+type HostedError struct{ Reason string }
+
+func (e *HostedError) Error() string        { return errHostedOrders.Error() + " (" + e.Reason + ")" }
+func (e *HostedError) Is(target error) bool { return target == errHostedOrders }
+
+// HostedReason returns err's reason code, or "" when err is not a hosted
+// Orders read failure.
+func HostedReason(err error) string {
+	var h *HostedError
+	if errors.As(err, &h) {
+		return h.Reason
+	}
+	return ""
+}
+
+func hostedFailure(reason string) error { return &HostedError{Reason: reason} }
+
+// hostedReason classifies a client error into a fixed vocabulary.
+func hostedReason(err error) string {
+	var apiErr *kitapi.Error
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, kitapi.ErrUnauthorized):
+		return "http 401"
+	case errors.As(err, &apiErr) && apiErr.Location != "":
+		return "redirect"
+	case errors.As(err, &apiErr):
+		return fmt.Sprintf("http %d", apiErr.Status)
+	case strings.Contains(err.Error(), ": decode: "):
+		return "decode"
+	case strings.Contains(err.Error(), "not signed in"):
+		return "not signed in"
+	case strings.Contains(err.Error(), "Client.Timeout"), strings.Contains(err.Error(), "deadline exceeded"):
+		return "timeout"
+	}
+	return "network"
+}
 
 // HostedOrders uses the same workspace binding as the mirror publisher.
 type HostedOrders struct {
@@ -55,6 +106,11 @@ func (o hostedOrder) row() Row {
 	if r.Kind == "" {
 		r.Kind = "run"
 	}
+	if strings.HasPrefix(r.Name, "o-") {
+		// Host-side hevd mirrors orchestrators as o-NAME; the service
+		// labels every mirror row a run.
+		r.Kind = "orch"
+	}
 	r.PR, r.Trace, r.Attention = o.PRURL, o.SessionID, o.Attention
 	if r.Trace == "" {
 		r.Trace = r.TraceID
@@ -89,23 +145,44 @@ func (o hostedOrder) row() Row {
 func (h *HostedOrders) get(ctx context.Context, path string, query url.Values, out any) error {
 	var value any
 	if err := h.client.Do(ctx, http.MethodGet, path, query, nil, &value); err != nil {
-		return errHostedOrders
+		return hostedFailure(hostedReason(err))
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
-		return errHostedOrders
+		return hostedFailure("decode")
 	}
 	safe := mirrorSecret.ReplaceAllString(strings.ReplaceAll(string(raw), h.key, "[redacted]"), "[redacted]")
 	if json.Unmarshal([]byte(safe), out) != nil {
-		return errHostedOrders
+		return hostedFailure("decode")
 	}
 	return nil
 }
 
+// HostedQuery narrows a hosted list with the service's documented filters
+// (host and state are part of the v1 contract; several state values are an
+// OR). Empty fields send nothing, as older clients did.
+type HostedQuery struct {
+	Host   string
+	States []string
+}
+
+// OpenStates are the hosted RunState values of an order that is still in
+// flight or waiting on a person.
+var OpenStates = []string{"queued", "running", "halting", "launch-unconfirmed", "died", "halted", "needs-review", "blocked", "timeout", "failed", "done"}
+
 func (h *HostedOrders) list(ctx context.Context, host string) ([]hostedOrder, error) {
+	return h.query(ctx, HostedQuery{Host: host})
+}
+
+func (h *HostedOrders) query(ctx context.Context, hq HostedQuery) ([]hostedOrder, error) {
 	query := url.Values{"limit": {"200"}}
-	if host != "" {
-		query.Set("host", host)
+	if hq.Host != "" {
+		query.Set("host", hq.Host)
+	}
+	for _, state := range hq.States {
+		if ValidLabel(state) {
+			query.Add("state", state)
+		}
 	}
 	var orders []hostedOrder
 	// The service retains up to 10,000 mirror rows. Leave headroom for
@@ -115,8 +192,11 @@ func (h *HostedOrders) list(ctx context.Context, host string) ([]hostedOrder, er
 			Data *[]hostedOrder `json:"data"`
 			Next string         `json:"next_cursor"`
 		}
-		if err := h.get(ctx, hostedOrdersPath, query, &page); err != nil || page.Data == nil || len(*page.Data) > 200 {
-			return nil, errHostedOrders
+		if err := h.get(ctx, hostedOrdersPath, query, &page); err != nil {
+			return nil, err
+		}
+		if page.Data == nil || len(*page.Data) > 200 {
+			return nil, hostedFailure("shape")
 		}
 		orders = append(orders, *page.Data...)
 		if page.Next == "" {
@@ -127,7 +207,7 @@ func (h *HostedOrders) list(ctx context.Context, host string) ([]hostedOrder, er
 		}
 		query.Set("cursor", page.Next)
 	}
-	return nil, errHostedOrders
+	return nil, hostedFailure("pagination")
 }
 
 func (o hostedOrder) valid(cfg Config, host string) bool {
@@ -138,11 +218,20 @@ func (o hostedOrder) valid(cfg Config, host string) bool {
 
 // Inventory returns the remote rows supplied by the hosted service, grouped
 // in the same shape as direct inventory. A row establishes coverage even
-// when display filters will hide it.
+// when display filters will hide it. So does a successful answer for a host
+// known to publish to the hosted service (its hevd mirrors orders itself, or
+// it had hosted rows recently): zero rows there means zero orders, not a
+// reason to scan the host directly. Use --live for the direct view.
 func (h *HostedOrders) Inventory(ctx context.Context, cfg Config, host string) (map[string]Response, error) {
+	return h.InventoryQuery(ctx, cfg, HostedQuery{Host: host})
+}
+
+// InventoryQuery is Inventory with server-side filters.
+func (h *HostedOrders) InventoryQuery(ctx context.Context, cfg Config, hq HostedQuery) (map[string]Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	orders, err := h.list(ctx, host)
+	host := hq.Host
+	orders, err := h.query(ctx, hq)
 	if err != nil {
 		return nil, err
 	}
@@ -159,20 +248,105 @@ func (h *HostedOrders) Inventory(ctx context.Context, cfg Config, host string) (
 		seen[key] = true
 		r := out[o.Host]
 		r.Rows = append(r.Rows, o.row())
+		r.Reachable = true
 		out[o.Host] = r
+	}
+	covered := make([]string, 0, len(out))
+	for name := range out {
+		covered = append(covered, name)
+	}
+	RememberHostedCoverage(covered...)
+	for _, name := range KnownHostedCoverage() {
+		if target, ok := cfg.Hosts[name]; !ok || target.Local || (host != "" && host != name) {
+			continue
+		}
+		if _, ok := out[name]; !ok {
+			out[name] = Response{Reachable: true}
+		}
 	}
 	return out, nil
 }
 
+// Hosted coverage remembers, per client, which hosts published to the hosted
+// service within hostedCoverageTTL. It is bounded by the configured hosts and
+// holds only host labels and times.
+const hostedCoverageTTL = 14 * 24 * time.Hour
+const hostedCoverageMax = 256
+
+var hostedCoverageMu sync.Mutex
+
+func hostedCoveragePath() string { return filepath.Join(Root(), ".hosted-coverage.json") }
+
+func loadHostedCoverage() map[string]time.Time {
+	out := map[string]time.Time{}
+	b, err := os.ReadFile(hostedCoveragePath())
+	if err != nil || len(b) > 64<<10 {
+		return out
+	}
+	_ = json.Unmarshal(b, &out)
+	for name, at := range out {
+		if !ValidName(name) || time.Since(at) > hostedCoverageTTL {
+			delete(out, name)
+		}
+	}
+	return out
+}
+
+// RememberHostedCoverage records that hosts publish their orders to the
+// hosted service: they had hosted rows, or their hevd reported it mirrors.
+func RememberHostedCoverage(hosts ...string) {
+	if len(hosts) == 0 {
+		return
+	}
+	hostedCoverageMu.Lock()
+	defer hostedCoverageMu.Unlock()
+	known := loadHostedCoverage()
+	now := time.Now().UTC()
+	changed := false
+	for _, h := range hosts {
+		if ValidName(h) && now.Sub(known[h]) > time.Hour {
+			known[h], changed = now, true
+		}
+	}
+	if !changed {
+		return
+	}
+	for len(known) > hostedCoverageMax {
+		oldest := ""
+		for name, at := range known {
+			if oldest == "" || at.Before(known[oldest]) {
+				oldest = name
+			}
+		}
+		delete(known, oldest)
+	}
+	if os.MkdirAll(Root(), 0700) == nil {
+		_ = WriteJSON(hostedCoveragePath(), known)
+	}
+}
+
+// KnownHostedCoverage lists hosts remembered as hosted-covered.
+func KnownHostedCoverage() []string {
+	hostedCoverageMu.Lock()
+	defer hostedCoverageMu.Unlock()
+	var out []string
+	for name := range loadHostedCoverage() {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 type hostedDetail struct {
 	hostedOrder
-	Order       string          `json:"order"`
-	Status      string          `json:"status"`
-	Report      string          `json:"report"`
-	Inbox       string          `json:"inbox"`
-	Result      json.RawMessage `json:"result"`
-	Decisions   json.RawMessage `json:"decisions"`
-	ReviewNotes json.RawMessage `json:"review_notes"`
+	Updates     []kitapi.OrderUpdate `json:"updates"`
+	Order       string               `json:"order"`
+	Status      string               `json:"status"`
+	Report      string               `json:"report"`
+	Inbox       string               `json:"inbox"`
+	Result      json.RawMessage      `json:"result"`
+	Decisions   json.RawMessage      `json:"decisions"`
+	ReviewNotes json.RawMessage      `json:"review_notes"`
 }
 
 func (d hostedDetail) response() Response {
@@ -195,7 +369,7 @@ func (d hostedDetail) response() Response {
 		files["order.md"], files["status.md"], files["report.md"], files["inbox.md"] = d.Order, d.Status, d.Report, d.Inbox
 		files["result.json"], files["decisions.json"], files["review-notes.json"] = string(d.Result), string(d.Decisions), string(d.ReviewNotes)
 	}
-	return Response{Active: mirrorActive(row.State), Files: files, Message: message}
+	return Response{Active: mirrorActive(row.State), Files: files, Message: message, Journal: timeline(d.Updates)}
 }
 
 // Show tries the detail endpoint, then the list snapshot. Older services
@@ -225,7 +399,7 @@ func (h *HostedOrders) Show(ctx context.Context, cfg Config, host, name string) 
 		match = o
 	}
 	if match.Host == "" {
-		return Response{}, errHostedOrders
+		return Response{}, hostedFailure("not found")
 	}
 	return (hostedDetail{hostedOrder: match}).response(), nil
 }

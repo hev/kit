@@ -173,6 +173,9 @@ func Run(ctx context.Context) error {
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// Host-side order mirroring: a no-op without this host's own [kit]
+	// binding. It needs no laptop-side watcher and survives client sleep.
+	go dispatch.RunHostMirror(ctx)
 	defer startOptionalPeers(ctx, cfg.ConfigPath, logger)()
 	cronRunner := cron.Runner{
 		Home: home, Membership: membership, Logger: logger,

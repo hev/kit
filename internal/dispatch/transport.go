@@ -98,6 +98,11 @@ func HEVDRequest(q Request) (Request, error) {
 	}
 	out := Request{Action: q.Action, Name: q.Name, WorkspaceName: q.WorkspaceName, Orchestrator: q.Orchestrator}
 	switch q.Action {
+	case "list":
+		if err := q.Filter.valid(); err != nil {
+			return Request{}, err
+		}
+		out.Filter = q.Filter
 	case "logs":
 		out.Offset, out.Round, out.APILogLimit = q.Offset, q.Round, q.APILogLimit
 	case "review-fetch":

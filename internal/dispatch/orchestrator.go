@@ -633,6 +633,8 @@ func RunOrchestratorRound(ctx context.Context, s OrchestratorSpec, st *Orchestra
 }
 func runOrchestratorRound(ctx context.Context, s OrchestratorSpec, st *OrchestratorState, d OrchestratorDriver) error {
 	dir := OrchestratorDir(s.Name)
+	// Round completion is a durable transition: host-side hevd publishes it.
+	defer MarkMirrorDirty("o-" + s.Name)
 	st.Deferred = ""
 	if s.Source.Plugin != "" {
 		// Signals queued before a crash are delivered even when the round

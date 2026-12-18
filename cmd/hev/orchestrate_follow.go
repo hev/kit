@@ -21,7 +21,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var followInventory = dispatch.Inventory
+// followInventory lists with a server-side filter, so a host with hundreds of
+// old runs answers with only this session's open ones.
+var followInventory = dispatch.InventoryWith
+
+// followInspectTimeout bounds one run's inspection in a round.
+var followInspectTimeout = 30 * time.Second
 var followRPC = dispatch.RPC
 var followStart = startFollowOrchestrator
 var followNow = time.Now
@@ -93,8 +98,10 @@ func followOrder(o dispatch.Order, p followthrough.Plan) (dispatch.Order, string
 // in the same dispatch.toml) cannot block a follow-through on another.
 // Runs on a skipped host are not followed. With no host listed at all, it
 // fails.
-func followSnapshot(cfg dispatch.Config, target string, errout io.Writer) (map[string]dispatch.Response, error) {
-	inv := followInventory(cfg, "")
+func followSnapshot(cfg dispatch.Config, target, reply string, errout io.Writer) (map[string]dispatch.Response, error) {
+	// Open runs answering to reply only: closed runs and finished
+	// orchestrators never leave the host. Names stay host-wide.
+	inv := followInventory(cfg, "", &dispatch.ListFilter{Reply: reply, OpenOnly: true})
 	if r, ok := inv[target]; !ok || r.Error != "" {
 		reason := "no answer"
 		if ok {
@@ -141,7 +148,7 @@ func newFollowCommand() *cobra.Command {
 			return fmt.Errorf("set --host or default_host for a headless target")
 		}
 		// cfg holds only the active workspace's hosts (loadWorkspaceDispatch).
-		inv, err := followSnapshot(cfg, selected, cmd.ErrOrStderr())
+		inv, err := followSnapshot(cfg, selected, reply, cmd.ErrOrStderr())
 		if err != nil {
 			return err
 		}
@@ -218,7 +225,11 @@ func newFollowCommand() *cobra.Command {
 			}
 			found := false
 			var stopErrors []error
-			inv := followInventory(cfg, host)
+			filter := &dispatch.ListFilter{Reply: reply}
+			if len(args) > 0 {
+				filter = &dispatch.ListFilter{Names: []string{args[0], "o-" + args[0]}}
+			}
+			inv := followInventory(cfg, host, filter)
 			for _, hn := range dispatch.SortedHosts(inv) {
 				r := inv[hn]
 				if r.Error != "" {
@@ -352,7 +363,9 @@ func (d *followDriver) Inspect(ctx context.Context, r followthrough.Run) (dispat
 	if !ok {
 		return row, pr, fmt.Errorf("unknown host %s", r.Host)
 	}
-	inv, err := followRPC(ctx, h, dispatch.Request{Action: "list"})
+	listCtx, cancel := context.WithTimeout(ctx, followInspectTimeout)
+	inv, err := followRPC(listCtx, h, dispatch.Request{Action: "list", Filter: &dispatch.ListFilter{Names: []string{r.Name}}})
+	cancel()
 	if err != nil {
 		return row, pr, err
 	}
