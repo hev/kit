@@ -104,6 +104,10 @@ type Request struct {
 	DryRun  bool `json:"dry_run,omitempty"`
 	Disable bool `json:"disable,omitempty"`
 	Reset   bool `json:"reset,omitempty"`
+	// OlderThan and ForceUnmirrored shape a prune request (with DryRun).
+	// Older targets refuse the action.
+	OlderThan       string `json:"older_than,omitempty"`
+	ForceUnmirrored bool   `json:"force_unmirrored,omitempty"`
 }
 type Row struct {
 	Position     int      `json:"position,omitempty"`
@@ -147,6 +151,8 @@ type Response struct {
 	Model            string                `json:"model,omitempty"`
 	ChoiceProvenance *ChoiceProvenance     `json:"choice_provenance,omitempty"`
 	MirroredOrder    *kitapi.MirroredOrder `json:"mirrored_order,omitempty"`
+	// Prune answers a prune request.
+	Prune *PruneReport `json:"prune,omitempty"`
 	// HostMirrored says the target's own hevd publishes this workspace's
 	// orders to the hosted service, so the sender starts no watcher.
 	HostMirrored bool `json:"host_mirrored,omitempty"`
@@ -788,6 +794,9 @@ func Handle(q Request) (r Response, handleErr error) {
 		count, err := gcWorkspaceSlots(time.Now())
 		r.Message = fmt.Sprintf("removed %d idle checkout slots", count)
 		return r, err
+	}
+	if q.Action == "prune" {
+		return handlePrune(context.Background(), q)
 	}
 	if q.Action == "compact-all" {
 		r.Message, e = compactDispatch("", true)

@@ -114,6 +114,9 @@ type mirrorState struct {
 	Active      bool      `json:"active,omitempty"`
 	Failures    int       `json:"failures,omitempty"`
 	NextTry     time.Time `json:"next_try,omitzero"`
+	// Pruned is when hev dispatch prune removed the run directory; the
+	// state stays as a tombstone so verify never re-queues it.
+	Pruned time.Time `json:"pruned,omitzero"`
 }
 
 func loadMirrorState(name string) (mirrorState, bool) {
@@ -506,7 +509,7 @@ func (hm *HostMirror) verify(ctx context.Context, signIns map[string]mirrorSignI
 			continue
 		}
 		st, ok := loadMirrorState(name)
-		if !ok || st.Fingerprint == "" || st.Host == "" || now.Sub(st.Sent) > hostMirrorRecent && !st.Active {
+		if !ok || st.Fingerprint == "" || st.Host == "" || !st.Pruned.IsZero() || now.Sub(st.Sent) > hostMirrorRecent && !st.Active {
 			continue
 		}
 		checked++

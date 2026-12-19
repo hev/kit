@@ -25,6 +25,10 @@ type State struct {
 	APFSThinned     bool        `json:"apfs_thinned"`
 	UnderPressure   bool        `json:"under_pressure"`
 	LastError       string      `json:"last_error,omitempty"`
+
+	// PrunedOrders and PrunedOrderBytes record the mirrored terminal run prune.
+	PrunedOrders     int   `json:"pruned_orders"`
+	PrunedOrderBytes int64 `json:"pruned_order_bytes"`
 }
 
 func stateDir(home string) string {

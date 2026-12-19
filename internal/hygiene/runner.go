@@ -40,6 +40,9 @@ type Runner struct {
 	HelperStatusTimeout time.Duration
 	lockState           func(string) (func(), error)
 	Logger              *slog.Logger
+
+	// PruneRuns replaces dispatch.PruneTerminalRuns in tests.
+	PruneRuns func(ctx context.Context, opts dispatch.PruneOptions) (dispatch.PruneReport, error)
 }
 
 // Report describes the outcome of a single hygiene pass.
@@ -61,6 +64,9 @@ type Report struct {
 	APFS            APFSResult               `json:"apfs"`
 	Docker          *DockerReport            `json:"docker,omitempty"`
 	Errors          []string                 `json:"errors,omitempty"`
+
+	// Orders is the mirrored terminal run prune; nil when disabled.
+	Orders *dispatch.PruneReport `json:"orders,omitempty"`
 }
 
 // StatusReport describes persisted hygiene state and current disk status.
@@ -192,6 +198,10 @@ func (r Runner) Run(ctx context.Context, cfg Config, dryRun bool) (Report, error
 	rep.KeptRuns = compactRep.Kept
 	rep.BytesFreed += compactRep.BytesFreed
 
+	if cfg.PruneOrdersEnabled() {
+		rep.Orders = r.pruneOrders(ctx, cfg, start, dryRun, home, &rep)
+	}
+
 	tmpRep, tmpErr := PruneTmpDirs(r.resolvedTempDir(), cfg.PruneTmpAfterDuration(), start, dryRun, r.TmpOwned)
 	if tmpErr != nil {
 		rep.Errors = append(rep.Errors, sanitizeError(tmpErr, home))
@@ -280,12 +290,31 @@ func (r Runner) Run(ctx context.Context, cfg Config, dryRun bool) (Report, error
 			UnderPressure:   rep.UnderPressure,
 			LastError:       strings.Join(rep.Errors, "; "),
 		}
+		if rep.Orders != nil {
+			s.PrunedOrders, s.PrunedOrderBytes = rep.Orders.Pruned, rep.Orders.BytesFreed
+		}
 		if err := writeState(home, s); err != nil {
 			return rep, errors.New("could not persist hygiene state after cleanup: " + err.Error())
 		}
 	}
 
 	return rep, nil
+}
+
+// pruneOrders runs the bounded mirrored-terminal prune. Automatic hygiene
+// never deletes an unmirrored run, whatever the hook or caller asks.
+func (r Runner) pruneOrders(ctx context.Context, cfg Config, now time.Time, dryRun bool, home string, rep *Report) *dispatch.PruneReport {
+	opts := dispatch.PruneOptions{OlderThan: cfg.PruneOrdersAfterDuration(), Now: now, DryRun: dryRun, ForceUnmirrored: false}
+	prune := dispatch.PruneTerminalRuns
+	if r.PruneRuns != nil {
+		prune = r.PruneRuns
+	}
+	out, err := prune(ctx, opts)
+	if err != nil {
+		rep.Errors = append(rep.Errors, "order prune: "+sanitizeError(err, home))
+	}
+	rep.BytesFreed += out.BytesFreed
+	return &out
 }
 
 func (r Runner) acquireStateLock(home string) (func(), error) {
@@ -402,6 +431,7 @@ func (r Runner) Start(ctx context.Context, cfg Config) func() {
 							"compacted_runs", len(rep.CompactedRuns),
 							"pruned_tmp_dirs", len(rep.PrunedTmpDirs),
 							"evicted_slots", rep.EvictedSlots,
+							"pruned_orders", prunedOrders(rep),
 							"apfs_action", rep.APFS.Action,
 							"errors", len(rep.Errors),
 						)
@@ -425,4 +455,11 @@ func sanitizeError(err error, home string) string {
 		msg = strings.ReplaceAll(msg, home, "~")
 	}
 	return msg
+}
+
+func prunedOrders(rep Report) int {
+	if rep.Orders == nil {
+		return 0
+	}
+	return rep.Orders.Pruned
 }
