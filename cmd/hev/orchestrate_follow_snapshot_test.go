@@ -34,7 +34,7 @@ func followSnapshotFixture(t *testing.T, down ...string) (run func(args ...strin
 	followOwnAddress = func(context.Context) (string, error) { return "desk/foh", nil }
 	followNow = func() time.Time { return time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC) }
 	snapshotted = &[]string{}
-	followInventory = func(cfg dispatch.Config, host string) map[string]dispatch.Response {
+	followInventory = func(cfg dispatch.Config, host string, _ *dispatch.ListFilter) map[string]dispatch.Response {
 		out := map[string]dispatch.Response{}
 		for name := range cfg.Hosts {
 			*snapshotted = append(*snapshotted, name)

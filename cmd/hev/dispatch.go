@@ -16,6 +16,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -33,7 +35,7 @@ func init() {
 }
 
 // dispatchInventory is replaced by tests with a fake set of hosts.
-var dispatchInventory = dispatch.Inventory
+var dispatchInventory = dispatch.InventoryWith
 
 func newDispatchCommand() *cobra.Command {
 	var configPath, host string
@@ -125,6 +127,7 @@ func newDispatchCommand() *cobra.Command {
 	d.AddCommand(newDispatchRun(load, &configPath, &host))
 	d.AddCommand(newDispatchClose(load, &host, &asJSON))
 	addDispatchWorkspaceCommands(d, load, &host, &asJSON)
+	d.AddCommand(newDispatchJournalCommand(load, &host))
 	d.AddCommand(&cobra.Command{Use: "redirect-follow NAME ID", Hidden: true, Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		return dispatch.FollowRedirect(args[0], args[1])
 	}})
@@ -133,7 +136,7 @@ func newDispatchCommand() *cobra.Command {
 	d.AddCommand(newDispatchNoticesCommand(func() (dispatch.Config, error) { return loadWorkspaceDispatch(dispatch.ConfigPath(configPath)) }, &host))
 	for _, action := range []string{"say", "attach", "ls", "hosts", "show", "logs", "stop", "amend", "rework", "retry", "clean", "validate", "adopt", "reindex"} {
 		action := action
-		var live, compact, active, brief, checkOnly bool
+		var live, compact, active, brief, checkOnly, journalView bool
 		var tag, repo, match, states, sections string
 		var tail int
 		var legacyHosts, validatorHosts []string
@@ -141,6 +144,18 @@ func newDispatchCommand() *cobra.Command {
 		if action != "ls" && action != "hosts" {
 			c.Use += " NAME"
 			c.Args = cobra.ExactArgs(1)
+		}
+		if action == "reindex" {
+			c.Use = "reindex [NAME | --all]"
+			c.Short = "Replay orders onto the hosted order ledger"
+			c.Long = "Replay one order, or with --all every order of the selected hosts (--host narrows), onto the hosted order ledger. A host with its own [kit] binding queues the backfill for its hevd, which publishes at a bounded rate; for other hosts this client replays each order with its own binding, a few at a time."
+			c.Args = func(cmd *cobra.Command, args []string) error {
+				if all != (len(args) == 0) {
+					return fmt.Errorf("reindex takes NAME or --all")
+				}
+				return cobra.MaximumNArgs(1)(cmd, args)
+			}
+			c.Flags().BoolVar(&all, "all", false, "Backfill every order of the selected hosts")
 		}
 		if action == "amend" {
 			c.Use += " [ORDER.md | -]"
@@ -186,6 +201,7 @@ func newDispatchCommand() *cobra.Command {
 				if view, e = parseDispatchShowView(brief, sections, cmd.Flags().Changed("section"), tail, cmd.Flags().Changed("tail")); e != nil {
 					return e
 				}
+				view.journal = journalView
 			}
 			if action == "validate" {
 				if len(legacyHosts) > 0 && len(validatorHosts) > 0 {
@@ -262,12 +278,28 @@ func newDispatchCommand() *cobra.Command {
 					return e
 				}
 			}
+			// Targets filter before reading secondary run files; older
+			// targets ignore the filter and the filters below still apply.
+			var filter *dispatch.ListFilter
+			switch {
+			case action == "ls" && !orphaned:
+				filter = &dispatch.ListFilter{Tag: tag, Repo: repo}
+				for state := range stateFilter {
+					filter.States = append(filter.States, state)
+				}
+				sort.Strings(filter.States)
+				filter.Visible = !all && stateFilter == nil && !asJSON
+			case action == "reindex" && all:
+				return reindexAll(cmd, cfg, host)
+			case action != "ls" && action != "hosts" && len(args) > 0 && dispatch.ValidAddress(args[0]):
+				filter = &dispatch.ListFilter{Names: []string{args[0]}}
+			}
 			var inv map[string]dispatch.Response
 			if action == "ls" && !live && !orphaned && tag == "" {
-				inv = hostedDispatchInventory(cmd, cfg, host)
+				inv = hostedDispatchInventory(cmd, cfg, host, filter)
 			}
 			if inv == nil {
-				inv = dispatchInventory(cfg, host)
+				inv = dispatchInventory(cfg, host, filter)
 			}
 			if action == "ls" && (repo != "" || tag != "") && !orphaned {
 				for name, response := range inv {
@@ -543,6 +575,8 @@ func newDispatchCommand() *cobra.Command {
 			c.Flags().BoolVar(&brief, "brief", false, "One-screen summary: name, host, state, branch, head, PR, decision or error, and the last lines of status.md and report.md")
 			c.Flags().StringVar(&sections, "section", "", "Print only these comma-separated sections: "+strings.Join(dispatchShowSections, ", "))
 			c.Flags().IntVar(&tail, "tail", 0, "Keep only the last N lines of each printed section")
+			c.Flags().BoolVar(&journalView, "journal", false, "Print the order's timeline: steer, decisions, asks, status lines, report summary, rounds and journal entries (also in --json as journal)")
+			c.Flags().BoolVar(&journalView, "updates", false, "Alias for --journal")
 		}
 		if action == "logs" {
 			c.Flags().BoolVarP(&follow, "follow", "f", false, "Follow worker output")
@@ -756,14 +790,20 @@ func effectiveOrderHost(text, host string) string {
 	return text
 }
 
-func hostedDispatchInventory(cmd *cobra.Command, cfg dispatch.Config, host string) map[string]dispatch.Response {
+func hostedDispatchInventory(cmd *cobra.Command, cfg dispatch.Config, host string, filter *dispatch.ListFilter) map[string]dispatch.Response {
 	hosted, ok := dispatch.OpenHostedOrders(cfg)
 	if !ok {
 		return nil
 	}
-	rows, err := hosted.Inventory(cmd.Context(), cfg, host)
+	q := dispatch.HostedQuery{Host: host}
+	if filter != nil {
+		q.States = filter.States
+	}
+	rows, err := hosted.InventoryQuery(cmd.Context(), cfg, q)
 	if err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), "dispatch: hosted orders unavailable; using direct inventory")
+		// The reason is a fixed code (timeout, http 401, decode, ...),
+		// never a URL, key or server body.
+		fmt.Fprintf(cmd.ErrOrStderr(), "dispatch: hosted orders unavailable (%s); using direct inventory\n", dispatch.HostedReason(err))
 		return nil
 	}
 	direct := cfg
@@ -771,9 +811,59 @@ func hostedDispatchInventory(cmd *cobra.Command, cfg dispatch.Config, host strin
 	for name := range rows {
 		delete(direct.Hosts, name)
 	}
-	inv := dispatchInventory(direct, host)
+	if os.Getenv("HEV_KIT_MIRROR_DEBUG") == "1" {
+		covered := slices.Sorted(maps.Keys(rows))
+		fmt.Fprintf(cmd.ErrOrStderr(), "dispatch: hosted orders cover %v; direct inventory for the rest\n", covered)
+	}
+	inv := dispatchInventory(direct, host, filter)
 	maps.Copy(inv, rows)
 	return inv
+}
+
+// reindexAll backfills every order of the selected hosts onto the hosted
+// service. A host with its own [kit] binding queues the backfill for its
+// hevd, which publishes at a bounded rate; for any other host this client
+// replays each order itself, a few at a time, with its own binding.
+func reindexAll(cmd *cobra.Command, cfg dispatch.Config, host string) error {
+	out := cmd.OutOrStdout()
+	var failed []string
+	var names []string
+	for n := range cfg.Hosts {
+		if host == "" || host == n {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return fmt.Errorf("unknown host %s", host)
+	}
+	for _, name := range names {
+		h := cfg.Hosts[name]
+		ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+		r, err := dispatch.RPC(ctx, h, dispatch.Request{Action: "mirror-backfill", WorkspaceName: cfg.SelectedWorkspace.Name})
+		cancel()
+		if err == nil {
+			fmt.Fprintf(out, "%s: %s (host-side hevd)\n", name, r.Message)
+			if !r.HostMirrored {
+				fmt.Fprintf(out, "%s: hevd is not mirroring yet; the queue waits for it\n", name)
+			}
+			continue
+		}
+		if dispatch.IsTransportError(err) {
+			failed = append(failed, name)
+			fmt.Fprintf(out, "%s: unreachable: %v\n", name, err)
+			continue
+		}
+		n, errs := dispatch.ReindexHost(cmd.Context(), h, cfg.SelectedWorkspace.Name)
+		fmt.Fprintf(out, "%s: no host-side binding; reindexed %d orders from this client, %d failed\n", name, n, errs)
+		if errs > 0 {
+			failed = append(failed, name)
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("reindex incomplete on %v", failed)
+	}
+	return nil
 }
 
 func hostedDispatchShow(cmd *cobra.Command, cfg dispatch.Config, host, name string) (dispatch.Response, bool) {

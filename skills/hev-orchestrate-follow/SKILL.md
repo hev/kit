@@ -52,7 +52,7 @@ merge-on-green only the round helper may merge after both passes and green CI.
 Never deploy, tag, release or change anything live. Do not commit, push or open
 a PR for this orchestrator's own worktree.
 
-Review is always read-only and allowed. Write one review line per run in reply.md, including head SHA, findings and verification status. The runner delivers accepted replies with notify authority; do not send them yourself. Use the packet inbox; peers inbox consumption requires a separately bound runtime capability. A run in state `closed` (`hev dispatch close`: finished elsewhere or
+Review is always read-only and allowed. Write one review line per run in reply.md, including head SHA, findings and verification status. The runner delivers accepted replies with notify authority; do not send them yourself. Use the packet inbox; peers inbox consumption requires a separately bound runtime capability. Each round's reply.md is mirrored to the hosted order ledger as a round update; for finer progress use `hev dispatch journal --round N MESSAGE` (the orchestrator is detected), and recover a run's history with `hev dispatch show NAME --journal`. A run in state `closed` (`hev dispatch close`: finished elsewhere or
 superseded) is settled like an abandoned one: do not review, rework or report it
 as needing you. Stop when all runs are
 merged, closed or explicitly abandoned, on explicit stop, or at max lifetime. Session

@@ -50,7 +50,7 @@ func lsHome(t *testing.T) {
 	adoptHome(t, "[hosts.oven]\nssh = 'oven'\n")
 	old := dispatchInventory
 	t.Cleanup(func() { dispatchInventory = old })
-	dispatchInventory = func(dispatch.Config, string) map[string]dispatch.Response { return lsFixture() }
+	dispatchInventory = func(dispatch.Config, string, *dispatch.ListFilter) map[string]dispatch.Response { return lsFixture() }
 }
 
 // listedNames is the first column of each table row after the header.
@@ -145,7 +145,10 @@ func TestDispatchLsStateAndActive(t *testing.T) {
 	}
 
 	asked := false
-	dispatchInventory = func(dispatch.Config, string) map[string]dispatch.Response { asked = true; return lsFixture() }
+	dispatchInventory = func(dispatch.Config, string, *dispatch.ListFilter) map[string]dispatch.Response {
+		asked = true
+		return lsFixture()
+	}
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -331,7 +334,10 @@ func TestDispatchShowSectionAndTail(t *testing.T) {
 func TestDispatchShowRefusals(t *testing.T) {
 	lsHome(t)
 	asked := false
-	dispatchInventory = func(dispatch.Config, string) map[string]dispatch.Response { asked = true; return lsFixture() }
+	dispatchInventory = func(dispatch.Config, string, *dispatch.ListFilter) map[string]dispatch.Response {
+		asked = true
+		return lsFixture()
+	}
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -357,7 +363,7 @@ func TestDispatchShowRefusals(t *testing.T) {
 
 func TestDispatchTagExactAcrossHosts(t *testing.T) {
 	lsHome(t)
-	dispatchInventory = func(dispatch.Config, string) map[string]dispatch.Response {
+	dispatchInventory = func(dispatch.Config, string, *dispatch.ListFilter) map[string]dispatch.Response {
 		inv := map[string]dispatch.Response{}
 		for host, tag := range map[string]string{"east": "map-42", "west": "map-42", "legacy": "", "other": "map-420"} {
 			row := dispatch.Row{Kind: "run", State: "done", Meta: dispatch.Meta{Order: dispatch.Order{Name: "shared", Tag: tag, Issue: "MAP-42"}}}

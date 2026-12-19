@@ -85,6 +85,16 @@ func queuedRow(t *testing.T, name string) dispatch.Row {
 	}
 	for _, row := range list.Rows {
 		if row.Name == name {
+			// list rows omit the asks (order text); the queue entry
+			// keeps them.
+			var entry struct {
+				Request dispatch.Request `json:"request"`
+			}
+			raw, err := os.ReadFile(filepath.Join(dispatch.Root(), ".queue", name+".json"))
+			if err != nil || json.Unmarshal(raw, &entry) != nil {
+				t.Fatalf("queue entry %s: %v", name, err)
+			}
+			row.Asks = entry.Request.Meta.Asks
 			return row
 		}
 	}

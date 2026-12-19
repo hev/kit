@@ -8,7 +8,10 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"text/tabwriter"
 	"time"
+
+	"github.com/hev/kit/pkg/kitapi"
 
 	"github.com/hev/kit/internal/dispatch"
 	"github.com/hev/kit/internal/redact"
@@ -120,13 +123,15 @@ var dispatchShowSections = []string{"order", "meta", "context", "status", "repor
 // dispatchShowView is how dispatch show prints when --brief, --section or
 // --tail is set. The zero value is the full default view.
 type dispatchShowView struct {
+	// journal prints the order's timeline (show --journal).
+	journal  bool
 	brief    bool
 	sections []string
 	tail     int
 }
 
 func (v dispatchShowView) isDefault() bool {
-	return !v.brief && len(v.sections) == 0 && v.tail == 0
+	return !v.brief && !v.journal && len(v.sections) == 0 && v.tail == 0
 }
 
 func (v dispatchShowView) wants(section string) bool { return slices.Contains(v.sections, section) }
@@ -300,6 +305,9 @@ func emitDispatchShowView(w io.Writer, r dispatch.Response, asJSON bool, v dispa
 		return json.NewEncoder(w).Encode(r)
 	}
 	switch {
+	case v.journal:
+		printDispatchJournal(w, r.Journal, v.tail)
+		return nil
 	case v.brief:
 		printDispatchBrief(w, r, v.tail)
 		return nil
@@ -308,4 +316,30 @@ func emitDispatchShowView(w io.Writer, r dispatch.Response, asJSON bool, v dispa
 	}
 	printDispatchShow(w, r)
 	return nil
+}
+
+// printDispatchJournal prints an order's timeline, oldest first: one line
+// per update with its time, outcome, source and actor, then its text.
+func printDispatchJournal(w io.Writer, updates []kitapi.OrderUpdate, tail int) {
+	if len(updates) == 0 {
+		fmt.Fprintln(w, "No journal entries (the host may predate order journals; use --live for run files).")
+		return
+	}
+	if tail > 0 && len(updates) > tail {
+		updates = updates[len(updates)-tail:]
+	}
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "AT\tOUTCOME\tSOURCE\tACTOR\tHEAD\tTEXT")
+	for _, u := range updates {
+		head := u.Head
+		if len(head) > 12 {
+			head = head[:12]
+		}
+		text := strings.Join(strings.Fields(u.Text), " ")
+		if len(text) > 240 {
+			text = strings.ToValidUTF8(text[:240], "") + "…"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", u.At.UTC().Format(time.RFC3339), dash(u.Outcome), dash(u.Source), dash(u.Actor), dash(head), text)
+	}
+	_ = tw.Flush()
 }

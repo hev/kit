@@ -79,7 +79,7 @@ func testFollowDispatchStatusStop(t *testing.T, build func() *cobra.Command, pre
 	clock := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	followNow = func() time.Time { return clock }
 	rows := []dispatch.Row{{Meta: dispatch.Meta{Order: dispatch.Order{Name: "task", Repo: "sample", Reply: "desk/foh"}}, State: "done"}, {Meta: dispatch.Meta{Order: dispatch.Order{Name: "unrelated", Repo: "sample", Reply: "desk/else"}}, State: "done"}}
-	followInventory = func(dispatch.Config, string) map[string]dispatch.Response {
+	followInventory = func(dispatch.Config, string, *dispatch.ListFilter) map[string]dispatch.Response {
 		return map[string]dispatch.Response{"worker": {Rows: rows}}
 	}
 	var order string
@@ -248,7 +248,7 @@ func TestFollowStatusUndeliveredNotices(t *testing.T) {
 	if e = os.WriteFile(cfg, []byte("[hosts.worker]\nlocal=true\ncap=4\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	followInventory = func(dispatch.Config, string) map[string]dispatch.Response {
+	followInventory = func(dispatch.Config, string, *dispatch.ListFilter) map[string]dispatch.Response {
 		return map[string]dispatch.Response{"worker": {Rows: []dispatch.Row{{Meta: dispatch.Meta{Order: o}, State: "stalled", Schedule: dispatch.Schedule{Reason: "[needs you] resolve checks"}}}}}
 	}
 	followRPC = func(context.Context, dispatch.Host, dispatch.Request) (dispatch.Response, error) {
@@ -312,7 +312,7 @@ func TestFollowStopContinuesAcrossOwnersRows(t *testing.T) {
 				}
 				rows = append(rows, r)
 			}
-			followInventory = func(dispatch.Config, string) map[string]dispatch.Response {
+			followInventory = func(dispatch.Config, string, *dispatch.ListFilter) map[string]dispatch.Response {
 				return map[string]dispatch.Response{"worker": {Rows: rows}}
 			}
 			var stops, removals []string
@@ -422,7 +422,7 @@ func TestFollowReadsV07ExpediterState(t *testing.T) {
 	t.Cleanup(func() { followInventory, followRPC, followOwnAddress = oldInv, oldRPC, oldOwn })
 	followOwnAddress = func(context.Context) (string, error) { return "macbook/shell", nil }
 	row := dispatch.Row{Meta: dispatch.Meta{Order: o}, State: "running", Schedule: dispatch.Schedule{Rounds: 4}}
-	followInventory = func(dispatch.Config, string) map[string]dispatch.Response {
+	followInventory = func(dispatch.Config, string, *dispatch.ListFilter) map[string]dispatch.Response {
 		return map[string]dispatch.Response{"oven": {Rows: []dispatch.Row{row}}}
 	}
 	var actions []string

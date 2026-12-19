@@ -221,7 +221,9 @@ func TestOrphanedListsOnlyGoneOwners(t *testing.T) {
 	oldInv, oldDispatchInv := orphanInventory, dispatchInventory
 	t.Cleanup(func() { orphanInventory, dispatchInventory = oldInv, oldDispatchInv })
 	orphanInventory = orphanFixture
-	dispatchInventory = func(dispatch.Config, string) map[string]dispatch.Response { return orphanFixture() }
+	dispatchInventory = func(dispatch.Config, string, *dispatch.ListFilter) map[string]dispatch.Response {
+		return orphanFixture()
+	}
 
 	out, _, err := runOrchestrate("ls", "--orphaned", "--json")
 	if err != nil {

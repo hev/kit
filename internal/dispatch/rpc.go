@@ -32,10 +32,15 @@ var validationNotificationLauncher = launchValidationNotification
 var runLauncher = launch
 
 type Request struct {
-	MirrorSnapshot  bool   `json:"mirror_snapshot,omitempty"`
-	WorkspaceName   string `json:"workspace_name,omitempty"`
-	ScopeOwner      *Host  `json:"scope_owner,omitempty"`
-	ScopeOwnerLabel string `json:"scope_owner_label,omitempty"`
+	// Filter narrows a list on the target (see ListFilter). Older targets
+	// ignore it.
+	Filter *ListFilter `json:"filter,omitempty"`
+	// Journal is a journal request's entry.
+	Journal         *JournalEntry `json:"journal,omitempty"`
+	MirrorSnapshot  bool          `json:"mirror_snapshot,omitempty"`
+	WorkspaceName   string        `json:"workspace_name,omitempty"`
+	ScopeOwner      *Host         `json:"scope_owner,omitempty"`
+	ScopeOwnerLabel string        `json:"scope_owner_label,omitempty"`
 	excludeFinished string
 	Dequeue         bool `json:"dequeue,omitempty"`
 	AdmissionOnly   bool `json:"admission_only,omitempty"`
@@ -142,6 +147,14 @@ type Response struct {
 	Model            string                `json:"model,omitempty"`
 	ChoiceProvenance *ChoiceProvenance     `json:"choice_provenance,omitempty"`
 	MirroredOrder    *kitapi.MirroredOrder `json:"mirrored_order,omitempty"`
+	// HostMirrored says the target's own hevd publishes this workspace's
+	// orders to the hosted service, so the sender starts no watcher.
+	HostMirrored bool `json:"host_mirrored,omitempty"`
+	// Journal is an order's timeline on show: steer, decisions, asks,
+	// results, status lines, report summary, rounds and journal entries.
+	Journal []kitapi.OrderUpdate `json:"journal,omitempty"`
+	// JournalEntry answers a journal request.
+	JournalEntry *JournalEntry `json:"journal_entry,omitempty"`
 	// SteerID and Delivery answer a steer request.
 	SteerID         string                `json:"steer_id,omitempty"`
 	Delivery        string                `json:"delivery,omitempty"`
@@ -279,6 +292,10 @@ func RPC(ctx context.Context, h Host, q Request) (Response, error) {
 		if ok {
 			q.MirrorSnapshot = true
 			r, err := rpcTransport(ctx, h, q)
+			if r.HostMirrored {
+				// The target's own hevd publishes with its own binding.
+				return r, err
+			}
 			if r.MirroredOrder != nil {
 				watch := q.Action != "close" && mirrorActive(r.MirroredOrder.State)
 				launchOrderMirror(h, selected, r.MirroredOrder, watch, signIn)
@@ -287,6 +304,17 @@ func RPC(ctx context.Context, h Host, q Request) (Response, error) {
 		}
 	}
 	return rpcTransport(ctx, h, q)
+}
+
+// changesRun lists the actions after which a run's list row and hosted
+// mirror must be refreshed.
+func changesRun(action string) bool {
+	switch action {
+	case "start", "rework", "retry", "amend", "amend-import", "say", "peer-send", "close", "adopt", "stop", "clean",
+		"steer", "validation-reserve", "validation-result", "compact", "wake", "pause", "resume", "retire", "journal":
+		return true
+	}
+	return false
 }
 
 // Forwarding uses the transport directly: the origin has already reserved its
@@ -384,7 +412,12 @@ func IsTransportError(err error) bool {
 
 var errRunExists = errors.New("name already exists")
 
-func Inventory(c Config, host string) map[string]Response {
+func Inventory(c Config, host string) map[string]Response { return InventoryWith(c, host, nil) }
+
+// InventoryWith lists hosts with a server-side filter. Targets too old to
+// filter return every row; callers keep their own filters. A host whose
+// hevd mirrors its orders is remembered as hosted-covered.
+func InventoryWith(c Config, host string, filter *ListFilter) map[string]Response {
 	out := map[string]Response{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -397,9 +430,12 @@ func Inventory(c Config, host string) map[string]Response {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			r, e := RPC(ctx, h, Request{Action: "list", WorkspaceName: c.SelectedWorkspace.Name})
+			r, e := RPC(ctx, h, Request{Action: "list", WorkspaceName: c.SelectedWorkspace.Name, Filter: filter})
 			if e != nil {
 				r.Error = e.Error()
+			}
+			if e == nil && r.HostMirrored && !h.Local {
+				RememberHostedCoverage(n)
 			}
 			if e == nil && r.Cap <= 0 {
 				r.Cap = h.Cap
@@ -425,6 +461,11 @@ func workerInternal(q Request) bool {
 func Handle(q Request) (r Response, handleErr error) {
 	r = Response{Version: version.Version, FollowNames: true}
 	requestOrchestratorIdentity(&q)
+	if action, name := q.Action, q.Name; changesRun(action) && !q.AdmissionOnly {
+		// Drop the cached list row and queue host-side mirroring whether or
+		// not the action succeeded: a partial failure may still have written.
+		defer noteRunChanged(name)
+	}
 	// Every definitive start rejection, at any step, frees the class slot its
 	// probe reserved. A rejection under the start's admission lock releases
 	// there; an earlier one takes the lock here. released records either.
@@ -498,6 +539,47 @@ func Handle(q Request) (r Response, handleErr error) {
 	}
 	if q.Action == "steer" {
 		return handleSteer(q)
+	}
+	switch q.Action {
+	case "journal":
+		if q.Journal == nil {
+			return r, fmt.Errorf("journal entry required")
+		}
+		if !ValidAddress(q.Name) {
+			return r, fmt.Errorf("invalid name")
+		}
+		if orch, ok := strings.CutPrefix(q.Name, "o-"); ok {
+			spec, err := LoadOrchestrator(orch)
+			if err != nil {
+				return r, err
+			}
+			if err = checkRunWorkspace(q.WorkspaceName, Meta{WorkspaceName: spec.WorkspaceName}); err != nil {
+				return r, err
+			}
+		} else {
+			var m Meta
+			if readJSON(filepath.Join(Root(), q.Name, "meta.json"), &m) == nil {
+				if m.Forward != nil && !q.APILocalOnly {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					defer cancel()
+					return routeRPC(ctx, *m.Forward, q)
+				}
+				if err := checkRunWorkspace(q.WorkspaceName, m); err != nil {
+					return r, err
+				}
+			}
+		}
+		e, err := AppendJournal(q.Name, *q.Journal)
+		if err == nil {
+			r.JournalEntry = &e
+			r.Message = "journaled " + q.Name + " (" + e.ID + ")"
+		}
+		return r, err
+	case "mirror-backfill":
+		n, err := MirrorBackfill(q.WorkspaceName)
+		r.HostMirrored = err == nil && HostMirrors(q.WorkspaceName)
+		r.Message = fmt.Sprintf("queued %d orders for host-side mirroring", n)
+		return r, err
 	}
 	// The pull route: list pending owner notices, then acknowledge the ones
 	// delivered into the caller's inbox.
@@ -624,6 +706,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if c := steerCounts(OrchestratorDir(name)); c != nil {
 				r.Message = c.Long()
 			}
+			r.Journal = timeline(orchestratorUpdates(name))
 			return r, nil
 		}
 	}
@@ -732,69 +815,8 @@ func Handle(q Request) (r Response, handleErr error) {
 		if HostUpdateStatus != nil {
 			r.UpdateHold, r.UpdateDeferred = HostUpdateStatus()
 		}
-		dirs, e := os.ReadDir(Root())
-		if e != nil {
+		if e := handleList(q, &r, occupied); e != nil {
 			return r, e
-		}
-		for _, d := range dirs {
-			if q.WorkspaceName == "" && d.IsDir() && ValidName(d.Name()) {
-				r.Names = append(r.Names, d.Name())
-			}
-			var m Meta
-			if !d.IsDir() || readJSON(filepath.Join(Root(), d.Name(), "meta.json"), &m) != nil {
-				continue
-			}
-			var result Result
-			var rp *Result
-			if readJSON(filepath.Join(Root(), d.Name(), "result.json"), &result) == nil {
-				reconcileLaunch(filepath.Join(Root(), d.Name()), &result)
-				rp = &result
-			}
-			if q.WorkspaceName != "" && checkRunWorkspace(q.WorkspaceName, m) == nil && ValidName(d.Name()) {
-				r.Names = append(r.Names, d.Name())
-			}
-			if m.Imported || checkRunWorkspace(q.WorkspaceName, m) != nil {
-				continue
-			}
-			rowActive := occupied[d.Name()]
-			if m.Forward != nil {
-				rowActive = false
-				if q.APILocalOnly {
-					continue
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-				remote, err := routeRPC(ctx, *m.Forward, Request{Action: "show", Name: m.Name})
-				cancel()
-				if err == nil {
-					m = Meta{}
-					result = Result{}
-					rp = &result
-					_ = json.Unmarshal([]byte(remote.Files["meta.json"]), &m)
-					_ = json.Unmarshal([]byte(remote.Files["result.json"]), &result)
-					rowActive = remote.Active
-				} else {
-					result.Error = err.Error()
-				}
-			}
-			m.SameHost = m.SameHost || result.SameHost
-			row := Row{Kind: "run", Schedule: loadSchedule(filepath.Join(Root(), d.Name())), Meta: m, State: State(rp, rowActive), PR: result.PR, Head: result.Head, Trace: result.Session, Validation: result.Validation, Error: result.Error, NotifyError: result.NotifyError, Outcome: result.Outcome, Key: result.Key, Question: result.Question, Reason: result.Reason,
-				ClosedAt: result.ClosedAt, ClosedBy: result.ClosedBy, ClosedReason: result.ClosedReason, SupersededBy: result.SupersededBy}
-			if q.APILocalOnly && result.Stopped {
-				row.State = "halted"
-			}
-			if q.APILocalOnly && rowActive && exists(filepath.Join(Root(), d.Name(), "stop")) {
-				row.State = "halting"
-			}
-			if m.Forward == nil {
-				row.Attention = attentionStatus(filepath.Join(Root(), d.Name()))
-				row.Steer = steerCounts(filepath.Join(Root(), d.Name()))
-				if row.Steer != nil && row.Steer.Halting && rowActive {
-					row.State = "halting"
-				}
-				rec, hasRec := LoadRecoveryRecord(filepath.Join(Root(), d.Name()))
-				row.Recovery = RecoverySummary(rec, hasRec)
-			}
-			r.Rows = append(r.Rows, row)
 		}
 		unlockQueue, err := lockRoot()
 		if err != nil {
@@ -810,11 +832,23 @@ func Handle(q Request) (r Response, handleErr error) {
 				continue
 			}
 			r.Names = append(r.Names, entry.Request.Name)
-			r.Rows = append(r.Rows, Row{Kind: "run", Meta: entry.Request.Meta, State: "queued", Position: i + 1, Error: entry.Waiting})
+			if row := listRow(Row{Kind: "run", Meta: entry.Request.Meta, State: "queued", Position: i + 1, Error: entry.Waiting}); q.Filter.keep(row) {
+				r.Rows = append(r.Rows, row)
+			}
 		}
 		if e := addOrchestratorRows(&r); e != nil {
 			return r, e
 		}
+		if q.Filter != nil {
+			rows := r.Rows[:0]
+			for _, row := range r.Rows {
+				if row.Kind != "orch" || q.Filter.keep(row) {
+					rows = append(rows, row)
+				}
+			}
+			r.Rows = rows
+		}
+		r.HostMirrored = HostMirrors(q.WorkspaceName)
 		if q.WorkspaceName != "" {
 			rows := r.Rows[:0]
 			for _, row := range r.Rows {
@@ -890,6 +924,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			if r.MirroredOrder == nil && q.Action != "say" && (handleErr == nil || launched) {
 				r.MirroredOrder, _ = readOrderMirror(q.Name, workspaceOfRun(name))
 			}
+			r.HostMirrored = HostMirrors(workspaceOfRun(name))
 		}()
 	}
 	if q.Action == "adopt" {
@@ -1494,6 +1529,7 @@ func Handle(q Request) (r Response, handleErr error) {
 			r.Files[f] = string(b)
 		}
 		r.Files["steer.json"] = steerReceipts(dir)
+		r.Journal = timeline(mirrorUpdates(Root(), m))
 		var result Result
 		_ = readJSON(filepath.Join(dir, "result.json"), &result)
 		if result.Session != "" {

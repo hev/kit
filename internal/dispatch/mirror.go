@@ -22,8 +22,17 @@ import (
 type mirrorSignIn workspace.KitBinding
 
 func orderMirrorSignIn(name string) (mirrorSignIn, bool) {
+	signIn, ok := loadMirrorSignIns()[workspaceOfRun(name)]
+	return signIn, ok
+}
+
+// loadMirrorSignIns reads this machine's own workspace configuration once and
+// returns every workspace with a usable [kit] binding. A workspace never
+// borrows another machine's key: only this file is consulted.
+func loadMirrorSignIns() map[string]mirrorSignIn {
+	out := map[string]mirrorSignIn{}
 	if os.Getenv("HEV_KIT_MIRROR_ORDERS") == "0" {
-		return mirrorSignIn{}, false
+		return out
 	}
 	var config struct {
 		Kit        mirrorSignIn
@@ -33,19 +42,30 @@ func orderMirrorSignIn(name string) (mirrorSignIn, bool) {
 		}
 	}
 	if _, err := toml.DecodeFile(workspace.ConfigPath(), &config); err != nil {
-		return mirrorSignIn{}, false
+		return out
 	}
-	name = workspaceOfRun(name)
-	w, exists := config.Workspaces[name]
-	if w.Archived || name != workspace.Default && (!exists || w.Kit == nil) {
-		return mirrorSignIn{}, false
+	valid := func(s mirrorSignIn) bool {
+		return kitapi.ValidBaseURL(s.API) && kitapi.ValidKey(s.Key) &&
+			(strings.HasPrefix(s.Key, "hev_") || strings.HasPrefix(s.Key, "hk_"))
 	}
-	signIn := config.Kit
-	if w.Kit != nil {
-		signIn = *w.Kit
+	if w, exists := config.Workspaces[workspace.Default]; !exists || !w.Archived {
+		signIn := config.Kit
+		if exists && w.Kit != nil {
+			signIn = *w.Kit
+		}
+		if valid(signIn) {
+			out[workspace.Default] = signIn
+		}
 	}
-	return signIn, kitapi.ValidBaseURL(signIn.API) && kitapi.ValidKey(signIn.Key) &&
-		(strings.HasPrefix(signIn.Key, "hev_") || strings.HasPrefix(signIn.Key, "hk_"))
+	for name, w := range config.Workspaces {
+		if name == workspace.Default || w.Archived || w.Kit == nil || !workspace.ValidName(name) {
+			continue
+		}
+		if valid(*w.Kit) {
+			out[name] = *w.Kit
+		}
+	}
+	return out
 }
 
 func (s mirrorSignIn) fingerprint() [32]byte {

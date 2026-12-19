@@ -149,7 +149,7 @@ esac
 	for _, code := range []int{http.StatusNotFound, http.StatusServiceUnavailable} {
 		status.Store(int32(code))
 		out, warnings = run("ls", "--host", "remote")
-		if !strings.Contains(out, "direct-run") || !strings.Contains(warnings, "hosted orders unavailable") {
+		if !strings.Contains(out, "direct-run") || !strings.Contains(warnings, fmt.Sprintf("hosted orders unavailable (http %d)", code)) || strings.Contains(warnings, "127.0.0.1") {
 			t.Fatalf("HTTP %d did not fall back: %s\n%s", code, out, warnings)
 		}
 	}
