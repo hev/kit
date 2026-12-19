@@ -21,6 +21,8 @@ const (
 	DefaultMinFreeGB     = 40
 	DefaultCompactAfter  = 24 * time.Hour
 	DefaultPruneTmpAfter = 24 * time.Hour
+	// DefaultPruneOrdersAfter is the retention for mirrored terminal runs.
+	DefaultPruneOrdersAfter = "14d"
 	// DefaultPruneDockerAfter is the age below which Docker containers, build
 	// cache and images are kept by the system pass.
 	DefaultPruneDockerAfter  = 24 * time.Hour
@@ -38,6 +40,13 @@ type Config struct {
 	CompactAfter      string `toml:"compact_after" json:"compact_after"`
 	PruneTmpAfter     string `toml:"prune_tmp_after" json:"prune_tmp_after"`
 	ThinAPFSSnapshots *bool  `toml:"thin_apfs_snapshots,omitempty" json:"thin_apfs_snapshots"`
+
+	// PruneOrders deletes whole run directories of done or closed runs that
+	// this host's hevd has mirrored, once older than PruneOrdersAfter (at
+	// least 24h; days such as 14d). It defaults on and never deletes an
+	// unmirrored run.
+	PruneOrders      *bool  `toml:"prune_orders,omitempty" json:"prune_orders"`
+	PruneOrdersAfter string `toml:"prune_orders_after,omitempty" json:"prune_orders_after"`
 
 	// SystemHelper is the absolute path of a fixed, root-owned wrapper that an
 	// unprivileged pass runs through `sudo -n` to reach the system/Docker pass.
@@ -89,9 +98,12 @@ func ValidateSystemHelper(p string) error {
 func DefaultConfig() Config {
 	minFree := DefaultMinFreeGB
 	thin := runtime.GOOS == "darwin"
+	pruneOrders := true
 	return Config{
 		Enabled:           false,
 		PruneTracesAfter:  "336h",
+		PruneOrders:       &pruneOrders,
+		PruneOrdersAfter:  DefaultPruneOrdersAfter,
 		Every:             "6h",
 		MinFreeGB:         &minFree,
 		CompactAfter:      "24h",
@@ -146,6 +158,16 @@ func (c *Config) Validate() error {
 	}
 	if d, err := traceDuration(c.PruneTracesAfter); err != nil || d < 24*time.Hour {
 		return errors.New("hygiene.prune_traces_after must be a duration of at least 24h (or days, e.g. 14d)")
+	}
+	if c.PruneOrders == nil {
+		on := true
+		c.PruneOrders = &on
+	}
+	if c.PruneOrdersAfter == "" {
+		c.PruneOrdersAfter = DefaultPruneOrdersAfter
+	}
+	if d, err := traceDuration(c.PruneOrdersAfter); err != nil || d < 24*time.Hour {
+		return errors.New("hygiene.prune_orders_after must be a duration of at least 24h (or days, e.g. 14d)")
 	}
 	if c.Every == "" {
 		c.Every = "6h"
@@ -335,6 +357,18 @@ func (c Config) PruneTracesAfterDuration() time.Duration {
 	d, err := traceDuration(c.PruneTracesAfter)
 	if err != nil || d < 24*time.Hour {
 		return 336 * time.Hour
+	}
+	return d
+}
+
+// PruneOrdersEnabled reports whether hygiene prunes mirrored terminal runs.
+func (c Config) PruneOrdersEnabled() bool { return c.PruneOrders == nil || *c.PruneOrders }
+
+// PruneOrdersAfterDuration is the retention for mirrored terminal runs.
+func (c Config) PruneOrdersAfterDuration() time.Duration {
+	d, err := traceDuration(c.PruneOrdersAfter)
+	if err != nil || d < 24*time.Hour {
+		return 14 * 24 * time.Hour
 	}
 	return d
 }

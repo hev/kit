@@ -373,3 +373,47 @@ func TestHygieneCLITraceFlags(t *testing.T) {
 		t.Fatal(status, err)
 	}
 }
+
+func TestHygieneCLIReportsOrderPrune(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	cfgPath := filepath.Join(home, ".hev", "config.toml")
+	t.Setenv("HEV_CONFIG", cfgPath)
+	t.Setenv("HEV_ORDERS_DIR", filepath.Join(home, "orders"))
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+	t.Setenv("TMP", tmpDir)
+	t.Setenv("TEMP", tmpDir)
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("[hygiene]\nmin_free_gb = 0\nthin_apfs_snapshots = false\nprune_orders_after = \"30d\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := newHygieneCommand()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("hev hygiene %v: %v\n%s", args, err, out.String())
+		}
+		return out.String()
+	}
+	if out := run("run", "--dry-run"); !strings.Contains(out, "Would prune mirrored orders older than 30d (0, 0 B)") {
+		t.Fatalf("dry-run output:\n%s", out)
+	}
+	var rep hygiene.Report
+	if out := run("run", "--json", "--prune-orders-after", "21d"); json.Unmarshal([]byte(out), &rep) != nil || rep.Orders == nil || rep.Orders.OlderThan != "21d" || rep.Orders.ForceUnmirrored {
+		t.Fatalf("json output: %+v\n%s", rep.Orders, out)
+	}
+	if out := run("run", "--no-prune-orders"); !strings.Contains(out, "Order pruning: disabled") {
+		t.Fatalf("disabled output:\n%s", out)
+	}
+	if out := run("status"); !strings.Contains(out, "Prune mirrored orders: true  After: 30d") || !strings.Contains(out, "pruned_orders=0") {
+		t.Fatalf("status output:\n%s", out)
+	}
+}

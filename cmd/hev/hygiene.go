@@ -24,8 +24,8 @@ func newHygieneCommand() *cobra.Command {
 		Short: "Run and inspect host disk-pressure and cache hygiene",
 	}
 
-	var dryRun, runJSON, runSystem, pruneTraces bool
-	var pruneTracesAfter string
+	var dryRun, runJSON, runSystem, pruneTraces, noPruneOrders bool
+	var pruneTracesAfter, pruneOrdersAfter string
 	runCmd := &cobra.Command{
 		Use:   "run",
 		Short: "Execute one bounded disk-hygiene pass",
@@ -41,6 +41,13 @@ func newHygieneCommand() *cobra.Command {
 				if cmd.Flags().Changed("prune-traces-after") {
 					cfg.PruneTracesAfter = pruneTracesAfter
 				}
+				if noPruneOrders {
+					off := false
+					cfg.PruneOrders = &off
+				}
+				if cmd.Flags().Changed("prune-orders-after") {
+					cfg.PruneOrdersAfter = pruneOrdersAfter
+				}
 			})
 		},
 	}
@@ -50,6 +57,8 @@ func newHygieneCommand() *cobra.Command {
 
 	runCmd.Flags().BoolVar(&pruneTraces, "prune-traces", false, "Prune old, ingestion-verified harness traces")
 	runCmd.Flags().StringVar(&pruneTracesAfter, "prune-traces-after", "", "Minimum trace age (at least 24h; accepts days, e.g. 14d)")
+	runCmd.Flags().BoolVar(&noPruneOrders, "no-prune-orders", false, "Skip pruning mirrored done/closed run directories")
+	runCmd.Flags().StringVar(&pruneOrdersAfter, "prune-orders-after", "", "Minimum age of mirrored done/closed runs to prune (at least 24h; accepts days, default 14d)")
 
 	var statusJSON, statusSystem bool
 	statusCmd := &cobra.Command{
@@ -145,6 +154,13 @@ func printHygieneUserActions(out io.Writer, rep hygiene.Report) {
 	}
 	fmt.Fprintf(out, "Trace pruning: enabled=%t after=%s pruned=%d bytes=%d kept=%v\n", rep.Traces.Enabled, rep.Traces.After, rep.Traces.Pruned, rep.Traces.BytesFreed, rep.Traces.Kept)
 	fmt.Fprintf(out, "%s dispatch runs (%d): %s\n", compactVerb, len(rep.CompactedRuns), joinOrNone(rep.CompactedRuns))
+	if o := rep.Orders; o != nil {
+		fmt.Fprintf(out, "%s mirrored orders older than %s (%d, %s): %s; kept unmirrored=%d active=%d recent=%d failed=%d\n",
+			pruneVerb, o.OlderThan, o.Pruned, formatBytes(uint64(max(o.BytesFreed, 0))), joinOrNone(o.Names),
+			o.SkippedUnmirrored, o.SkippedActive, o.SkippedRecent, o.Failed)
+	} else {
+		fmt.Fprintln(out, "Order pruning: disabled")
+	}
 	fmt.Fprintf(out, "%s tmp dirs (%d): %s\n", pruneVerb, len(rep.PrunedTmpDirs), joinOrNone(rep.PrunedTmpDirs))
 	fmt.Fprintf(out, "%s workspace slots: %d\n", evictVerb, rep.EvictedSlots)
 	apfsLine := rep.APFS.Action
@@ -280,6 +296,7 @@ func runHygieneStatus(ctx context.Context, out io.Writer, asJSON, system bool) e
 	fmt.Fprintf(out, "Compact after: %s  Prune tmp after: %s  Thin APFS: %t\n",
 		st.Config.CompactAfter, st.Config.PruneTmpAfter, st.Config.ThinAPFSSnapshots != nil && *st.Config.ThinAPFSSnapshots)
 	fmt.Fprintf(out, "Prune traces: %t  After: %s\n", st.Config.PruneTraces, st.Config.PruneTracesAfter)
+	fmt.Fprintf(out, "Prune mirrored orders: %t  After: %s\n", st.Config.PruneOrdersEnabled(), st.Config.PruneOrdersAfter)
 	fmt.Fprintf(out, "Last trace cleanup: pruned=%d bytes=%d kept=%v\n", st.State.Traces.Pruned, st.State.Traces.BytesFreed, st.State.Traces.Kept)
 	fmt.Fprintf(out, "Current free: %s (under pressure: %t)\n",
 		formatBytes(st.CurrentFreeBytes), st.UnderPressure)
@@ -291,8 +308,8 @@ func runHygieneStatus(ctx context.Context, out io.Writer, asJSON, system bool) e
 			formatBytes(st.State.FreeBytesBefore),
 			formatBytes(st.State.FreeBytesAfter),
 			formatBytes(uint64(max(st.State.BytesFreed, 0))))
-		fmt.Fprintf(out, "Last actions: compacted=%d  pruned_tmp=%d  evicted_slots=%d  apfs_thinned=%t\n",
-			st.State.CompactedRuns, st.State.PrunedTmpDirs, st.State.EvictedSlots, st.State.APFSThinned)
+		fmt.Fprintf(out, "Last actions: compacted=%d  pruned_tmp=%d  pruned_orders=%d (%s)  evicted_slots=%d  apfs_thinned=%t\n",
+			st.State.CompactedRuns, st.State.PrunedTmpDirs, st.State.PrunedOrders, formatBytes(uint64(max(st.State.PrunedOrderBytes, 0))), st.State.EvictedSlots, st.State.APFSThinned)
 		if st.State.LastError != "" {
 			fmt.Fprintf(out, "Last error: %s\n", st.State.LastError)
 		}
