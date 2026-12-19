@@ -38,7 +38,7 @@ SHARDS = {
     # Everything else, listed by top-level directory so a new top-level
     # directory fails `check` instead of being silently skipped.
     "internal-rest": {
-        "include": [".", "./internal/...", "./pkg/...", "./skills/..."],
+        "include": [".", "./internal/...", "./pkg/...", "./skills/...", "./spikes/longmemeval/adapter"],
         "exclude": [
             "./internal/intake/...",
             "./internal/secrets/...",
