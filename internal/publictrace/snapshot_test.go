@@ -347,3 +347,47 @@ func TestPublicV5PathScrubbing(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicV6PathScrubbing(t *testing.T) {
+	for _, tc := range []struct{ name, workdir, input, want string }{
+		{"Comma", "", `/home/alice,/Users/bob/private`, `~,~/private`},
+		{"Semicolon", "", `/home/alice;/Users/bob/private`, `~;~/private`},
+		{"Colon", "", `/home/alice:/Users/bob/private`, `~:~/private`},
+		{"Parentheses", "", `(/home/alice)`, `(~)`},
+		{"KnownDisplay", "/Users/Carol/work", `/Users/Carol Smith/project`, `~/project`},
+		{"KnownWindows", `C:\Users\carol\work`, `C:\Users\carol smith\project`, `~\project`},
+		{"HomeAsWorkdir", "/Users/carol", `"/Users/carol smith/project"`, `"~/project"`},
+		{"HomeAsWorkdirBare", "/Users/carol", `"/Users/carol smith"`, `"~"`},
+		{"HomeAsWorkdirRelative", "/Users/carol", `"/Users/carol/internal/foo.go"`, `"internal/foo.go"`},
+		{"NonHomeWorkdirExact", "/Users/carol/work", `"/Users/carol/work"`, `"~"`},
+		{"QuotedProse", "", `"/home/alice edited internal/foo/bar.go"`, `"~ edited internal/foo/bar.go"`},
+		{"QuotedProseThen", "", `"/home/alice then internal/foo/bar.go"`, `"~ then internal/foo/bar.go"`},
+		{"QuotedSpacedPath", "", `"/Users/carol smith/project"`, `"~/project"`},
+		{"QuotedSpacedBare", "", `"/Users/carol smith"`, `"~"`},
+		{"QuotedWindowsBare", "", `"C:\Users\carol smith"`, `"~"`},
+		{"QuotedAdjacent", "", `"/home/alice and /Users/bob/private"`, `"~ and ~/private"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The exact expected output proves both removal of private names
+			// and preservation of punctuation, prose, and relative paths.
+			const kept = "\ndiff --git a/home/app.go b/home/app.go\n--- a/users/model.go\n+++ b/internal/users/store.go\ninternal/foo/bar.go"
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: tc.workdir, Summary: tc.input + kept}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want+kept {
+				t.Fatalf("got %q; want %q", got, tc.want+kept)
+			}
+		})
+	}
+	for _, delimiter := range []string{",", ";", "(", ")", "[", "]", "{", "}", "|", "`"} {
+		t.Run("Delimiter"+delimiter, func(t *testing.T) {
+			for _, root := range []string{`/home/alice`, `/Users/Carol`, `C:\Users\carol`} {
+				input := root + delimiter + `/Users/bob/private`
+				if got, want := rewriteHomes(input), "~"+delimiter+"~/private"; got != want {
+					t.Fatalf("%q: got %q; want %q", input, got, want)
+				}
+			}
+		})
+	}
+}

@@ -88,27 +88,30 @@ type Options struct {
 // segment (such as the a/ and b/ prefixes in diffs).
 const pathStart = `(?m)(^[-+]?|(?i:file://)/?|[^A-Za-z0-9_.\\/-])`
 
-var home = regexp.MustCompile(pathStart + `((?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\\s"'<>:]+)`)
-var displayHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[A-Z][^/\\\s"'<>:]* [A-Z][^/\\\s"'<>:]*/`)
-var windowsHome = regexp.MustCompile(pathStart + `(?i:[A-Z]:\\+Users\\+)[^/\\\s"'<>:]+(?: [^/\\\s"'<>:]+)+\\`)
+var home = regexp.MustCompile(pathStart + `((?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\\s"'<>:,;()\[\]{}|\x60]+)`)
+var displayHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[A-Z][^/\\\s"'<>:,;()\[\]{}|\x60]* [A-Z][^/\\\s"'<>:,;()\[\]{}|\x60]*/`)
+var windowsHome = regexp.MustCompile(pathStart + `(?i:[A-Z]:\\+Users\\+)[^/\\\s"'<>:,;()\[\]{}|\x60]+(?: [^/\\\s"'<>:,;()\[\]{}|\x60]+)+\\`)
 var workdirHome = regexp.MustCompile(`^(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\]+`)
 var quotedHomes = []*regexp.Regexp{
-	regexp.MustCompile(`"(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\"\r\n]+`),
-	regexp.MustCompile(`'(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\'\r\n]+`),
+	regexp.MustCompile(`("(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\"\r\n,;()\[\]{}|\x60]+)([/\\"])`),
+	regexp.MustCompile(`('(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\'\r\n,;()\[\]{}|\x60]+)([/\\'])`),
 }
 
 var quotedDrive = regexp.MustCompile(`(?i)\s+[A-Z]:$`)
 
 func rewriteQuotedHomes(v string) string {
-	// Quotes make spaced usernames unambiguous, including a bare home.
 	for _, pattern := range quotedHomes {
 		v = pattern.ReplaceAllStringFunc(v, func(m string) string {
-			// A second absolute root makes this quoted text prose, not
-			// one spaced username. Let the ordinary matcher handle each path.
-			if strings.TrimRight(m, " \t") != m || quotedDrive.MatchString(m) {
+			parts := pattern.FindStringSubmatch(m)
+			name, end := parts[2], parts[3]
+			// A separator after prose is not an unambiguous spaced home.
+			// Bare quoted homes may contain arbitrary spaces; paths permit
+			// at most two name tokens, never a second absolute drive/root.
+			if strings.TrimSpace(name) != name || quotedDrive.MatchString(name) ||
+				((end == "/" || end == `\`) && len(strings.Fields(name)) > 2) {
 				return m
 			}
-			return m[:1] + "~"
+			return m[:1] + "~" + end
 		})
 	}
 	return v
@@ -275,7 +278,9 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 			if groupIndex == 0 {
 				paths = append(paths, pathReplacer(prefix, `[/\\]`, true))
 			}
-			if groupIndex == 0 {
+			// A bare home must wait for spaced-name matching; otherwise
+			// /Users/carol would split /Users/carol smith at the space.
+			if groupIndex == 0 && prefix != workdirHome.FindString(prefix) {
 				paths = append(paths, pathReplacer(prefix, `([^A-Za-z0-9_.-]|$)`, false))
 			} else {
 				homePaths = append(homePaths, pathReplacer(prefix, `([^A-Za-z0-9_.-]|$)`, false))
@@ -289,7 +294,10 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 		for _, replace := range paths {
 			v = replace(v)
 		}
+		// Match complete spaced names before shorter known-home fallbacks.
 		v = rewriteQuotedHomes(v)
+		v = windowsHome.ReplaceAllString(v, "${1}~\\")
+		v = displayHome.ReplaceAllString(v, "${1}~/")
 		for _, replace := range homePaths {
 			v = replace(v)
 		}
