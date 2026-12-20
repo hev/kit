@@ -103,7 +103,7 @@ var quotedHomes = func() []*regexp.Regexp {
 		{`(?i:/(?:Users|home)/)`, `/`},
 		{`(?i:[A-Z]:[\\/]+Users[\\/]+)`, `/\\`},
 	} {
-		patterns = append(patterns, regexp.MustCompile(pathStart+root.prefix+`([^/\\"'\r\n:,;()\[\]{}|\x60]+)([`+root.end+`]|$)`))
+		patterns = append(patterns, regexp.MustCompile(pathStart+root.prefix+`([^/\\"'\r\n:,;()\[\]{}|\x60]+)([`+root.end+`:;]|$)`))
 	}
 	return patterns
 }()
@@ -114,18 +114,40 @@ func rewriteQuotedHomes(v string) string {
 	return quotedStrings.ReplaceAllStringFunc(v, func(quoted string) string {
 		content := quoted[1 : len(quoted)-1]
 		for _, pattern := range quotedHomes {
-			content = pattern.ReplaceAllStringFunc(content, func(m string) string {
-				parts := pattern.FindStringSubmatch(m)
-				name, end := parts[2], parts[3]
-				// A separator after prose is not an unambiguous spaced home.
-				// Bare quoted homes may contain arbitrary spaces; paths permit
-				// at most two name tokens, never a second absolute drive/root.
-				if strings.TrimSpace(name) != name || quotedDrive.MatchString(name) ||
-					((end == "/" || end == `\`) && len(strings.Fields(name)) > 2) {
-					return m
+			var out strings.Builder
+			remaining := content
+			for {
+				match := pattern.FindStringSubmatchIndex(remaining)
+				if match == nil {
+					out.WriteString(remaining)
+					break
 				}
-				return parts[1] + "~" + end
-			})
+				name := remaining[match[4]:match[5]]
+				end := remaining[match[6]:match[7]]
+				// Rejected prose must not consume the next path's root.
+				if strings.TrimSpace(name) != name || quotedDrive.MatchString(name) ||
+					(end != "" && len(strings.Fields(name)) > 2) {
+					// Scrub the first single-token home now so a later
+					// Windows spaced-name pass cannot swallow the prose.
+					fallback := home.FindStringSubmatchIndex(remaining[match[0]:])
+					if fallback == nil || fallback[0] != 0 {
+						out.WriteString(remaining[:match[4]])
+						remaining = remaining[match[4]:]
+						continue
+					}
+					out.WriteString(remaining[:match[2]])
+					out.WriteString(remaining[match[2]:match[3]])
+					out.WriteString("~")
+					remaining = remaining[match[0]+fallback[1]:]
+					continue
+				}
+				out.WriteString(remaining[:match[2]])
+				out.WriteString(remaining[match[2]:match[3]])
+				out.WriteString("~")
+				// Keep the terminator available as the next path's boundary.
+				remaining = remaining[match[6]:]
+			}
+			content = out.String()
 		}
 		return quoted[:1] + content + quoted[len(quoted)-1:]
 	})
@@ -152,7 +174,14 @@ func pathReplacer(prefix, end string, relative bool) func(string) string {
 				return out.String()
 			}
 			out.WriteString(v[:match[2]])
-			out.WriteString(v[match[2]:match[3]])
+			boundary := v[match[2]:match[3]]
+			out.WriteString(boundary)
+			// Workdir stripping must not glue a file URL authority to the
+			// relative path, or the hostname will no longer be recognizable.
+			if relative && strings.HasPrefix(strings.ToLower(boundary), "file://") &&
+				len(boundary) > len("file://") && !strings.HasSuffix(boundary, "/") {
+				out.WriteString("/")
+			}
 			end := match[1]
 			if !relative {
 				out.WriteString("~")

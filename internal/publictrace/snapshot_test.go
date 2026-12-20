@@ -467,7 +467,7 @@ func TestPublicV9PathScrubbing(t *testing.T) {
 		{"FileURLWindows", `file://localhost/C:/Users/alice/project`, `file://localhost/~/project`},
 		{"FileURLEmpty", `file:///Users/alice/project`, `file://~/project`},
 		{"FileURLHost", `file://oven/Users/alice/project`, `file://[private host]~/project`},
-		{"FileURLWorkdir", `file://localhost/opt/private/include`, `file://localhostinclude`},
+		{"FileURLWorkdir", `file://localhost/opt/private/include`, `file://localhost/include`},
 		{"QuotedFileURL", `"file://localhost/Users/carol smith/project"`, `"file://localhost~/project"`},
 		{"QuotedAssignment", `"CFLAGS=-I/Users/carol smith/project"`, `"CFLAGS=-I~/project"`},
 		{"SingleQuotedAssignment", `'CFLAGS=-I/Users/carol smith/project'`, `'CFLAGS=-I~/project'`},
@@ -481,6 +481,34 @@ func TestPublicV9PathScrubbing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Exact output verifies privacy and preservation together.
 			const kept = "\ndiff --git a/Users/foo.go b/home/foo.go\nfoo-bar/Users/alice\ninternal/foo.go\noven/main.go"
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: "/opt/private", Host: "oven", Summary: tc.input + kept}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want+kept {
+				t.Fatalf("got %q; want %q", got, tc.want+kept)
+			}
+		})
+	}
+}
+
+func TestPublicV10PathScrubbing(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"MalformedQuotedHome", `"/home/ alice/file.go"`, `"/home/ alice/file.go"`},
+		{"AuthorityWorkdir", `file://oven/opt/private/main.go`, `file://[private host]/main.go`},
+		{"LocalAuthorityWorkdir", `file://localhost/opt/private/main.go`, `file://localhost/main.go`},
+		{"EmptyAuthorityWorkdir", `file:///opt/private/main.go`, `file://main.go`},
+		{"QuotedListFirst", `"PATH=/Users/carol smith:/home/bob/bin"`, `"PATH=~:~/bin"`},
+		{"SingleQuotedList", `'PATH=/Users/carol smith:/Users/dana jones/bin'`, `'PATH=~:~/bin'`},
+		{"QuotedListWindows", `"PATH=C:\Users\carol smith;C:\Users\bob\bin"`, `"PATH=~;~\bin"`},
+		{"QuotedListWindowsBare", `"PATH=C:\Users\carol smith;C:\Users\dana jones"`, `"PATH=~;~"`},
+		{"QuotedAdjacent", `"/home/alice and /Users/carol smith/project"`, `"~ and ~/project"`},
+		{"QuotedAdjacentWindows", `"C:\Users\alice and C:\Users\carol smith\project"`, `"~ and ~\project"`},
+		{"QuotedProse", `"/home/alice then internal/foo/bar.go"`, `"~ then internal/foo/bar.go"`},
+		{"QuotedAssignment", `"CFLAGS=-I/Users/carol smith/project"`, `"CFLAGS=-I~/project"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const kept = "\ndiff --git a/home/main.go b/home/main.go\n--- a/Users/foo.go\n+++ b/oven/main.go\ninternal/foo/bar.go\noven/main.go"
 			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: "/opt/private", Host: "oven", Summary: tc.input + kept}}}, Options{})
 			if err != nil {
 				t.Fatal(err)
