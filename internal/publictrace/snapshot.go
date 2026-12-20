@@ -103,7 +103,7 @@ var quotedHomes = func() []*regexp.Regexp {
 		{`(?i:/(?:Users|home)/)`, `/`},
 		{`(?i:[A-Z]:[\\/]+Users[\\/]+)`, `/\\`},
 	} {
-		patterns = append(patterns, regexp.MustCompile(pathStart+root.prefix+`([^/\\"'\r\n:,;()\[\]{}|\x60]+)([`+root.end+`:;,]|$)`))
+		patterns = append(patterns, regexp.MustCompile(pathStart+root.prefix+`([^/\\"'\r\n:,;()\[\]{}|\x60]+)([`+root.end+`:;,()\[\]{}|\x60]|$)`))
 	}
 	return patterns
 }()
@@ -284,7 +284,7 @@ func rewriteHost(v, host string, filePaths ...fileURLPath) string {
 }
 
 // URL path spans exclude list delimiters and query/fragment components.
-var fileURLs = regexp.MustCompile(`(?i)file://[^/\s"'<> ,;\)\]\}?#]+/[^\s"'<> ,;\)\]\}?#]*`)
+var fileURLs = regexp.MustCompile(`(?i)file://[^/\s"'<> ,;()\[\]{}|\x60?#]+/[^\s"'<> ,;()\[\]{}|\x60?#]*`)
 
 func isPathIdentifier(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("_.-", rune(c))

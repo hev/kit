@@ -577,3 +577,35 @@ func TestPublicV12PathScrubbing(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicV13PathScrubbing(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"PipeURLs", `file://oven/opt/private/main.go|file://oven/etc/oven/config`, `file://[private host]/main.go|file://[private host]/etc/[private host]/config`},
+		{"PipeRepoURLs", `file://oven/opt/private/oven/main.go|file://oven/etc/oven/config`, `file://[private host]/oven/main.go|file://[private host]/etc/[private host]/config`},
+		{"BacktickURLs", "file://oven/opt/private/oven/main.go`file://oven/etc/oven/config", "file://[private host]/oven/main.go`file://[private host]/etc/[private host]/config"},
+		{"OpenParenURLs", `file://oven/opt/private/oven/main.go(file://oven/etc/oven/config)`, `file://[private host]/oven/main.go(file://[private host]/etc/[private host]/config)`},
+		{"OpenBracketURLs", `file://oven/opt/private/oven/main.go[file://oven/etc/oven/config]`, `file://[private host]/oven/main.go[file://[private host]/etc/[private host]/config]`},
+		{"OpenBraceURLs", `file://oven/opt/private/oven/main.go{file://oven/etc/oven/config}`, `file://[private host]/oven/main.go{file://[private host]/etc/[private host]/config}`},
+		{"QuotedParen", `"(/Users/carol smith)"`, `"(~)"`},
+		{"QuotedBracketsWindows", `"[C:\Users\carol smith]"`, `"[~]"`},
+		{"QuotedBraces", `"{/Users/carol smith}"`, `"{~}"`},
+		{"QuotedPipe", `"/Users/carol smith|/Users/bob jones"`, `"~|~"`},
+		{"QuotedPipeWindows", `"C:\Users\carol smith|C:\Users\bob jones"`, `"~|~"`},
+		{"QuotedBacktick", "\"`/Users/carol smith`\"", "\"`~`\""},
+		{"QuotedBacktickWindows", "\"`C:\\Users\\carol smith`\"", "\"`~`\""},
+		{"QuotedParenWindows", `"(C:\Users\carol smith)"`, `"(~)"`},
+		{"QuotedBrackets", `"[/Users/carol smith]"`, `"[~]"`},
+		{"QuotedProse", `"(/home/alice edited internal/foo/bar.go)"`, `"(~ edited internal/foo/bar.go)"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const kept = "\ndiff --git a/home/main.go b/home/main.go\n--- a/Users/foo.go\n+++ b/oven/main.go\ninternal/foo/bar.go\noven/main.go"
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: "/opt/private", Host: "oven", Summary: tc.input + kept}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want+kept {
+				t.Fatalf("got %q; want %q", got, tc.want+kept)
+			}
+		})
+	}
+}
