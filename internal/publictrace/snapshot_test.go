@@ -322,3 +322,28 @@ func TestPublicV4PathScrubbing(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicV5PathScrubbing(t *testing.T) {
+	for _, tc := range []struct{ name, workdir, host, input, want string }{
+		{"DiffRemoval", "", "", "-/Users/alice/work/file.go", "-~/work/file.go"},
+		{"DiffAddition", "/Users/alice/work", "", "+/Users/alice/work/file.go", "+file.go"},
+		{"KnownHome", "/Users/carol/work", "", `"/Users/carol smith/project"`, `"~/project"`},
+		{"KnownHomeBare", "/Users/carol/work", "", `"/Users/carol smith"`, `"~"`},
+		{"KnownWorkdir", "/Users/carol/work", "", `"/Users/carol/work/file.go"`, `"file.go"`},
+		{"RepeatedWorkdir", "/opt/private", "", "/opt/private /opt/private", "~ ~"},
+		{"RepeatedWorkdirComma", "/opt/private", "", "/opt/private,/opt/private", "~,~"},
+		{"QuotedAdjacent", "", "", `"/home/alice and /Users/bob/private"`, `"~ and ~/private"`},
+		{"HostHome", "", "oven", "/home/oven/private oven", "~/private [private host]"},
+		{"DiffPreserved", "/opt/private", "", "--- a/file.go\n+++ b/file.go\n-a/internal/foo.go\n+b/internal/foo.go", "--- a/file.go\n+++ b/file.go\n-a/internal/foo.go\n+b/internal/foo.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: tc.workdir, Host: tc.host, Summary: tc.input}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want {
+				t.Fatalf("got %q; want %q", got, tc.want)
+			}
+		})
+	}
+}

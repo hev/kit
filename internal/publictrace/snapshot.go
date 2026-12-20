@@ -86,7 +86,7 @@ type Options struct {
 
 // Absolute paths may follow delimiters or file://, but never a repo path
 // segment (such as the a/ and b/ prefixes in diffs).
-const pathStart = `(^|(?i:file://)/?|[^A-Za-z0-9_.\\/-])`
+const pathStart = `(?m)(^[-+]?|(?i:file://)/?|[^A-Za-z0-9_.\\/-])`
 
 var home = regexp.MustCompile(pathStart + `((?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\\s"'<>:]+)`)
 var displayHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[A-Z][^/\\\s"'<>:]* [A-Z][^/\\\s"'<>:]*/`)
@@ -97,11 +97,25 @@ var quotedHomes = []*regexp.Regexp{
 	regexp.MustCompile(`'(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\'\r\n]+`),
 }
 
-func rewriteHomes(v string) string {
+var quotedDrive = regexp.MustCompile(`(?i)\s+[A-Z]:$`)
+
+func rewriteQuotedHomes(v string) string {
 	// Quotes make spaced usernames unambiguous, including a bare home.
 	for _, pattern := range quotedHomes {
-		v = pattern.ReplaceAllStringFunc(v, func(m string) string { return m[:1] + "~" })
+		v = pattern.ReplaceAllStringFunc(v, func(m string) string {
+			// A second absolute root makes this quoted text prose, not
+			// one spaced username. Let the ordinary matcher handle each path.
+			if strings.TrimRight(m, " \t") != m || quotedDrive.MatchString(m) {
+				return m
+			}
+			return m[:1] + "~"
+		})
 	}
+	return v
+}
+
+func rewriteHomes(v string) string {
+	v = rewriteQuotedHomes(v)
 	v = windowsHome.ReplaceAllString(v, "${1}~\\")
 	v = displayHome.ReplaceAllString(v, "${1}~/")
 	return home.ReplaceAllString(v, "${1}~")
@@ -112,13 +126,23 @@ func rewriteHomes(v string) string {
 func pathReplacer(prefix, end string, relative bool) func(string) string {
 	pattern := regexp.MustCompile(pathStart + regexp.QuoteMeta(prefix) + end)
 	return func(v string) string {
-		return pattern.ReplaceAllStringFunc(v, func(m string) string {
-			parts := pattern.FindStringSubmatch(m)
-			if relative {
-				return parts[1]
+		var out strings.Builder
+		for {
+			match := pattern.FindStringSubmatchIndex(v)
+			if match == nil {
+				out.WriteString(v)
+				return out.String()
 			}
-			return parts[1] + "~" + parts[2]
-		})
+			out.WriteString(v[:match[2]])
+			out.WriteString(v[match[2]:match[3]])
+			end := match[1]
+			if !relative {
+				out.WriteString("~")
+				// Leave the trailing delimiter available to the next match.
+				end = match[4]
+			}
+			v = v[end:]
+		}
 	}
 }
 
@@ -240,7 +264,7 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 			homes = append(homes, prefix)
 		}
 	}
-	var paths []func(string) string
+	var paths, homePaths []func(string) string
 	for groupIndex, group := range [][]string{workdirs, homes} {
 		sort.SliceStable(group, func(i, j int) bool { return len(group[i]) > len(group[j]) })
 		for _, dir := range group {
@@ -251,7 +275,11 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 			if groupIndex == 0 {
 				paths = append(paths, pathReplacer(prefix, `[/\\]`, true))
 			}
-			paths = append(paths, pathReplacer(prefix, `([^A-Za-z0-9_.-]|$)`, false))
+			if groupIndex == 0 {
+				paths = append(paths, pathReplacer(prefix, `([^A-Za-z0-9_.-]|$)`, false))
+			} else {
+				homePaths = append(homePaths, pathReplacer(prefix, `([^A-Za-z0-9_.-]|$)`, false))
+			}
 		}
 	}
 	clean := func(v string) string {
@@ -260,6 +288,14 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 		}
 		for _, replace := range paths {
 			v = replace(v)
+		}
+		v = rewriteQuotedHomes(v)
+		for _, replace := range homePaths {
+			v = replace(v)
+		}
+		v = rewriteHomes(v)
+		for _, p := range []string{"~/.hev", "~/.claude", "~/.codex"} {
+			v = strings.ReplaceAll(v, p, "~")
 		}
 		for _, in := range inputs {
 			for _, id := range []string{in.Row.SessionID} {
@@ -270,10 +306,6 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 			if in.Row.Host != "" {
 				v = regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(in.Row.Host)+`\b`).ReplaceAllString(v, "[private host]")
 			}
-		}
-		v = rewriteHomes(v)
-		for _, p := range []string{"~/.hev", "~/.claude", "~/.codex"} {
-			v = strings.ReplaceAll(v, p, "~")
 		}
 		v = privateNet.ReplaceAllString(v, "[private network]")
 		// Archived markers carry the private archive fingerprint. Re-salt the
