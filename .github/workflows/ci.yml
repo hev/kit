@@ -112,6 +112,9 @@ jobs:
           GOOS=windows GOARCH=amd64 go test -c -o "$RUNNER_TEMP/nativejob-windows-amd64.test.exe" ./pkg/nativejob
           GOOS=windows GOARCH=arm64 go test -c -o "$RUNNER_TEMP/nativejob-windows-arm64.test.exe" ./pkg/nativejob
 
+      - name: LongMemEval pilot safety checks (synthetic, offline)
+        run: python3 spikes/longmemeval/test_pilot.py
+
       - name: eval replay preservation checks
         run: python3 scripts/test-replay-eval-corpus.py
 

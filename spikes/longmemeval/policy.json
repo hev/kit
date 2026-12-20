@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "question-terms-or-v1",
+  "query": "First eight internal/grep.Terms(current question), each a singleton OR phrasing; one SearchPhrasings call; no expansion, tuning, retries or labels.",
+  "ranking": "Starter chunk score descending, timestamp descending, chunk ID ascending; retrieve all chunks, retain first ten distinct sessions in that order.",
+  "history": "All public history messages, role and session date retained; only role/content allowed; synthetic positional session IDs; trace.Chunks default 1200 runes/150 overlap then layer.RowOf then filearchive.Write.",
+  "baseline": "Ten newest session dates descending; ties by original history position descending.",
+  "sampling": "Minimum one per (question_type, _abs suffix) stratum, proportional remaining capacity using largest remainders and lexical tie break; SHA256(seed + colon + question_id) within strata; seed kit-longmemeval-v1; 50 of 500.",
+  "scoring": "Session evidence recall macro and micro and all-required hit@5 and @10 on answerable nonempty gold only; abstention separate; empty gold never success; no answer accuracy measured."
+}
