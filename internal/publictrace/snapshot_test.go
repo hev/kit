@@ -169,3 +169,33 @@ func TestPublicImageMarkersInAllStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicAdjacentHomesAndRelativePath(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"AdjacentHomesUnix", `/home/alice and /Users/bob/private`, `~ and ~/private`},
+		{"AdjacentHomesWindows", `C:\Users\alice and C:\Users\bob\private`, `~ and ~\private`},
+		{"RelativePath", `/home/alice then internal/foo/bar.go`, `~ then internal/foo/bar.go`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "private", Summary: tc.input}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want {
+				t.Fatalf("got %q; want %q", got, tc.want)
+			}
+		})
+	}
+}
+func TestPublicID(t *testing.T) {
+	s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "parent-private", Host: "s1", Summary: "ssh s1"}}, {Row: trace.SessionRow{SessionID: "child-private"}, ParentID: "parent-private"}}, Options{Kind: "tree"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Sessions[0].ID != "s1" || s.Sessions[1].ID != "s2" || s.Sessions[1].Parent != "s1" {
+		t.Fatalf("IDs corrupted: %+v", s.Sessions)
+	}
+	if strings.Contains(s.Sessions[0].Summary, "s1") {
+		t.Fatal("private hostname retained")
+	}
+}

@@ -5,14 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/hev/kit/internal/daemon"
+	"github.com/hev/kit/internal/filearchive"
 	"github.com/hev/kit/internal/layerenv"
 	"github.com/hev/kit/internal/publictrace"
 	"github.com/hev/kit/internal/trace"
+	"github.com/hev/kit/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -52,7 +56,13 @@ func newTracesPublishCmd() *cobra.Command {
 	var title, note, author, out, namespace string
 	c := &cobra.Command{Use: "publish <id...>", Short: "Publish a scrubbed public trace snapshot", Args: cobra.MinimumNArgs(1)}
 	c.RunE = func(cmd *cobra.Command, args []string) error {
-		store, e := traces(namespace)
+		var store traceStore
+		var e error
+		if dry {
+			store, e = publicTraceLocalArchive(namespace)
+		} else {
+			store, e = traces(namespace)
+		}
 		if e != nil {
 			return e
 		}
@@ -70,6 +80,9 @@ func newTracesPublishCmd() *cobra.Command {
 				}
 			}
 			if len(matches) == 0 {
+				if dry {
+					return fmt.Errorf("offline dry-run: no local trace matching %q", arg)
+				}
 				return fmt.Errorf("no trace matching %q", arg)
 			}
 			if len(matches) > 1 && !(tree && matches[0].TraceID == arg) {
@@ -349,4 +362,50 @@ func newTracesPublicCmd() *cobra.Command {
 	ls.Flags().BoolVar(&asJSON, "json", false, "Print JSON result")
 	c.AddCommand(ls)
 	return c
+}
+
+// publicTraceLocalArchive deliberately avoids opening a hosted target or resolving
+// its credentials. Dry runs use only the local archive, even on hosted installs.
+func publicTraceLocalArchive(namespace string) (traceStore, error) {
+	w, err := currentWorkspace()
+	if err != nil {
+		return nil, err
+	}
+	if w.IsolatedStorage() {
+		traces, _ := w.Namespaces()
+		if namespace != "" && namespace != traces {
+			return nil, fmt.Errorf("workspace boundary: namespace %q is outside workspace %q", namespace, w.Name)
+		}
+		dir := w.TraceSettings().ArchiveDir
+		if dir == "~" || strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, err
+			}
+			if dir == "~" {
+				dir = home
+			} else {
+				dir = filepath.Join(home, dir[2:])
+			}
+		}
+		if dir == "" {
+			dir = filepath.Join(w.Root(), "archive")
+		}
+		return filearchive.OpenLazy(dir, traces)
+	}
+	cfg, err := daemon.LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	if namespace == "" {
+		namespace = cfg.LayerNamespace
+	}
+	definitions, err := workspace.Read(workspace.ConfigPath())
+	if err != nil {
+		return nil, err
+	}
+	if err := definitions.CheckNamespace(w.Name, namespace); err != nil {
+		return nil, err
+	}
+	return filearchive.OpenLazy(filearchive.Root(cfg.ArchiveDir), namespace)
 }

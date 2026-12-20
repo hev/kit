@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -178,5 +179,37 @@ func TestPublicConfigAuthor(t *testing.T) {
 	_, _, a, e := publicTraceConfig()
 	if e != nil || a.Handle != "hev" {
 		t.Fatalf("config identity: %+v %v", a, e)
+	}
+}
+
+func TestPublicHostedDryRunOffline(t *testing.T) {
+	store, sources, home := statsFixture(t)
+	indexFixture(t, store, sources)
+	t.Setenv("HEV_ARCHIVE_DIR", filepath.Join(home, "archive"))
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); http.Error(w, "network forbidden", 500) }))
+	defer srv.Close()
+	t.Setenv("HEVLAYER_ENDPOINT", srv.URL)
+	t.Setenv("HEVLAYER_API_KEY", "test-hosted-key")
+	t.Setenv("HEV_KIT_SERVICE", srv.URL)
+	for _, id := range []string{"0b0b0b0b", "missing-local-session"} {
+		cmd := newTracesPublishCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{id, "--dry-run", "--json"})
+		err := cmd.Execute()
+		if id == "0b0b0b0b" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(buf.String(), `"sessions":1`) {
+				t.Fatal(buf.String())
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "offline dry-run: no local trace") {
+			t.Fatalf("offline error: %v", err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("dry run made %d HTTP requests", calls.Load())
 	}
 }
