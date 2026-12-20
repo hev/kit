@@ -419,3 +419,39 @@ func TestPublicV7PathScrubbing(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicV8PathScrubbing(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"QuotedFlag", `gcc "-I/Users/alice/include"`, `gcc "-I~/include"`},
+		{"SingleQuotedFlag", `gcc '-I/Users/alice/include'`, `gcc '-I~/include'`},
+		{"AssignedFlag", `CFLAGS="-I/Users/alice/include"`, `CFLAGS="-I~/include"`},
+		{"QuotedSpacedFlag", `"-I/Users/carol smith/project"`, `"-I~/project"`},
+		{"QuotedEscapedFlag", `"-I/Users/carol\ smith/project"`, `"-I~/project"`},
+		{"QuotedEscape", `"/Users/carol\ smith/project"`, `"~/project"`},
+		{"SingleQuotedEscape", `'/home/alice\ bob/file.go'`, `'~/file.go'`},
+		{"RootRelative", `oven/main.go`, `oven/main.go`},
+		{"WorkdirRelative", `/opt/private/oven/main.go`, `oven/main.go`},
+		{"QuotedRelative", `"oven/main.go"`, `"oven/main.go"`},
+		{"DiffRelative", "+oven/main.go\n-oven/main.go", "+oven/main.go\n-oven/main.go"},
+		{"RelativePrefixes", `a/oven/main.go internal/oven/main.go ./oven/main.go`, `a/oven/main.go internal/oven/main.go ./oven/main.go`},
+		{"HostURL", `https://oven/foo`, `https://[private host]/foo`},
+		{"HostAuthority", `//oven/foo`, `//[private host]/foo`},
+		{"HostAbsolute", `/oven/foo`, `/[private host]/foo`},
+		{"HostUser", `user@oven/foo`, `user@[private host]/foo`},
+		{"HostPort", `oven:8080/foo`, `[private host]:8080/foo`},
+		{"HostDNS", `oven.local`, `[private host].local`},
+		{"Network", `oven.tail123.ts.net`, `[private network]`},
+		{"Standalone", `ssh oven OVEN`, `ssh [private host] [private host]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const kept = "\ndiff --git a/home/main.go b/home/main.go\ninternal/foo.go"
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: "/opt/private", Host: "oven", Summary: tc.input + kept}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want+kept {
+				t.Fatalf("got %q; want %q", got, tc.want+kept)
+			}
+		})
+	}
+}

@@ -86,17 +86,25 @@ type Options struct {
 
 // Absolute paths may follow delimiters or file://, but never a repo path
 // segment (such as the a/ and b/ prefixes in diffs).
-const pathStart = `(?m)((?:^|[\t ])-[A-Za-z][A-Za-z-]*|^[-+]?|(?i:file://)/?|[^A-Za-z0-9_.\\/-])`
+const pathStart = `(?m)((?:^|[^A-Za-z0-9_.\\/-])-[A-Za-z][A-Za-z-]*|^[-+]?|(?i:file://)/?|[^A-Za-z0-9_.\\/-])`
 
 var home = regexp.MustCompile(pathStart + `((?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\\s"'<>:,;()\[\]{}|\x60]+)`)
 var escapedHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[^/\\\s"'<>:,;()\[\]{}|\x60]+(?:\\ [^/\\\s"'<>:,;()\[\]{}|\x60]+)+`)
 var displayHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[A-Z][^/\\\s"'<>:,;()\[\]{}|\x60]* [A-Z][^/\\\s"'<>:,;()\[\]{}|\x60]*/`)
 var windowsHome = regexp.MustCompile(pathStart + `(?i:[A-Z]:\\+Users\\+)[^/\\\s"'<>:,;()\[\]{}|\x60]+(?: [^/\\\s"'<>:,;()\[\]{}|\x60]+)+\\`)
 var workdirHome = regexp.MustCompile(`^(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\]+`)
-var quotedHomes = []*regexp.Regexp{
-	regexp.MustCompile(`("(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\"\r\n:,;()\[\]{}|\x60]+)([/\\"])`),
-	regexp.MustCompile(`('(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\'\r\n:,;()\[\]{}|\x60]+)([/\\'])`),
-}
+var quotedHomes = func() []*regexp.Regexp {
+	var patterns []*regexp.Regexp
+	for _, quote := range []string{`"`, "'"} {
+		for _, root := range []struct{ prefix, end string }{
+			{`(?i:/(?:Users|home)/)`, `/`},
+			{`(?i:[A-Z]:[\\/]+Users[\\/]+)`, `/\\`},
+		} {
+			patterns = append(patterns, regexp.MustCompile(`(`+quote+`(?:-[A-Za-z][A-Za-z-]*)?(?i:file://)?/?`+root.prefix+`)([^/\\`+quote+`\r\n:,;()\[\]{}|\x60]+)([`+root.end+quote+`])`))
+		}
+	}
+	return patterns
+}()
 
 var quotedDrive = regexp.MustCompile(`(?i)\s+[A-Z]:$`)
 
@@ -112,15 +120,20 @@ func rewriteQuotedHomes(v string) string {
 				((end == "/" || end == `\`) && len(strings.Fields(name)) > 2) {
 				return m
 			}
-			return m[:1] + "~" + end
+			prefix := parts[1]
+			flagEnd := 1
+			if len(prefix) > 1 && prefix[1] == '-' {
+				flagEnd = strings.IndexAny(prefix, "/\\")
+			}
+			return prefix[:flagEnd] + "~" + end
 		})
 	}
 	return v
 }
 
 func rewriteHomes(v string) string {
-	v = rewriteQuotedHomes(v)
 	v = escapedHome.ReplaceAllString(v, "${1}~")
+	v = rewriteQuotedHomes(v)
 	v = windowsHome.ReplaceAllString(v, "${1}~\\")
 	v = displayHome.ReplaceAllString(v, "${1}~/")
 	return home.ReplaceAllString(v, "${1}~")
@@ -159,16 +172,16 @@ func rewriteHost(v, host string) string {
 	last := 0
 	for _, match := range pattern.FindAllStringIndex(v, -1) {
 		start, end := match[0], match[1]
-		if start > 0 && end < len(v) && (v[start-1] == '/' || v[start-1] == '\\') &&
-			(v[end] == '/' || v[end] == '\\') {
-			// URL authorities and absolute paths remain private. A relative
-			// path starts with a repository segment before this slash.
-			tokenStart := start - 1
-			for tokenStart > 0 && strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./\\:-", rune(v[tokenStart-1])) {
+		if end+1 < len(v) && (v[end] == '/' || v[end] == '\\') &&
+			!strings.ContainsRune(" /\\\t\r\n\"'", rune(v[end+1])) {
+			// Inspect the entire token prefix, including URL/user delimiters.
+			tokenStart := start
+			for tokenStart > 0 && !strings.ContainsRune(" \t\r\n\"'([,=", rune(v[tokenStart-1])) {
 				tokenStart--
 			}
 			prefix := strings.TrimLeft(v[tokenStart:start], "+-")
-			if prefix != "" && prefix[0] != '/' && prefix[0] != '\\' && !strings.Contains(prefix, ":") {
+			if prefix == "" || ((prefix[0] != '/' && prefix[0] != '\\') &&
+				!strings.ContainsAny(prefix, ":@") && (strings.HasSuffix(prefix, "/") || strings.HasSuffix(prefix, `\`))) {
 				continue
 			}
 		}
@@ -326,8 +339,8 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 			v = replace(v)
 		}
 		// Match complete spaced names before shorter known-home fallbacks.
-		v = rewriteQuotedHomes(v)
 		v = escapedHome.ReplaceAllString(v, "${1}~")
+		v = rewriteQuotedHomes(v)
 		v = windowsHome.ReplaceAllString(v, "${1}~\\")
 		v = displayHome.ReplaceAllString(v, "${1}~/")
 		for _, replace := range homePaths {
