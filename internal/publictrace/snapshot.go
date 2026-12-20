@@ -103,14 +103,14 @@ var quotedHomes = func() []*regexp.Regexp {
 		{`(?i:/(?:Users|home)/)`, `/`},
 		{`(?i:[A-Z]:[\\/]+Users[\\/]+)`, `/\\`},
 	} {
-		patterns = append(patterns, regexp.MustCompile(pathStart+root.prefix+`([^/\\"'\r\n:,;()\[\]{}|\x60]+)([`+root.end+`:;]|$)`))
+		patterns = append(patterns, regexp.MustCompile(pathStart+root.prefix+`([^/\\"'\r\n:,;()\[\]{}|\x60]+)([`+root.end+`:;,]|$)`))
 	}
 	return patterns
 }()
 
 var quotedDrive = regexp.MustCompile(`(?i)\s+[A-Z]:$`)
 
-func rewriteQuotedHomes(v string) string {
+func rewriteQuotedHomes(v string, knownHomes ...string) string {
 	return quotedStrings.ReplaceAllStringFunc(v, func(quoted string) string {
 		content := quoted[1 : len(quoted)-1]
 		for _, pattern := range quotedHomes {
@@ -122,11 +122,21 @@ func rewriteQuotedHomes(v string) string {
 					out.WriteString(remaining)
 					break
 				}
+				// Known homes are exact private input, so they may contain
+				// more words than the heuristic quoted-name limit.
+				rootAndName := remaining[match[3]:match[5]]
+				known := false
+				for _, prefix := range knownHomes {
+					if rootAndName == prefix {
+						known = true
+						break
+					}
+				}
 				name := remaining[match[4]:match[5]]
 				end := remaining[match[6]:match[7]]
 				// Rejected prose must not consume the next path's root.
 				if strings.TrimSpace(name) != name || quotedDrive.MatchString(name) ||
-					(end != "" && len(strings.Fields(name)) > 2) {
+					(end != "" && len(strings.Fields(name)) > 2 && !known) {
 					// Scrub the first single-token home now so a later
 					// Windows spaced-name pass cannot swallow the prose.
 					fallback := home.FindStringSubmatchIndex(remaining[match[0]:])
@@ -195,12 +205,45 @@ func pathReplacer(prefix, end string, relative bool) func(string) string {
 
 // A host-like directory in a relative path is repository content. Other
 // word-bounded occurrences, including DNS names and host:port, are private.
-func rewriteHost(v, host string) string {
+type fileURLPath struct {
+	url      string
+	relative bool
+}
+
+func rewriteHost(v, host string, filePaths ...fileURLPath) string {
+	var repoRanges [][2]int
+	// Count occurrences, including absolute URLs, so a normalized relative
+	// URL cannot grant an identical absolute URL an exemption.
+	offsets := map[string]int{}
+	for _, path := range filePaths {
+		url := path.url
+		offset := offsets[url]
+		at := strings.Index(v[offset:], url)
+		if at < 0 {
+			continue
+		}
+		at += offset
+		offsets[url] = at + len(url)
+		if path.relative {
+			pathStart := strings.IndexByte(url[len("file://"):], '/') + len("file://") + 1
+			repoRanges = append(repoRanges, [2]int{at + pathStart, at + len(url)})
+		}
+	}
 	pattern := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(host) + `\b`)
 	var out strings.Builder
 	last := 0
 	for _, match := range pattern.FindAllStringIndex(v, -1) {
 		start, end := match[0], match[1]
+		repoPath := false
+		for _, span := range repoRanges {
+			if start >= span[0] && end <= span[1] {
+				repoPath = true
+				break
+			}
+		}
+		if repoPath {
+			continue
+		}
 		if end+1 < len(v) && (v[end] == '/' || v[end] == '\\') &&
 			!strings.ContainsRune(" /\\\t\r\n\"'", rune(v[end+1])) {
 			// Inspect the entire token prefix, including URL/user delimiters.
@@ -360,16 +403,32 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 			}
 		}
 	}
+	fileURLs := regexp.MustCompile(`(?i)file://[^/\s"'<>]+/[^\s"'<>]*`)
 	clean := func(v string) string {
 		if !s.Redaction.ImagesIncluded {
 			v = imageMarker.ReplaceAllString(v, "[image omitted]")
+		}
+		// Record which file URL paths become repository-relative. Only
+		// those paths may retain directory names that equal a private host.
+		var filePaths []fileURLPath
+		for _, url := range fileURLs.FindAllString(v, -1) {
+			slash := strings.IndexByte(url[len("file://"):], '/') + len("file://")
+			path := fileURLPath{url: url}
+			for _, dir := range workdirs {
+				prefix := strings.TrimRight(dir, "/\\")
+				if prefix != "" && strings.HasPrefix(url[slash:], prefix+"/") {
+					path = fileURLPath{url: url[:slash] + "/" + url[slash+len(prefix)+1:], relative: true}
+					break
+				}
+			}
+			filePaths = append(filePaths, path)
 		}
 		for _, replace := range paths {
 			v = replace(v)
 		}
 		// Match complete spaced names before shorter known-home fallbacks.
 		v = escapedHome.ReplaceAllString(v, "${1}~")
-		v = rewriteQuotedHomes(v)
+		v = rewriteQuotedHomes(v, homes...)
 		v = windowsHome.ReplaceAllString(v, "${1}~\\")
 		v = displayHome.ReplaceAllString(v, "${1}~/")
 		for _, replace := range homePaths {
@@ -387,7 +446,7 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 				}
 			}
 			if in.Row.Host != "" {
-				v = rewriteHost(v, in.Row.Host)
+				v = rewriteHost(v, in.Row.Host, filePaths...)
 			}
 		}
 		// Archived markers carry the private archive fingerprint. Re-salt the

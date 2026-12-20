@@ -519,3 +519,35 @@ func TestPublicV10PathScrubbing(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicV11PathScrubbing(t *testing.T) {
+	for _, tc := range []struct{ name, workdir, input, want string }{
+		{"KnownMulti", "/Users/mary ann smith/work", `"/Users/mary ann smith/project"`, `"~/project"`},
+		{"KnownMultiWindows", `C:\Users\mary ann smith\work`, `"C:\Users\mary ann smith\project"`, `"~\project"`},
+		{"ShortKnown", "/Users/carol/work", `"/Users/carol smith/project"`, `"~/project"`},
+		{"CommaList", "/opt/private", `"/Users/carol smith,/home/bob/bin"`, `"~,~/bin"`},
+		{"CommaListWindows", "/opt/private", `"C:\Users\carol smith,C:\Users\bob\bin"`, `"~,~\bin"`},
+		{"FileRepoHost", "/opt/private", `file://oven/opt/private/oven/main.go`, `file://[private host]/oven/main.go`},
+		{"FileWorkdir", "/opt/private", `file://oven/opt/private/main.go`, `file://[private host]/main.go`},
+		{"FileLocalRepoHost", "/opt/private", `file://localhost/opt/private/oven/main.go`, `file://localhost/oven/main.go`},
+		{"FileAbsoluteHost", "/opt/private", `file://oven/etc/oven/config`, `file://[private host]/etc/[private host]/config`},
+		{"QuotedProse", "/opt/private", `"/home/alice then internal/foo/bar.go"`, `"~ then internal/foo/bar.go"`},
+		{"QuotedList", "/opt/private", `"PATH=/Users/carol smith:/home/bob/bin"`, `"PATH=~:~/bin"`},
+		{"QuotedAdjacent", "/opt/private", `"/home/alice and /Users/carol smith/project"`, `"~ and ~/project"`},
+		{"QuotedMixedPaths", "/opt/private", `"file://oven/opt/private/oven/main.go /Users/carol smith/project"`, `"file://[private host]/oven/main.go ~/project"`},
+		{"IdenticalURLs", "/opt/private", `file://oven/opt/private/oven/main.go file://oven/oven/main.go`, `file://[private host]/oven/main.go file://[private host]/[private host]/main.go`},
+		{"IdenticalURLsReverse", "/opt/private", `file://oven/oven/main.go file://oven/opt/private/oven/main.go`, `file://[private host]/[private host]/main.go file://[private host]/oven/main.go`},
+		{"MixedURLs", "/opt/private", `file://oven/opt/private/oven/main.go file://oven/etc/oven/config`, `file://[private host]/oven/main.go file://[private host]/etc/[private host]/config`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const kept = "\ndiff --git a/home/main.go b/home/main.go\n--- a/Users/foo.go\n+++ b/oven/main.go\ninternal/foo/bar.go\noven/main.go"
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: tc.workdir, Host: "oven", Summary: tc.input + kept}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want+kept {
+				t.Fatalf("got %q; want %q", got, tc.want+kept)
+			}
+		})
+	}
+}
