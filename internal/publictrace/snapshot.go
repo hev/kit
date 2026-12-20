@@ -84,25 +84,42 @@ type Options struct {
 	IncludeContext, IncludeImages bool
 }
 
-// Match homes only at absolute-path boundaries. Spaced usernames must end at
-// a separator; prose continuations are handled separately in rewriteHome.
-var home = regexp.MustCompile(`(^|[^A-Za-z0-9_.\\/-])((?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\\s"'<>:]+)((?: [^/\\\s"'<>:]+)+[/\\])?`)
-var workdirHome = regexp.MustCompile(`^(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\]+`)
+// Absolute paths may follow delimiters or file://, but never a repo path
+// segment (such as the a/ and b/ prefixes in diffs).
+const pathStart = `(^|(?i:file://)/?|[^A-Za-z0-9_.\\/-])`
 
-func rewriteHome(path string) string {
-	parts := home.FindStringSubmatch(path)
-	continuation := parts[4]
-	if continuation != "" {
-		// A separator after ordinary prose belongs to a later path, not the home.
-		for _, word := range strings.Fields(strings.TrimRight(continuation, "/\\")) {
-			switch strings.ToLower(word) {
-			case "and", "or", "then", "in", "to", "for", "with", "from", "into", "at", "on", "of", "by", "is", "was", "are", "be", "as", "if", "vs", "via", "the", "a", "an":
-				return parts[1] + "~" + continuation
-			}
-		}
-		return parts[1] + "~" + continuation[len(continuation)-1:]
+var home = regexp.MustCompile(pathStart + `((?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\\s"'<>:]+)`)
+var displayHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[A-Z][^/\\\s"'<>:]* [A-Z][^/\\\s"'<>:]*/`)
+var windowsHome = regexp.MustCompile(pathStart + `(?i:[A-Z]:\\+Users\\+)[^/\\\s"'<>:]+(?: [^/\\\s"'<>:]+)+\\`)
+var workdirHome = regexp.MustCompile(`^(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\]+`)
+var quotedHomes = []*regexp.Regexp{
+	regexp.MustCompile(`"(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\"\r\n]+`),
+	regexp.MustCompile(`'(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\'\r\n]+`),
+}
+
+func rewriteHomes(v string) string {
+	// Quotes make spaced usernames unambiguous, including a bare home.
+	for _, pattern := range quotedHomes {
+		v = pattern.ReplaceAllStringFunc(v, func(m string) string { return m[:1] + "~" })
 	}
-	return parts[1] + "~"
+	v = windowsHome.ReplaceAllString(v, "${1}~\\")
+	v = displayHome.ReplaceAllString(v, "${1}~/")
+	return home.ReplaceAllString(v, "${1}~")
+}
+
+// Preserve both surrounding delimiters. Prefixes are replaced longest-first
+// so nested workdirs resolve to the most specific repo-relative path.
+func pathReplacer(prefix, end string, relative bool) func(string) string {
+	pattern := regexp.MustCompile(pathStart + regexp.QuoteMeta(prefix) + end)
+	return func(v string) string {
+		return pattern.ReplaceAllStringFunc(v, func(m string) string {
+			parts := pattern.FindStringSubmatch(m)
+			if relative {
+				return parts[1]
+			}
+			return parts[1] + "~" + parts[2]
+		})
+	}
 }
 
 var privateNet = regexp.MustCompile(`(?i)\b(?:100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}|[a-z0-9_.-]+\.ts\.net)\b`)
@@ -211,28 +228,40 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 	if err = json.Unmarshal(data, &detached); err != nil {
 		return nil, err
 	}
+	var workdirs, homes []string
+	for _, in := range inputs {
+		workdirs = append(workdirs, in.Row.Workdir)
+		for _, turn := range in.Turns {
+			workdirs = append(workdirs, turn.Workdir)
+		}
+	}
+	for _, dir := range workdirs {
+		if prefix := workdirHome.FindString(dir); prefix != "" {
+			homes = append(homes, prefix)
+		}
+	}
+	var paths []func(string) string
+	for groupIndex, group := range [][]string{workdirs, homes} {
+		sort.SliceStable(group, func(i, j int) bool { return len(group[i]) > len(group[j]) })
+		for _, dir := range group {
+			prefix := strings.TrimRight(dir, "/\\")
+			if prefix == "" {
+				continue
+			}
+			if groupIndex == 0 {
+				paths = append(paths, pathReplacer(prefix, `[/\\]`, true))
+			}
+			paths = append(paths, pathReplacer(prefix, `([^A-Za-z0-9_.-]|$)`, false))
+		}
+	}
 	clean := func(v string) string {
 		if !s.Redaction.ImagesIncluded {
 			v = imageMarker.ReplaceAllString(v, "[image omitted]")
 		}
+		for _, replace := range paths {
+			v = replace(v)
+		}
 		for _, in := range inputs {
-			workdirs := []string{in.Row.Workdir}
-			for _, t := range in.Turns {
-				workdirs = append(workdirs, t.Workdir)
-			}
-			for _, workdir := range workdirs {
-				if w := strings.TrimRight(workdir, "/\\"); w != "" {
-					v = strings.ReplaceAll(v, w+"/", "")
-					v = strings.ReplaceAll(v, w+`\`, "")
-					v = strings.ReplaceAll(v, w, "~")
-				}
-				// Literal archive home prefixes cover arbitrary multi-word names,
-				// even those indistinguishable from prose without workdir evidence.
-				if prefix := workdirHome.FindString(workdir); prefix != "" {
-					pattern := regexp.MustCompile(`(^|[^A-Za-z0-9_.\\/-])` + regexp.QuoteMeta(prefix) + `([/\\]|$)`)
-					v = pattern.ReplaceAllString(v, "${1}~${2}")
-				}
-			}
 			for _, id := range []string{in.Row.SessionID} {
 				if len(id) >= 8 {
 					v = strings.ReplaceAll(v, id, "[private]")
@@ -242,7 +271,7 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 				v = regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(in.Row.Host)+`\b`).ReplaceAllString(v, "[private host]")
 			}
 		}
-		v = home.ReplaceAllStringFunc(v, rewriteHome)
+		v = rewriteHomes(v)
 		for _, p := range []string{"~/.hev", "~/.claude", "~/.codex"} {
 			v = strings.ReplaceAll(v, p, "~")
 		}

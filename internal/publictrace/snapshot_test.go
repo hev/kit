@@ -215,7 +215,7 @@ func TestPublicHomeBoundaries(t *testing.T) {
 		{"('/home/alice/repo') [\"/Users/bob/repo\"] =/home/carol/repo", "('~/repo') [\"~/repo\"] =~/repo"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
-			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Summary: tc.input}}}, Options{})
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Summary: tc.input, Workdir: "/Users/carol smith/work"}, Turns: []trace.Turn{{Workdir: "/home/carol smith/work"}}}}, Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -279,5 +279,46 @@ func TestPublicSchemaFieldsPreserved(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPublicV4PathScrubbing(t *testing.T) {
+	for _, tc := range []struct{ name, workdir, input, want string }{
+		{"FileUsers", "", "file:///Users/alice/repo/main.go", "file://~/repo/main.go"},
+		{"FileHome", "", "FILE:///home/bob/work/a.go", "FILE://~/work/a.go"},
+		{"FileWindows", "", "file:///C:/Users/carol/app.go", "file:///~/app.go"},
+		{"QuotedUsers", "", `"/Users/carol smith"`, `"~"`},
+		{"QuotedHome", "", `'/home/alice smith'`, `'~'`},
+		{"QuotedWindows", "", `"C:\Users\carol smith"`, `"~"`},
+		{"QuotedPath", "", `"/Users/carol smith/project"`, `"~/project"`},
+		{"Edited", "", `/home/alice edited internal/foo/bar.go`, `~ edited internal/foo/bar.go`},
+		{"Opened", "", `/Users/alice opened cmd/hev/main.go`, `~ opened cmd/hev/main.go`},
+		{"Touched", "", `/home/alice touched pkg/x/y.go`, `~ touched pkg/x/y.go`},
+		{"Adjacent", "", `/home/alice and /Users/bob/private`, `~ and ~/private`},
+		{"ExactHome", "/Users/carol smith/work", `/Users/carol smith/project`, `~/project`},
+		{"ExactQuoted", "/Users/carol smith/work", `"/Users/carol smith"`, `"~"`},
+		{"ExactFileHome", "/Users/carol smith/work", `file:///Users/carol smith/project`, `file://~/project`},
+		{"ExactFileWorkdir", "/Users/carol smith/work", `file:///Users/carol smith/work/internal/foo.go`, `file://internal/foo.go`},
+		{"WorkdirSibling", "/repo", `/repository/main.go /repo/main.go /repo`, `/repository/main.go main.go ~`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: tc.workdir, Summary: tc.input}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want {
+				t.Fatalf("got %q; want %q", got, tc.want)
+			}
+		})
+	}
+	for _, workdir := range []string{"/repo", "/home/alice/repo"} {
+		diff := "diff --git a" + workdir + "/internal/foo.go b" + workdir + "/internal/foo.go\n--- a" + workdir + "/internal/foo.go\n+++ b" + workdir + "/internal/foo.go\n--- a/users/model.go\n+++ b/internal/users/store.go\nsrc/home/index.ts\ndiff --git a/home/app.go b/home/app.go"
+		s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: workdir, Summary: diff + "\n" + workdir + "/internal/foo.go"}}}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := s.Sessions[0].Summary, diff+"\ninternal/foo.go"; got != want {
+			t.Fatalf("workdir %q: got %q; want %q", workdir, got, want)
+		}
 	}
 }
