@@ -1,0 +1,87 @@
+package publictrace
+
+import (
+	"encoding/json"
+	"github.com/hev/kit/internal/trace"
+	"strings"
+	"testing"
+)
+
+func TestPublicSnapshotTwoSided(t *testing.T) {
+	secret := "sk-abcdefghijklmnopqrstuvwxyz123456"
+	text := strings.Join([]string{secret, "hk_abcdefghijklmnopqrstuvwxyz123456", "tpuf_abcdefghijklmnopqrstuvwxyz123456", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature", "-----BEGIN PRIVATE KEY-----\nprivate material\n-----END PRIVATE KEY-----", "Authorization: Bearer secret-header\n", `TOKEN=Q8pR4tY6uI2oP9aS7dF3gH5jK1lZ0xC`, "/Users/alice/workspace/foo/bar.go", "/home/bob/private", `C:\Users\carol\private`, "oven", "100.88.1.2", "oven.tail123.ts.net", "[image image/png host=private-image bytes=abc]", "internal/foo/bar.go\n```diff\n-old\n+new\n```"}, "\n")
+	code := 7
+	in := []Input{{Row: trace.SessionRow{SessionID: "private-uuid", Host: "oven", Workdir: "/Users/alice/workspace/foo", InputTokens: 12, OutputTokens: 4, Summary: secret}, Turns: []trace.Turn{{Seq: 1, Role: "assistant", Workdir: "/Users/alice/workspace/foo", Blocks: []trace.Block{{Type: "tool_result", Text: text, ToolName: "exec_command", ExitCode: &code, Images: trace.Images{{SHA256: "image-hash"}}}}}}}}
+	a, e := Build(in, Options{Title: secret, Note: secret, Author: Author{"hev", "Adam"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := Build(in, Options{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, _ := json.Marshal(a)
+	output := string(raw)
+	for _, bad := range []string{secret, "hk_abcdefghijklmnopqrstuvwxyz", "tpuf_abcdefghijklmnopqrstuvwxyz", "eyJhbGci", "private material", "secret-header", "Q8pR4tY", "/Users/alice", "/home/bob", `carol`, "100.88.1.2", "oven.tail123.ts.net", "private-image", "image-hash", "private-uuid", "private-host", "oven", `"host":`, `"source_path":`, `"workdir":`, `"instance":`, `"start_context":`} {
+		if strings.Contains(output, bad) {
+			t.Errorf("leaked %q: %s", bad, output)
+		}
+	}
+	for _, kept := range []string{"internal/foo/bar.go", "-old", "+new", "exec_command", `"exit_code":7`, `"input_tokens":12`, `"handle":"hev"`, "bar.go", "[image omitted]"} {
+		if !strings.Contains(output, kept) {
+			t.Errorf("lost %q", kept)
+		}
+	}
+	if a.Sessions[0].Turns[0].Blocks[0].Text == b.Sessions[0].Turns[0].Blocks[0].Text {
+		t.Fatal("correlated snapshots")
+	}
+	if in[0].Turns[0].Blocks[0].Text != text {
+		t.Fatal("mutated archive")
+	}
+}
+func TestPublicAssembly(t *testing.T) {
+	inputs := []Input{{Row: trace.SessionRow{SessionID: "child"}, ParentID: "parent"}, {Row: trace.SessionRow{SessionID: "parent"}}}
+	s, e := Build(inputs, Options{Kind: "tree", Author: Author{Handle: "hevbot"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if s.Sessions[0].ID != "s1" || s.Sessions[1].Parent != "s1" || s.Author.Handle != "hevbot" {
+		t.Fatalf("bad tree: %+v", s)
+	}
+	inputs[1].ParentID = "child"
+	if _, e = Build(inputs, Options{}); e == nil {
+		t.Fatal("accepted cycle")
+	}
+}
+func TestPublicPrivateFingerprints(t *testing.T) {
+	in := []Input{{Row: trace.SessionRow{SessionID: "a", Summary: "[REDACTED:sk-token#0123456789abcdef]"}}}
+	a, _ := Build(in, Options{})
+	b, _ := Build(in, Options{})
+	if strings.Contains(a.Sessions[0].Summary, "0123456789abcdef") || a.Sessions[0].Summary == b.Sessions[0].Summary {
+		t.Fatal("private fingerprint retained")
+	}
+}
+func TestPublicOptIns(t *testing.T) {
+	in := []Input{{Row: trace.SessionRow{SessionID: "a", StartContext: &trace.StartContext{Source: "/home/bob/sk-abcdefghijklmnopqrstuvwxyz123456"}}, Turns: []trace.Turn{{Blocks: []trace.Block{{Text: "[image metadata]", Images: trace.Images{{Type: "image/png"}}}}}}}}
+	s, e := Build(in, Options{IncludeImages: true, IncludeContext: true})
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, _ := json.Marshal(s)
+	if strings.Contains(string(raw), "/home/bob") || strings.Contains(string(raw), "sk-abcdefghijklmnopqrstuvwxyz") {
+		t.Fatal("context leaked")
+	}
+	if !strings.Contains(string(raw), `"start_context"`) {
+		t.Fatal("context missing")
+	}
+	if len(s.Sessions[0].Turns[0].Blocks[0].Images) != 1 || !s.Redaction.StartContextIncluded {
+		t.Fatal("opt-in lost")
+	}
+}
+func TestAuthorHandle(t *testing.T) {
+	for in, want := range map[string]string{"Adam": "hev", "hev": "hev", "hevbot agent": "hevbot", "Some Person": "some-person"} {
+		if got := AuthorHandle(in); got != want {
+			t.Errorf("%s: %s", in, got)
+		}
+	}
+}

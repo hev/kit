@@ -44,6 +44,7 @@ func addDirectSurface() {
 		}
 		traces.AddCommand(src)
 	}
+	traces.AddCommand(newTracesPublishCmd(), newTracesUnpublishCmd(), newTracesPublicCmd())
 	traces.AddCommand(traceImagesCmd)
 	traces.AddCommand(newTracesStatsCmd(defaultStatsRuntime()))
 	traces.AddCommand(newTracesBackfillCmd())
