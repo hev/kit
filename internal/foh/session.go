@@ -123,7 +123,7 @@ const maxSecrets = 64
 
 // addSecret appends v once, keeping the newest maxSecrets values.
 func addSecret(list []string, v string) []string {
-	if len(v) < 4 || slices.Contains(list, v) {
+	if v == "" || slices.Contains(list, v) {
 		return list
 	}
 	list = append(list, v)

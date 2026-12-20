@@ -2,6 +2,7 @@ package foh
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -112,6 +113,19 @@ func contextLabel(pct float64) string {
 func modelCatalogLoader(provider Provider, model string) func(context.Context) ([]GatewayModel, error) {
 	return func(ctx context.Context) ([]GatewayModel, error) {
 		switch p := provider.(type) {
+		case *LocalClient:
+			return p.Models(ctx)
+		case *providerRouter:
+			local, localErr := p.local.Models(ctx)
+			hostedModel := model
+			if strings.HasPrefix(model, LocalModelPrefix) {
+				hostedModel = p.hostedSelection()
+			}
+			hosted, hostedErr := modelCatalogLoader(p.hosted, hostedModel)(ctx)
+			if len(local)+len(hosted) > 0 {
+				return append(hosted, local...), nil
+			}
+			return nil, errors.Join(localErr, hostedErr)
 		case *Client:
 			return p.Models(ctx)
 		case *scopedInference:

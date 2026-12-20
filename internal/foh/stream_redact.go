@@ -116,7 +116,7 @@ func (r *streamRedactor) write(chunk string, final bool) string {
 
 func (r *streamRedactor) token(s string, final bool) (n int, body func(byte) bool, wait bool) {
 	// The authenticated key must be hidden even when embedded in another word.
-	if len(r.key) >= 4 && s[0] == r.key[0] {
+	if len(r.key) > 0 && s[0] == r.key[0] {
 		if strings.HasPrefix(s, r.key) {
 			r.field = noField
 			// Match through any continuation of the same credential.

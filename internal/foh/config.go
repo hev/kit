@@ -37,13 +37,15 @@ var DefaultDocsURL = "https://hevkit.com/docs"
 
 // Config is the optional [foh] table in ~/.hev/config.toml.
 type Config struct {
-	Model        string     `toml:"model"`
-	Effort       string     `toml:"effort"`
-	BaseURL      string     `toml:"base_url"`
-	APIKeyRef    string     `toml:"api_key_ref"`
-	SystemPrompt string     `toml:"system_prompt"`
-	DocsURL      string     `toml:"docs_url"`
-	KeyScopes    []KeyScope `toml:"key_scopes"`
+	Model           string      `toml:"model"`
+	Effort          string      `toml:"effort"`
+	BaseURL         string      `toml:"base_url"`
+	APIKeyRef       string      `toml:"api_key_ref"`
+	SystemPrompt    string      `toml:"system_prompt"`
+	DocsURL         string      `toml:"docs_url"`
+	KeyScopes       []KeyScope  `toml:"key_scopes"`
+	Local           LocalConfig `toml:"local"`
+	localConfigured bool
 	// Kit is the optional top-level [kit] sign-in table loaded alongside [foh].
 	Kit KitConfig `toml:"-"`
 }
@@ -86,6 +88,9 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, errors.New("could not read hev kit configuration")
 	}
 	for _, key := range md.Undecoded() {
+		if len(key) > 2 && key[0] == "foh" && key[1] == "local" {
+			return Config{}, fmt.Errorf("unknown field %q in [foh.local]", Scrub(key[2], file.Kit.Key, os.Getenv("HEV_FOH_LOCAL_API_KEY")))
+		}
 		if len(key) > 2 && key[0] == "foh" && key[1] == "key_scopes" {
 			return Config{}, fmt.Errorf("unknown field %q in [[foh.key_scopes]]", Scrub(key[2], file.Kit.Key))
 		}
@@ -96,6 +101,10 @@ func LoadConfig(path string) (Config, error) {
 	}
 	cfg := file.FOH
 	cfg.Kit = file.Kit
+	cfg.localConfigured = md.IsDefined("foh", "local")
+	if err := cfg.validateLocal(); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
@@ -173,7 +182,7 @@ func validateClientTarget(baseURL, key string) error {
 
 var (
 	gatewayAliasPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$`)
-	errChatModel        = errors.New("unsupported hev kit model: use a model alias, such as hev-core")
+	errChatModel        = errors.New("unsupported hev kit model: use a gateway alias such as hev-core, or local/<model>")
 )
 
 // The gateway owns the alias catalog. Limit user selections to plain alias
@@ -196,11 +205,33 @@ func validateEffort(effort string) error {
 // ResolveModel validates startup selection, including explicit credential scopes.
 func (c Config) ResolveModel(flag string) (string, error) {
 	model := DefaultModel
+	explicit := false
 	for _, candidate := range []string{flag, os.Getenv("HEV_FOH_MODEL"), c.Model} {
+		if strings.HasPrefix(strings.TrimSpace(candidate), LocalModelPrefix) && candidate != strings.TrimSpace(candidate) {
+			return "", errChatModel
+		}
 		if candidate = strings.TrimSpace(candidate); candidate != "" {
 			model = candidate
+			explicit = true
 			break
 		}
+	}
+	if strings.HasPrefix(model, LocalModelPrefix) {
+		if !validLocalModel(model) || Scrub(model, os.Getenv("HEV_FOH_LOCAL_API_KEY")) != model {
+			return "", errChatModel
+		}
+		return model, nil
+	}
+	if !explicit && c.localEnabled() && !c.hostedConfigured() {
+		local, err := c.localClient(context.Background())
+		if err != nil {
+			return "", err
+		}
+		models, err := local.Models(context.Background())
+		if err != nil {
+			return "", err
+		}
+		return models[0].ID, nil
 	}
 	if len(c.KeyScopes) > 0 {
 		if len(c.KeyScopes) == 1 && validChatModel(model) {
@@ -240,17 +271,41 @@ func resolveSecretRef(ctx context.Context, ref string, ttl, callerWait time.Dura
 }
 
 var (
-	ErrNoAPIKey     = errors.New("no inference API key: set HEV_API_KEY, configure [foh].api_key_ref, or sign in with hev login")
+	ErrNoAPIKey     = errors.New("no inference API key: set HEV_API_KEY, configure [foh].api_key_ref, sign in with hev login, or configure [foh.local] / HEV_FOH_LOCAL_BASE_URL")
 	ErrLegacyKitKey = errors.New("legacy Club Kit keys cannot authorize inference: run hev login to obtain a gateway key")
 )
 
 // Gateway resolves the credential and its gateway. Scoped mode verifies
 // account and workspace independently for each selected credential.
 func (c Config) Gateway(ctx context.Context) (Provider, error) {
-	if len(c.KeyScopes) > 0 {
-		return c.ScopedInference()
+	if err := c.validateLocal(); err != nil {
+		return nil, err
 	}
-	return c.AccountGateway(ctx)
+	var local *LocalClient
+	if c.localEnabled() {
+		var err error
+		local, err = c.localClient(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !c.hostedConfigured() {
+			return local, nil
+		}
+	}
+	var hosted Provider
+	var err error
+	if len(c.KeyScopes) > 0 {
+		hosted, err = c.ScopedInference()
+	} else {
+		hosted, err = c.AccountGateway(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if local != nil {
+		return &providerRouter{local: local, hosted: hosted}, nil
+	}
+	return hosted, nil
 }
 
 // AccountGateway resolves the default gateway without selecting an inference model scope.
@@ -314,4 +369,4 @@ func (c Config) DocsLLMsURL() string {
 }
 
 // secretEnv lists variables kept out of tool subprocesses.
-var secretEnv = []string{"OPENROUTER_API_KEY", "HEV_API_KEY", "HEVLAYER_API_KEY"}
+var secretEnv = []string{"OPENROUTER_API_KEY", "HEV_API_KEY", "HEVLAYER_API_KEY", "HEV_FOH_LOCAL_API_KEY"}

@@ -543,3 +543,65 @@ func TestFOHPickerReceptionGatewayPrompt(t *testing.T) {
 		t.Fatal("Kit picker reception did not use gateway system prompt")
 	}
 }
+
+func TestFOHLocalOfflineOnceCLI(t *testing.T) {
+	for _, configMode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("config-%t", configMode), func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "" {
+					t.Error("keyless local request authenticated")
+				}
+				if r.URL.Path == "/v1/models" {
+					fmt.Fprint(w, `{"data":[{"id":"nvidia/model"}]}`)
+					return
+				}
+				if r.URL.Path != "/v1/chat/completions" {
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				var req foh.ChatRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				if req.Model != "nvidia/model" {
+					t.Errorf("wire model %s", req.Model)
+				}
+				if calls.Add(1) == 1 {
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Read context first\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"../../go.mod\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+				} else {
+					var thought, tool bool
+					for _, m := range req.Messages {
+						if m.Role == "assistant" && m.Reasoning == "Read context first" {
+							thought = true
+						}
+						if m.Role == "tool" && strings.Contains(m.Content, "module github.com/hev/kit") {
+							tool = true
+						}
+					}
+					if !thought || !tool {
+						t.Error("tool history/reasoning missing")
+					}
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Offline turn complete\"}}]}\n\ndata: [DONE]\n\n")
+				}
+			}))
+			defer server.Close()
+			home := t.TempDir()
+			configPath := filepath.Join(home, "config.toml")
+			env := []string{"HEV_CONFIG=" + configPath, "NO_COLOR=1"}
+			if configMode {
+				if err := os.WriteFile(configPath, []byte(fmt.Sprintf("[foh.local]\nbase_url = %q\n", server.URL+"/v1")), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				env = append(env, "HEV_FOH_LOCAL_BASE_URL="+server.URL+"/v1")
+			}
+			// The child inherits neither credentials nor login state.
+			out, stderr, code := runHevChild(t, home, env, "kit", "--once", "read project context")
+			if code != 0 || !strings.Contains(out, "Offline turn complete") || calls.Load() != 2 {
+				t.Fatalf("offline CLI code=%d out=%q stderr=%q calls=%d", code, out, stderr, calls.Load())
+			}
+		})
+	}
+}

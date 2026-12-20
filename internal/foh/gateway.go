@@ -21,6 +21,7 @@ import (
 type Message struct {
 	turn       int        // local history provenance for retry boundaries
 	Role       string     `json:"role"`
+	Reasoning  string     `json:"reasoning_content,omitempty"`
 	Content    string     `json:"content"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
@@ -100,6 +101,7 @@ type ChatRequest struct {
 
 // ChatResult is an assembled streamed response.
 type ChatResult struct {
+	Reasoning      string
 	Model          string
 	Content        string
 	ToolCalls      []ToolCall
@@ -588,12 +590,17 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	if resp.StatusCode/100 != 2 {
 		return ChatResult{}, c.statusError(resp)
 	}
+	return c.readStream(ctx, resp, req.Model, onDelta)
+}
+
+// readStream is shared by hosted and local OpenAI-compatible transports.
+func (c *Client) readStream(ctx context.Context, resp *http.Response, model string, onDelta func(Delta)) (ChatResult, error) {
 	res := ChatResult{
-		Model:          req.Model,
+		Model:          model,
 		GatewayModel:   Scrub(resp.Header.Get("X-Hev-Model"), c.APIKey),
 		GatewayAdapter: Scrub(resp.Header.Get("X-Hev-Adapter"), c.APIKey),
 	}
-	var text strings.Builder
+	var text, reasoning strings.Builder
 	redactor := streamRedactor{key: c.APIKey}
 	emitText := func(s string) {
 		if s != "" {
@@ -607,8 +614,11 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	// is caught; it is flushed before answer text so the two never interleave.
 	thinking := streamRedactor{key: c.APIKey}
 	emitReasoning := func(s string) {
-		if s != "" && onDelta != nil {
-			onDelta(Delta{Reasoning: s})
+		if s != "" {
+			reasoning.WriteString(s)
+			if onDelta != nil {
+				onDelta(Delta{Reasoning: s})
+			}
 		}
 	}
 	flushReasoning := func() {
@@ -679,6 +689,7 @@ func (c *Client) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta
 	flushReasoning()
 	emitText(redactor.write("", true))
 	res.Content = text.String()
+	res.Reasoning = reasoning.String()
 	idx := make([]int, 0, len(calls))
 	for i := range calls {
 		idx = append(idx, i)
