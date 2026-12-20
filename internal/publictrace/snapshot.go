@@ -86,22 +86,24 @@ type Options struct {
 
 // Absolute paths may follow delimiters or file://, but never a repo path
 // segment (such as the a/ and b/ prefixes in diffs).
-const pathStart = `(?m)((?:^|[^A-Za-z0-9_.\\/-])-[A-Za-z][A-Za-z-]*|^[-+]?|(?i:file://)/?|[^A-Za-z0-9_.\\/-])`
+const pathStart = `(?m)((?:^[-+]?|[^A-Za-z0-9_.\\/-])-[A-Za-z][A-Za-z-]*|^[-+]?|(?i:file://[^/\s"'<>]*)/?|[^A-Za-z0-9_.\\/-])`
 
 var home = regexp.MustCompile(pathStart + `((?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\\s"'<>:,;()\[\]{}|\x60]+)`)
 var escapedHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[^/\\\s"'<>:,;()\[\]{}|\x60]+(?:\\ [^/\\\s"'<>:,;()\[\]{}|\x60]+)+`)
 var displayHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[A-Z][^/\\\s"'<>:,;()\[\]{}|\x60]* [A-Z][^/\\\s"'<>:,;()\[\]{}|\x60]*/`)
 var windowsHome = regexp.MustCompile(pathStart + `(?i:[A-Z]:\\+Users\\+)[^/\\\s"'<>:,;()\[\]{}|\x60]+(?: [^/\\\s"'<>:,;()\[\]{}|\x60]+)+\\`)
 var workdirHome = regexp.MustCompile(`^(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\]+`)
+
+// Scan complete quoted strings so assignments and path-list delimiters inside
+// a quote get the same home treatment as a path at the opening quote.
+var quotedStrings = regexp.MustCompile(`"[^"\r\n]*"|'[^'\r\n]*'`)
 var quotedHomes = func() []*regexp.Regexp {
 	var patterns []*regexp.Regexp
-	for _, quote := range []string{`"`, "'"} {
-		for _, root := range []struct{ prefix, end string }{
-			{`(?i:/(?:Users|home)/)`, `/`},
-			{`(?i:[A-Z]:[\\/]+Users[\\/]+)`, `/\\`},
-		} {
-			patterns = append(patterns, regexp.MustCompile(`(`+quote+`(?:-[A-Za-z][A-Za-z-]*)?(?i:file://)?/?`+root.prefix+`)([^/\\`+quote+`\r\n:,;()\[\]{}|\x60]+)([`+root.end+quote+`])`))
-		}
+	for _, root := range []struct{ prefix, end string }{
+		{`(?i:/(?:Users|home)/)`, `/`},
+		{`(?i:[A-Z]:[\\/]+Users[\\/]+)`, `/\\`},
+	} {
+		patterns = append(patterns, regexp.MustCompile(pathStart+root.prefix+`([^/\\"'\r\n:,;()\[\]{}|\x60]+)([`+root.end+`]|$)`))
 	}
 	return patterns
 }()
@@ -109,26 +111,24 @@ var quotedHomes = func() []*regexp.Regexp {
 var quotedDrive = regexp.MustCompile(`(?i)\s+[A-Z]:$`)
 
 func rewriteQuotedHomes(v string) string {
-	for _, pattern := range quotedHomes {
-		v = pattern.ReplaceAllStringFunc(v, func(m string) string {
-			parts := pattern.FindStringSubmatch(m)
-			name, end := parts[2], parts[3]
-			// A separator after prose is not an unambiguous spaced home.
-			// Bare quoted homes may contain arbitrary spaces; paths permit
-			// at most two name tokens, never a second absolute drive/root.
-			if strings.TrimSpace(name) != name || quotedDrive.MatchString(name) ||
-				((end == "/" || end == `\`) && len(strings.Fields(name)) > 2) {
-				return m
-			}
-			prefix := parts[1]
-			flagEnd := 1
-			if len(prefix) > 1 && prefix[1] == '-' {
-				flagEnd = strings.IndexAny(prefix, "/\\")
-			}
-			return prefix[:flagEnd] + "~" + end
-		})
-	}
-	return v
+	return quotedStrings.ReplaceAllStringFunc(v, func(quoted string) string {
+		content := quoted[1 : len(quoted)-1]
+		for _, pattern := range quotedHomes {
+			content = pattern.ReplaceAllStringFunc(content, func(m string) string {
+				parts := pattern.FindStringSubmatch(m)
+				name, end := parts[2], parts[3]
+				// A separator after prose is not an unambiguous spaced home.
+				// Bare quoted homes may contain arbitrary spaces; paths permit
+				// at most two name tokens, never a second absolute drive/root.
+				if strings.TrimSpace(name) != name || quotedDrive.MatchString(name) ||
+					((end == "/" || end == `\`) && len(strings.Fields(name)) > 2) {
+					return m
+				}
+				return parts[1] + "~" + end
+			})
+		}
+		return quoted[:1] + content + quoted[len(quoted)-1:]
+	})
 }
 
 func rewriteHomes(v string) string {

@@ -455,3 +455,39 @@ func TestPublicV8PathScrubbing(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicV9PathScrubbing(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"RemovedFlag", `--I/Users/alice/include`, `--I~/include`},
+		{"RemovedWorkdirFlag", `--I/opt/private/include`, `--Iinclude`},
+		{"AddedFlag", `+-I/Users/alice/include`, `+-I~/include`},
+		{"AddedWorkdirFlag", `+-I/opt/private/include`, `+-Iinclude`},
+		{"FileURL", `file://localhost/Users/alice/project`, `file://localhost~/project`},
+		{"FileURLHome", `file://localhost/home/alice/project`, `file://localhost~/project`},
+		{"FileURLWindows", `file://localhost/C:/Users/alice/project`, `file://localhost/~/project`},
+		{"FileURLEmpty", `file:///Users/alice/project`, `file://~/project`},
+		{"FileURLHost", `file://oven/Users/alice/project`, `file://[private host]~/project`},
+		{"FileURLWorkdir", `file://localhost/opt/private/include`, `file://localhostinclude`},
+		{"QuotedFileURL", `"file://localhost/Users/carol smith/project"`, `"file://localhost~/project"`},
+		{"QuotedAssignment", `"CFLAGS=-I/Users/carol smith/project"`, `"CFLAGS=-I~/project"`},
+		{"SingleQuotedAssignment", `'CFLAGS=-I/Users/carol smith/project'`, `'CFLAGS=-I~/project'`},
+		{"HomeAssignment", `"HOME=/Users/carol smith"`, `"HOME=~"`},
+		{"HomeList", `"/home/alice:/Users/carol smith/project"`, `"~:~/project"`},
+		{"WindowsList", `"PATH=C:\Users\alice;C:\Users\carol smith\project"`, `"PATH=~;~\project"`},
+		{"QuotedWhitespace", `"use /Users/carol smith/project"`, `"use ~/project"`},
+		{"QuotedComma", `"/home/alice,/Users/carol smith/project"`, `"~,~/project"`},
+		{"QuotedProse", `"/home/alice edited internal/foo/bar.go"`, `"~ edited internal/foo/bar.go"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Exact output verifies privacy and preservation together.
+			const kept = "\ndiff --git a/Users/foo.go b/home/foo.go\nfoo-bar/Users/alice\ninternal/foo.go\noven/main.go"
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: "/opt/private", Host: "oven", Summary: tc.input + kept}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want+kept {
+				t.Fatalf("got %q; want %q", got, tc.want+kept)
+			}
+		})
+	}
+}
