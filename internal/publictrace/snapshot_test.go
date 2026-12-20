@@ -112,3 +112,60 @@ func TestPublicNetworkAndPathBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicScrubbingRegressions(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`C:\Users\Carol Smith\project`, `~\project`},
+		{`/Users/Carol Smith/project`, `~/project`},
+		{`/home/Carol Smith/project`, `~/project`},
+		{`C:\Users\Carol trailing words`, `~ trailing words`},
+		{`/home/carol trailing words`, `~ trailing words`},
+		{"```diff\n-cache[imageID]\n+cache[imageIndex]\n```", "```diff\n-cache[imageID]\n+cache[imageIndex]\n```"},
+		{`ssh OVEN.local`, `ssh [private host].local`},
+		{`[image] [image metadata] [image:abc] [image#abc] [image,abc] [image/abc] [image=abc]`, strings.TrimSpace(strings.Repeat("[image omitted] ", 7))},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Host: "oven", Summary: tc.input}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want {
+				t.Fatalf("got %q; want %q", got, tc.want)
+			}
+		})
+	}
+	for _, root := range []string{"/", `\`} {
+		s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: root}, Turns: []trace.Turn{{Workdir: root, Blocks: []trace.Block{{Text: "internal/foo/bar.go"}}}}}}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Sessions[0].Turns[0].Blocks[0].Text; got != "internal/foo/bar.go" {
+			t.Fatalf("root %q: %q", root, got)
+		}
+	}
+}
+
+func TestPublicImageMarkersInAllStrings(t *testing.T) {
+	marker := "[image host=private-image bytes=abc]"
+	in := []Input{{Row: trace.SessionRow{SessionID: "a", Summary: marker, StartContext: &trace.StartContext{Source: marker}}}}
+	for _, include := range []bool{false, true} {
+		s, err := Build(in, Options{Title: marker, Note: marker, IncludeContext: true, IncludeImages: include})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "[image omitted]"
+		if include {
+			want = marker
+		}
+		if s.Title != want || s.Note != want || s.Sessions[0].Summary != want {
+			t.Fatalf("image strings: %+v", s)
+		}
+		raw, err := json.Marshal(s.Sessions[0].Context)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("context: %s", raw)
+		}
+	}
+}

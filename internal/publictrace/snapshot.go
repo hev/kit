@@ -84,9 +84,11 @@ type Options struct {
 	IncludeContext, IncludeImages bool
 }
 
-var home = regexp.MustCompile(`(?i)(?:/(?:Users|home)/[^/\s"'<>]+|[A-Z]:[\\/]+Users[\\/]+[^\\/\s"'<>]+)`)
+// Prefer complete names (including spaces) only when a following separator
+// establishes the end of the home directory; otherwise stop at whitespace.
+var home = regexp.MustCompile(`(?i)(?:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)(?:[^/\\\r\n"'<>]+[/\\]|[^/\\\s"'<>]+)`)
 var privateNet = regexp.MustCompile(`(?i)\b(?:100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}|[a-z0-9_.-]+\.ts\.net)\b`)
-var imageMarker = regexp.MustCompile(`(?i)\[image[^\]\r\n]*\]`)
+var imageMarker = regexp.MustCompile(`(?i)\[image(?:[[:space:]:#,/=][^\]\r\n]*)?\]`)
 var fingerprint = regexp.MustCompile(`\[REDACTED:[a-zA-Z0-9_-]+#[0-9a-f]{16}\]`)
 
 func Build(inputs []Input, o Options) (*Snapshot, error) {
@@ -169,8 +171,6 @@ func Build(inputs []Input, o Options) (*Snapshot, error) {
 				}
 				if o.IncludeImages {
 					pb.Images = append(pb.Images, b.Images...)
-				} else {
-					pb.Text = imageMarker.ReplaceAllString(pb.Text, "[image omitted]")
 				}
 				pt.Blocks = append(pt.Blocks, pb)
 			}
@@ -194,18 +194,20 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 		return nil, err
 	}
 	clean := func(v string) string {
+		if !s.Redaction.ImagesIncluded {
+			v = imageMarker.ReplaceAllString(v, "[image omitted]")
+		}
 		for _, in := range inputs {
+			workdirs := []string{in.Row.Workdir}
 			for _, t := range in.Turns {
-				if t.Workdir != "" {
-					v = strings.ReplaceAll(v, strings.TrimRight(t.Workdir, "/\\")+"/", "")
-					v = strings.ReplaceAll(v, t.Workdir, "~")
-				}
+				workdirs = append(workdirs, t.Workdir)
 			}
-			if in.Row.Workdir != "" {
-				w := strings.TrimRight(in.Row.Workdir, "/\\")
-				v = strings.ReplaceAll(v, w+"/", "")
-				v = strings.ReplaceAll(v, w+`\`, "")
-				v = strings.ReplaceAll(v, w, "~")
+			for _, workdir := range workdirs {
+				if w := strings.TrimRight(workdir, "/\\"); w != "" {
+					v = strings.ReplaceAll(v, w+"/", "")
+					v = strings.ReplaceAll(v, w+`\`, "")
+					v = strings.ReplaceAll(v, w, "~")
+				}
 			}
 			for _, id := range []string{in.Row.SessionID} {
 				if len(id) >= 8 {
@@ -213,10 +215,18 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 				}
 			}
 			if in.Row.Host != "" {
-				v = regexp.MustCompile(`\b`+regexp.QuoteMeta(in.Row.Host)+`\b`).ReplaceAllString(v, "[private host]")
+				v = regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(in.Row.Host)+`\b`).ReplaceAllString(v, "[private host]")
 			}
 		}
-		v = home.ReplaceAllString(v, "~")
+		v = home.ReplaceAllStringFunc(v, func(path string) string {
+			if strings.HasSuffix(path, "/") {
+				return "~/"
+			}
+			if strings.HasSuffix(path, `\`) {
+				return `~\`
+			}
+			return "~"
+		})
 		for _, p := range []string{"~/.hev", "~/.claude", "~/.codex"} {
 			v = strings.ReplaceAll(v, p, "~")
 		}
