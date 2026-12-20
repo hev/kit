@@ -86,15 +86,16 @@ type Options struct {
 
 // Absolute paths may follow delimiters or file://, but never a repo path
 // segment (such as the a/ and b/ prefixes in diffs).
-const pathStart = `(?m)(^[-+]?|(?i:file://)/?|[^A-Za-z0-9_.\\/-])`
+const pathStart = `(?m)((?:^|[\t ])-[A-Za-z][A-Za-z-]*|^[-+]?|(?i:file://)/?|[^A-Za-z0-9_.\\/-])`
 
 var home = regexp.MustCompile(pathStart + `((?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\\s"'<>:,;()\[\]{}|\x60]+)`)
+var escapedHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[^/\\\s"'<>:,;()\[\]{}|\x60]+(?:\\ [^/\\\s"'<>:,;()\[\]{}|\x60]+)+`)
 var displayHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[A-Z][^/\\\s"'<>:,;()\[\]{}|\x60]* [A-Z][^/\\\s"'<>:,;()\[\]{}|\x60]*/`)
 var windowsHome = regexp.MustCompile(pathStart + `(?i:[A-Z]:\\+Users\\+)[^/\\\s"'<>:,;()\[\]{}|\x60]+(?: [^/\\\s"'<>:,;()\[\]{}|\x60]+)+\\`)
 var workdirHome = regexp.MustCompile(`^(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\]+`)
 var quotedHomes = []*regexp.Regexp{
-	regexp.MustCompile(`("(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\"\r\n,;()\[\]{}|\x60]+)([/\\"])`),
-	regexp.MustCompile(`('(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\'\r\n,;()\[\]{}|\x60]+)([/\\'])`),
+	regexp.MustCompile(`("(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\"\r\n:,;()\[\]{}|\x60]+)([/\\"])`),
+	regexp.MustCompile(`('(?i:file://)?/?(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\'\r\n:,;()\[\]{}|\x60]+)([/\\'])`),
 }
 
 var quotedDrive = regexp.MustCompile(`(?i)\s+[A-Z]:$`)
@@ -119,6 +120,7 @@ func rewriteQuotedHomes(v string) string {
 
 func rewriteHomes(v string) string {
 	v = rewriteQuotedHomes(v)
+	v = escapedHome.ReplaceAllString(v, "${1}~")
 	v = windowsHome.ReplaceAllString(v, "${1}~\\")
 	v = displayHome.ReplaceAllString(v, "${1}~/")
 	return home.ReplaceAllString(v, "${1}~")
@@ -147,6 +149,35 @@ func pathReplacer(prefix, end string, relative bool) func(string) string {
 			v = v[end:]
 		}
 	}
+}
+
+// A host-like directory in a relative path is repository content. Other
+// word-bounded occurrences, including DNS names and host:port, are private.
+func rewriteHost(v, host string) string {
+	pattern := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(host) + `\b`)
+	var out strings.Builder
+	last := 0
+	for _, match := range pattern.FindAllStringIndex(v, -1) {
+		start, end := match[0], match[1]
+		if start > 0 && end < len(v) && (v[start-1] == '/' || v[start-1] == '\\') &&
+			(v[end] == '/' || v[end] == '\\') {
+			// URL authorities and absolute paths remain private. A relative
+			// path starts with a repository segment before this slash.
+			tokenStart := start - 1
+			for tokenStart > 0 && strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./\\:-", rune(v[tokenStart-1])) {
+				tokenStart--
+			}
+			prefix := strings.TrimLeft(v[tokenStart:start], "+-")
+			if prefix != "" && prefix[0] != '/' && prefix[0] != '\\' && !strings.Contains(prefix, ":") {
+				continue
+			}
+		}
+		out.WriteString(v[last:start])
+		out.WriteString("[private host]")
+		last = end
+	}
+	out.WriteString(v[last:])
+	return out.String()
 }
 
 var privateNet = regexp.MustCompile(`(?i)\b(?:100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}|[a-z0-9_.-]+\.ts\.net)\b`)
@@ -296,6 +327,7 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 		}
 		// Match complete spaced names before shorter known-home fallbacks.
 		v = rewriteQuotedHomes(v)
+		v = escapedHome.ReplaceAllString(v, "${1}~")
 		v = windowsHome.ReplaceAllString(v, "${1}~\\")
 		v = displayHome.ReplaceAllString(v, "${1}~/")
 		for _, replace := range homePaths {
@@ -305,6 +337,7 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 		for _, p := range []string{"~/.hev", "~/.claude", "~/.codex"} {
 			v = strings.ReplaceAll(v, p, "~")
 		}
+		v = privateNet.ReplaceAllString(v, "[private network]")
 		for _, in := range inputs {
 			for _, id := range []string{in.Row.SessionID} {
 				if len(id) >= 8 {
@@ -312,10 +345,9 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 				}
 			}
 			if in.Row.Host != "" {
-				v = regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(in.Row.Host)+`\b`).ReplaceAllString(v, "[private host]")
+				v = rewriteHost(v, in.Row.Host)
 			}
 		}
-		v = privateNet.ReplaceAllString(v, "[private network]")
 		// Archived markers carry the private archive fingerprint. Re-salt the
 		// marker as ordinary secret text rather than preserving its private hash.
 		v = fingerprint.ReplaceAllStringFunc(v, func(m string) string {

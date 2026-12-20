@@ -391,3 +391,31 @@ func TestPublicV6PathScrubbing(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicV7PathScrubbing(t *testing.T) {
+	for _, tc := range []struct{ name, workdir, host, input, want string }{
+		{"CompilerPath", "", "", `gcc -I/Users/alice/include -L/home/bob/lib -F/Users/carol/Frameworks -isystem/home/dan/include`, `gcc -I~/include -L~/lib -F~/Frameworks -isystem~/include`},
+		{"CompilerWorkdir", "/opt/private", "", `gcc -I/opt/private/include -L/opt/private/lib`, `gcc -Iinclude -Llib`},
+		{"CompilerHomeWorkdir", "/Users/alice/work", "", `gcc -I/Users/alice/work/include`, `gcc -Iinclude`},
+		{"EscapedSpace", "", "", `/Users/carol\ smith/project /home/alice\ bob/file.go`, `~/project ~/file.go`},
+		{"EscapedKnownHome", "/Users/carol/work", "", `/Users/carol\ smith/project`, `~/project`},
+		{"EscapedWindowsPreserved", "", "", `C:\Users\carol smith\project`, `~\project`},
+		{"HostDiff", "", "oven", `diff --git a/oven/main.go b/oven/main.go internal/oven/main.go`, `diff --git a/oven/main.go b/oven/main.go internal/oven/main.go`},
+		{"HostNetworkContexts", "", "oven", `ssh oven OVEN oven.local host=oven oven:8080`, `ssh [private host] [private host] [private host].local host=[private host] [private host]:8080`},
+		{"QuotedColon", "", "", `"/home/alice:/Users/bob/private"`, `"~:~/private"`},
+		{"QuotedWindowsColon", "", "", `"C:\Users\carol smith\project"`, `"~\project"`},
+		{"HostURL", "", "oven", `https://oven/path ssh://OVEN/repo`, `https://[private host]/path ssh://[private host]/repo`},
+		{"NetworkHost", "", "oven", `oven.tail123.ts.net`, `[private network]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const kept = "\ndiff --git a/home/main.go b/home/main.go\n--- a/Users/foo.go\n+++ b/home/foo.go\ninternal/home/foo.go\ninternal/foo/bar.go"
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: tc.workdir, Host: tc.host, Summary: tc.input + kept}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want+kept {
+				t.Fatalf("got %q; want %q", got, tc.want+kept)
+			}
+		})
+	}
+}
