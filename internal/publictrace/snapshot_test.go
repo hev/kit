@@ -609,3 +609,42 @@ func TestPublicV13PathScrubbing(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicV14PathScrubbing(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"ColonURLs", `file://oven/opt/private/main.go:file://oven/etc/oven/config`, `file://[private host]/main.go:file://[private host]/etc/[private host]/config`},
+		{"ColonRepoURLs", `file://oven/opt/private/oven/main.go:file://oven/etc/oven/config`, `file://[private host]/oven/main.go:file://[private host]/etc/[private host]/config`},
+		{"AmpersandURLs", `file://oven/opt/private/oven/main.go&file://oven/etc/oven/config`, `file://[private host]/oven/main.go&file://[private host]/etc/[private host]/config`},
+		{"WindowsDriveURL", `file://oven/C:/etc/oven/config`, `file://[private host]/C:/etc/[private host]/config`},
+		{"ShellHomes", `cd /home/alice&&/Users/bob/bin/run`, `cd ~&&~/bin/run`},
+		{"SingleAmpersand", `/home/alice&/Users/bob/bin`, `~&~/bin`},
+		{"ShellOr", `/home/alice||/Users/bob/bin`, `~||~/bin`},
+		{"QuotedShell", `"/Users/carol smith&&/Users/bob jones/bin"`, `"~&&~/bin"`},
+		{"QuotedWindowsShell", `"C:\Users\carol smith&C:\Users\bob jones\bin"`, `"~&~\bin"`},
+		{"QuotedHomeQuery", `"file:///Users/carol smith?mode=read"`, `"file://~?mode=read"`},
+		{"QuotedHomeFragment", `"file:///Users/carol smith#section"`, `"file://~#section"`},
+		{"UnquotedQuery", `/home/alice?mode=read`, `~?mode=read`},
+		{"UnquotedFragment", `C:\Users\alice#section`, `~#section`},
+		{"EscapedQuery", `/Users/carol\ smith?mode=read`, `~?mode=read`},
+		{"DisplayQuery", `/Users/Carol Smith/project?mode=read`, `~/project?mode=read`},
+		{"WindowsQuery", `C:\Users\carol smith\project?mode=read`, `~\project?mode=read`},
+		{"MarkdownHost", "`oven/main.go`", "`oven/main.go`"},
+		{"DelimitedRelativeHosts", `{oven/main.go|oven/main.go;oven/main.go<oven/main.go&oven/main.go`, `{oven/main.go|oven/main.go;oven/main.go<oven/main.go&oven/main.go`},
+		{"MarkdownFileHost", "`file://oven/etc/oven/config`", "`file://[private host]/etc/[private host]/config`"},
+		{"MarkdownAbsoluteHost", "`/oven/main.go`", "`/[private host]/main.go`"},
+		{"MarkdownUserHost", "`user@oven/main.go`", "`user@[private host]/main.go`"},
+		{"MarkdownHTTPSHost", "`https://oven/main.go`", "`https://[private host]/main.go`"},
+		{"MarkdownSCPHost", "`oven:/main.go`", "`[private host]:/main.go`"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const kept = "\ndiff --git a/home/main.go b/home/main.go\n--- a/Users/foo.go\n+++ b/oven/main.go\ninternal/foo/bar.go\noven/main.go"
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Workdir: "/opt/private", Host: "oven", Summary: tc.input + kept}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want+kept {
+				t.Fatalf("got %q; want %q", got, tc.want+kept)
+			}
+		})
+	}
+}

@@ -88,10 +88,10 @@ type Options struct {
 // segment (such as the a/ and b/ prefixes in diffs).
 const pathStart = `(?m)((?:^[-+]?|[^A-Za-z0-9_.\\/-])-[A-Za-z][A-Za-z-]*|^[-+]?|(?i:file://[^/\s"'<>]*)/?|[^A-Za-z0-9_.\\/-])`
 
-var home = regexp.MustCompile(pathStart + `((?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\\s"'<>:,;()\[\]{}|\x60]+)`)
-var escapedHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[^/\\\s"'<>:,;()\[\]{}|\x60]+(?:\\ [^/\\\s"'<>:,;()\[\]{}|\x60]+)+`)
-var displayHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[A-Z][^/\\\s"'<>:,;()\[\]{}|\x60]* [A-Z][^/\\\s"'<>:,;()\[\]{}|\x60]*/`)
-var windowsHome = regexp.MustCompile(pathStart + `(?i:[A-Z]:\\+Users\\+)[^/\\\s"'<>:,;()\[\]{}|\x60]+(?: [^/\\\s"'<>:,;()\[\]{}|\x60]+)+\\`)
+var home = regexp.MustCompile(pathStart + `((?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+))([^/\\\s"'<>:,;()\[\]{}|\x60&?#]+)`)
+var escapedHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[^/\\\s"'<>:,;()\[\]{}|\x60&?#]+(?:\\ [^/\\\s"'<>:,;()\[\]{}|\x60&?#]+)+`)
+var displayHome = regexp.MustCompile(pathStart + `(?i:/(?:Users|home)/)[A-Z][^/\\\s"'<>:,;()\[\]{}|\x60&?#]* [A-Z][^/\\\s"'<>:,;()\[\]{}|\x60&?#]*/`)
+var windowsHome = regexp.MustCompile(pathStart + `(?i:[A-Z]:\\+Users\\+)[^/\\\s"'<>:,;()\[\]{}|\x60&?#]+(?: [^/\\\s"'<>:,;()\[\]{}|\x60&?#]+)+\\`)
 var workdirHome = regexp.MustCompile(`^(?i:/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)[^/\\]+`)
 
 // Scan complete quoted strings so assignments and path-list delimiters inside
@@ -103,7 +103,7 @@ var quotedHomes = func() []*regexp.Regexp {
 		{`(?i:/(?:Users|home)/)`, `/`},
 		{`(?i:[A-Z]:[\\/]+Users[\\/]+)`, `/\\`},
 	} {
-		patterns = append(patterns, regexp.MustCompile(pathStart+root.prefix+`([^/\\"'\r\n:,;()\[\]{}|\x60]+)([`+root.end+`:;,()\[\]{}|\x60]|$)`))
+		patterns = append(patterns, regexp.MustCompile(pathStart+root.prefix+`([^/\\"'\r\n:,;()\[\]{}|\x60&?#]+)([`+root.end+`:;,()\[\]{}|\x60&?#]|$)`))
 	}
 	return patterns
 }()
@@ -266,7 +266,7 @@ func rewriteHost(v, host string, filePaths ...fileURLPath) string {
 			!strings.ContainsRune(" /\\\t\r\n\"'", rune(v[end+1])) {
 			// Inspect the entire token prefix, including URL/user delimiters.
 			tokenStart := start
-			for tokenStart > 0 && !strings.ContainsRune(" \t\r\n\"'([,=", rune(v[tokenStart-1])) {
+			for tokenStart > 0 && !strings.ContainsRune(" \t\r\n\"'([,=`{|;<&", rune(v[tokenStart-1])) {
 				tokenStart--
 			}
 			prefix := strings.TrimLeft(v[tokenStart:start], "+-")
@@ -284,7 +284,7 @@ func rewriteHost(v, host string, filePaths ...fileURLPath) string {
 }
 
 // URL path spans exclude list delimiters and query/fragment components.
-var fileURLs = regexp.MustCompile(`(?i)file://[^/\s"'<> ,;()\[\]{}|\x60?#]+/[^\s"'<> ,;()\[\]{}|\x60?#]*`)
+var fileURLs = regexp.MustCompile(`(?i)file://[^/\s"'<> ,;()\[\]{}|\x60?#]+/(?:[A-Za-z]:/)?[^\s"'<> ,;()\[\]{}|\x60?#:&]*`)
 
 func isPathIdentifier(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("_.-", rune(c))
