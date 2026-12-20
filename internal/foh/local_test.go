@@ -104,6 +104,10 @@ func TestLocalModelSelection(t *testing.T) {
 			t.Errorf("accepted %q", model)
 		}
 	}
+	t.Setenv("HEV_FOH_LOCAL_API_KEY", "local")
+	if got, err := (Config{}).ResolveModel("local/nvidia/model"); err != nil || got != "local/nvidia/model" {
+		t.Fatalf("dummy key rejected selector: %s %v", got, err)
+	}
 	t.Setenv("HEV_FOH_LOCAL_API_KEY", "private-local-key")
 	if _, err := (Config{}).ResolveModel("local/private-local-key"); err == nil {
 		t.Fatal("accepted credential selector")
@@ -174,7 +178,7 @@ func TestLocalDiscoveryFallbackAndDeadline(t *testing.T) {
 
 func TestLocalStreamToolReasoningAndSecrets(t *testing.T) {
 	isolateLocal(t)
-	for _, key := range []string{"", "private-local-key", "xyz"} {
+	for _, key := range []string{"", "private-local-key", "xyz", "local"} {
 		t.Run(fmt.Sprintf("key-length-%d", len(key)), func(t *testing.T) {
 			var requests []ChatRequest
 			var requestsMu sync.Mutex

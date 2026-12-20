@@ -217,7 +217,7 @@ func (c Config) ResolveModel(flag string) (string, error) {
 		}
 	}
 	if strings.HasPrefix(model, LocalModelPrefix) {
-		if !validLocalModel(model) || Scrub(model, os.Getenv("HEV_FOH_LOCAL_API_KEY")) != model {
+		if !validLocalModelWithKey(model, os.Getenv("HEV_FOH_LOCAL_API_KEY")) {
 			return "", errChatModel
 		}
 		return model, nil

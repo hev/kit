@@ -89,6 +89,13 @@ func validLocalModel(model string) bool {
 	return ok && len(name) > 0 && len(model) <= 512 && localModelPattern.MatchString(name) && Scrub(model) == model
 }
 
+// The synthetic selector prefix is not part of the server's model ID. A
+// common dummy API key, "local", must not reject every local selector.
+func validLocalModelWithKey(model, key string) bool {
+	name := strings.TrimPrefix(model, LocalModelPrefix)
+	return validLocalModel(model) && Scrub(name, key) == name
+}
+
 func (c Config) validateLocal() error {
 	if c.Local.TimeoutSeconds < 0 {
 		return errors.New("local: timeout_seconds cannot be negative")
@@ -192,7 +199,7 @@ func (c *LocalClient) catalog(models []GatewayModel) []GatewayModel {
 	seen := map[string]bool{}
 	for _, m := range models {
 		m.ID = normalizeLocalModel(m.ID)
-		if !validLocalModel(m.ID) || Scrub(m.ID, c.APIKey) != m.ID || seen[m.ID] {
+		if !validLocalModelWithKey(m.ID, c.APIKey) || seen[m.ID] {
 			continue
 		}
 		seen[m.ID] = true
@@ -252,7 +259,7 @@ func (c *LocalClient) discoverModels(ctx context.Context) ([]GatewayModel, error
 }
 
 func (c *LocalClient) Stream(ctx context.Context, req ChatRequest, onDelta func(Delta)) (ChatResult, error) {
-	if !validLocalModel(req.Model) || Scrub(req.Model, c.APIKey) != req.Model {
+	if !validLocalModelWithKey(req.Model, c.APIKey) {
 		return ChatResult{}, errors.New("local: unsupported model")
 	}
 	if err := validateEffort(req.ReasoningEffort); err != nil {
