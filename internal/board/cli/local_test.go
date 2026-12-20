@@ -44,6 +44,8 @@ func starterKit(t *testing.T) (home string) {
 }
 
 func TestNoKeyNoServerWorksOnFiles(t *testing.T) {
+	// Exact tag assertions should not inherit the invoking dispatch run.
+	t.Setenv("HEV_DISPATCH_TAG", "")
 	home := starterKit(t)
 	dir := filepath.Join(home, ".hev", "board")
 

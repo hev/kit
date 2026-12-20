@@ -15,6 +15,8 @@ with tempfile.TemporaryDirectory(prefix="kq-", dir="/tmp") as tmp:
     root = Path(tmp)
     env = dict(os.environ, HOME=tmp, USERPROFILE=tmp)
     env.pop("HEV_ORCHESTRATOR", None)
+    # Fixture issue tags must not inherit the dispatch run invoking this test.
+    env.pop("HEV_DISPATCH_TAG", None)
     env.pop("TMUX", None)
     bin_dir = root / "bin"
     bin_dir.mkdir()
