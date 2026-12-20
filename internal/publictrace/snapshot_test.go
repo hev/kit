@@ -2,9 +2,11 @@ package publictrace
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/hev/kit/internal/trace"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPublicSnapshotTwoSided(t *testing.T) {
@@ -197,5 +199,85 @@ func TestPublicID(t *testing.T) {
 	}
 	if strings.Contains(s.Sessions[0].Summary, "s1") {
 		t.Fatal("private hostname retained")
+	}
+}
+
+func TestPublicHomeBoundaries(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`/Users/carol smith/project`, `~/project`},
+		{`/home/carol smith/project`, `~/project`},
+		{`C:\Users\carol smith\project`, `~\project`},
+		{`/home/alice and /Users/bob/private`, `~ and ~/private`},
+		{`/home/alice then internal/foo/bar.go`, `~ then internal/foo/bar.go`},
+		{`C:\Users\alice and C:\Users\bob\private`, `~ and ~\private`},
+		{"diff --git a/home/app.go b/home/app.go\n--- a/users/model.go\n+++ b/internal/users/store.go\nsrc/home/index.ts", "diff --git a/home/app.go b/home/app.go\n--- a/users/model.go\n+++ b/internal/users/store.go\nsrc/home/index.ts"},
+		{`/home/alice/repo /Users/bob/repo`, `~/repo ~/repo`},
+		{"('/home/alice/repo') [\"/Users/bob/repo\"] =/home/carol/repo", "('~/repo') [\"~/repo\"] =~/repo"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a", Summary: tc.input}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Sessions[0].Summary; got != tc.want {
+				t.Fatalf("got %q; want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPublicExactWorkdirHome(t *testing.T) {
+	for _, home := range []string{`/Users/carol smith`, `/home/carol smith`, `C:\Users\carol smith`, `/home/carol and smith`} {
+		for _, turnWorkdir := range []bool{false, true} {
+			t.Run(home+fmt.Sprint(turnWorkdir), func(t *testing.T) {
+				sep := "/"
+				if strings.HasPrefix(home, "C:") {
+					sep = `\`
+				}
+				workdir := home + sep + "workspace" + sep + "repo"
+				in := Input{Row: trace.SessionRow{SessionID: "a", Summary: home + sep + "other " + workdir + sep + "internal/file.go"}, Turns: []trace.Turn{{}}}
+				if turnWorkdir {
+					in.Turns[0].Workdir = workdir
+				} else {
+					in.Row.Workdir = workdir
+				}
+				s, err := Build([]Input{in}, Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, want := s.Sessions[0].Summary, "~"+sep+"other internal/file.go"; got != want {
+					t.Fatalf("got %q; want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestPublicSchemaFieldsPreserved(t *testing.T) {
+	for _, host := range []string{"tree", "session", "bundle", "user", "assistant", "text", "thinking", "tool_use", "tool_result", "2026", "s1"} {
+		t.Run(host, func(t *testing.T) {
+			for _, kind := range []string{"tree", "session", "bundle"} {
+				for _, role := range []string{"user", "assistant"} {
+					for _, blockType := range []string{"text", "thinking", "tool_use", "tool_result"} {
+						const ts = "2026-12-20T01:02:03Z"
+						in := Input{Row: trace.SessionRow{SessionID: "private-session", Host: host}, Turns: []trace.Turn{{TS: ts, Role: role, Blocks: []trace.Block{{Type: blockType, Text: "ssh " + host}}}}}
+						s, err := Build([]Input{in}, Options{Kind: kind})
+						if err != nil {
+							t.Fatal(err)
+						}
+						turn := s.Sessions[0].Turns[0]
+						if s.Kind != kind || turn.Role != role || turn.TS != ts || turn.Blocks[0].Type != blockType || s.Sessions[0].ID != "s1" {
+							t.Fatalf("schema corrupted: %+v %+v", s, turn)
+						}
+						if _, err := time.Parse(time.RFC3339, s.PublishedAt); err != nil {
+							t.Fatalf("publication timestamp: %v", err)
+						}
+						if turn.Blocks[0].Text != "ssh [private host]" {
+							t.Fatalf("hostname retained: %q", turn.Blocks[0].Text)
+						}
+					}
+				}
+			}
+		})
 	}
 }
