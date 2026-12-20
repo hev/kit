@@ -88,6 +88,10 @@ func TestClientLegacyGoldenWire(t *testing.T) {
 }
 
 func TestWriteRequestsKeepLegacyEnvelope(t *testing.T) {
+	previous := settings.Current
+	t.Cleanup(func() { settings.Current = previous })
+	// Exercise the legacy envelope independently of dispatch attribution.
+	t.Setenv("HEV_DISPATCH_TAG", "")
 	t.Setenv("HEV_HOOKS", "off")
 	for _, verb := range []string{"post", "reply"} {
 		t.Run(verb, func(t *testing.T) {
@@ -111,7 +115,7 @@ func TestWriteRequestsKeepLegacyEnvelope(t *testing.T) {
 				}
 			}))
 			defer api.Close()
-			settings.Current.URL = api.URL
+			settings.Current = settings.Config{URL: api.URL, URLSet: true}
 			args := []string{"7", "-m", "A finding", "--as", "agent"}
 			if verb == "post" {
 				args = []string{"--board", "tooling", "--title", "Finding", "--tags", "ci,test", "-m", "A finding", "--as", "agent"}
