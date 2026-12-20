@@ -63,6 +63,14 @@ func TestPublicPrivateFingerprints(t *testing.T) {
 }
 func TestPublicOptIns(t *testing.T) {
 	in := []Input{{Row: trace.SessionRow{SessionID: "a", StartContext: &trace.StartContext{Source: "/home/bob/sk-abcdefghijklmnopqrstuvwxyz123456"}}, Turns: []trace.Turn{{Blocks: []trace.Block{{Text: "[image metadata]", Images: trace.Images{{Type: "image/png"}}}}}}}}
+	defaultSnapshot, err := Build(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultJSON, _ := json.Marshal(defaultSnapshot)
+	if strings.Contains(string(defaultJSON), `"start_context"`) {
+		t.Fatal("default context retained")
+	}
 	s, e := Build(in, Options{IncludeImages: true, IncludeContext: true})
 	if e != nil {
 		t.Fatal(e)
@@ -82,6 +90,25 @@ func TestAuthorHandle(t *testing.T) {
 	for in, want := range map[string]string{"Adam": "hev", "hev": "hev", "hevbot agent": "hevbot", "Some Person": "some-person"} {
 		if got := AuthorHandle(in); got != want {
 			t.Errorf("%s: %s", in, got)
+		}
+	}
+}
+
+func TestPublicNetworkAndPathBoundaries(t *testing.T) {
+	input := Input{Row: trace.SessionRow{SessionID: "fixture-session", Workdir: "/custom/workspace/project"}, Turns: []trace.Turn{{Blocks: []trace.Block{{Type: "text", Text: `internal/foo/bar.go 100.63.1.2 100.128.1.2 example.com /custom/workspace/project/internal/foo/bar.go /custom/workspace/project 100.64.0.1 100.127.255.254 a.b.ts.net ~/.hev/config ~/.claude/projects ~/.codex/sessions C:\\Users\\carol\\file`}}}}}
+	s, e := Build([]Input{input}, Options{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	text := s.Sessions[0].Turns[0].Blocks[0].Text
+	for _, bad := range []string{"100.64.0.1", "100.127.255.254", "a.b.ts.net", "/custom/workspace/project", "carol", "~/.hev", "~/.claude", "~/.codex"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("leaked %s: %s", bad, text)
+		}
+	}
+	for _, keep := range []string{"internal/foo/bar.go", "100.63.1.2", "100.128.1.2", "example.com"} {
+		if !strings.Contains(text, keep) {
+			t.Errorf("lost %s: %s", keep, text)
 		}
 	}
 }

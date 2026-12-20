@@ -18,10 +18,13 @@ import (
 
 func publicTraceConfig() (string, string, publictrace.Author, error) {
 	var cfg struct {
-		Kit struct{ Key, API, Service, Author, AuthorName string } `toml:"kit"`
+		Kit struct {
+			Key, API, Service, Author string
+			AuthorName                string `toml:"author_name"`
+		} `toml:"kit"`
 	}
 	if _, e := toml.DecodeFile(layerenv.ConfigPath(), &cfg); e != nil && !errors.Is(e, os.ErrNotExist) {
-		return "", "", publictrace.Author{}, e
+		return "", "", publictrace.Author{}, fmt.Errorf("could not read public trace configuration")
 	}
 	key := cfg.Kit.Key
 	if v, ok := os.LookupEnv("HEV_API_KEY"); ok {

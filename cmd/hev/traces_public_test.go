@@ -165,3 +165,18 @@ func TestPublicTurnsOutcomes(t *testing.T) {
 		t.Fatal(turns)
 	}
 }
+
+func TestPublicConfigAuthor(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "config.toml")
+	t.Setenv("HEV_CONFIG", path)
+	t.Setenv("HEV_API_KEY", "hk_abcdefghijklmnopqrstuv")
+	t.Setenv("HEV_KIT_SERVICE", "")
+	if e := os.WriteFile(path, []byte("[kit]\nauthor_name = 'Adam'\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	_, _, a, e := publicTraceConfig()
+	if e != nil || a.Handle != "hev" {
+		t.Fatalf("config identity: %+v %v", a, e)
+	}
+}

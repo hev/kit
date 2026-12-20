@@ -79,9 +79,17 @@ func TestPublicHTTPRefusesRedirectAndLimits(t *testing.T) {
 	if _, e := c.List(context.Background()); e == nil || hits != 0 {
 		t.Fatal("redirect followed")
 	}
-	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	if _, e := c.Publish(context.Background(), &Snapshot{}, true); e == nil || hits != 0 {
+		t.Fatal("publish redirect followed")
+	}
+	if e := c.Unpublish(context.Background(), "abc"); e == nil || hits != 0 {
+		t.Fatal("delete redirect followed")
+	}
+	large := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, strings.Repeat("x", MaxResponseBytes+1))
-	})
+	}))
+	defer large.Close()
+	c, _ = NewClient(large.URL, "hk_abcdefghijklmnopqrstuv")
 	if _, e := c.List(context.Background()); e == nil {
 		t.Fatal("unbounded response")
 	}
