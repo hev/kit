@@ -2,7 +2,7 @@ package foh
 
 import "context"
 
-// Provider streams a chat request through the inference gateway.
+// Provider streams a chat request through a hosted or local inference server.
 type Provider interface {
 	ID() string
 	Stream(context.Context, ChatRequest, func(Delta)) (ChatResult, error)

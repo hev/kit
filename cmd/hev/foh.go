@@ -25,7 +25,7 @@ var fohCmd = &cobra.Command{
 	Use:     "kit",
 	Aliases: []string{"foh"},
 	Short:   "Native Ergo agent harness",
-	Long: `hev kit's native agent harness runs Ergo through the inference gateway,
+	Long: `hev kit's native agent harness runs Ergo through the inference gateway or a local OpenAI-compatible server,
 with a composable system prompt and first-class hev tools (dispatch, peers,
 board, traces, status).
 
@@ -37,6 +37,7 @@ hev kit runs without permissions. It's your responsibility to secure your
 compute.
 
 Sign in with hev login or configure HEV_API_KEY or [foh].api_key_ref.
+For offline inference, set HEV_FOH_LOCAL_BASE_URL or [foh.local].base_url.
 See https://hevkit.com/docs/foh-harness.`,
 	Args: cobra.NoArgs,
 	RunE: runFOH,
@@ -45,7 +46,7 @@ See https://hevkit.com/docs/foh-harness.`,
 func init() {
 	f := fohCmd.Flags()
 	f.String("effort", "", "Reasoning effort: none, low, medium, high, or empty for the gateway default")
-	f.String("model", "", "auto, gateway alias, or scope/<name>/<alias>; defaults to hev-core")
+	f.String("model", "", "auto, gateway alias, local/<model>, or scope/<name>/<alias>; defaults to hev-core or the first local model")
 	f.String("prompt", "", "Extra system prompt file appended to the composed prompt")
 	f.String("once", "", "Run one non-interactive turn with this message and exit")
 	f.Bool("show-mascot", false, "Print the mascot and exit")
@@ -93,6 +94,15 @@ func runFOH(cmd *cobra.Command, _ []string) error {
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
+	home, _ := os.UserHomeDir()
+	cfg, err = offerFOHOffline(ctx, cfg, fohOfflineOffer{
+		interactive: fohInteractive(cmd.InOrStdin(), out), once: cmd.Flags().Changed("once"),
+		in: cmd.InOrStdin(), out: out, configPath: foh.ConfigPath(),
+		statePath: filepath.Join(home, ".hev", "foh", "offline-offer-dismissed"), probe: foh.ProbeLocalCapability,
+	})
+	if err != nil {
+		return err
+	}
 	model, err := cfg.ResolveModel(modelFlag)
 	if err != nil {
 		return err

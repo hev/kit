@@ -68,7 +68,7 @@ func replaceGroup(s string, re *regexp.Regexp, group int, repl string) string {
 // or bearer token from s.
 func Scrub(s string, secrets ...string) string {
 	for _, v := range secrets {
-		if len(v) >= 4 {
+		if len(v) > 0 {
 			s = strings.ReplaceAll(s, v, redacted)
 		}
 	}

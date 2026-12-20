@@ -318,6 +318,8 @@ func (a *Agent) labelSecrets() []string {
 
 func labelClient(ctx context.Context, provider Provider, model string) (*Client, error) {
 	switch p := provider.(type) {
+	case *providerRouter:
+		return labelClient(ctx, p.forModel(model), model)
 	case *Client:
 		return p, nil
 	case *scopedInference:
@@ -405,7 +407,10 @@ func (m *TUI) loadModelCatalog(msg modelCatalogMsg) {
 		picker.note = msg.err.Error()
 	}
 	m.setCatalog(msg.models)
-	picker.models = append(msg.models, GatewayModel{ID: autoModel, Description: "Route each turn automatically"})
+	picker.models = msg.models
+	if _, localOnly := m.opts.Agent.Provider.(*LocalClient); !localOnly {
+		picker.models = append(picker.models, GatewayModel{ID: autoModel, Description: "Route each turn automatically"})
+	}
 	active := m.opts.Agent.Model()
 	for i, model := range picker.models {
 		if withModelAlias(active, model.ID) == active {

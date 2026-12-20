@@ -71,11 +71,35 @@ type Agent struct {
 // NewAgent returns a loop on model with the given system prompt.
 func NewAgent(p Provider, tools *Toolset, model, system string) *Agent {
 	a := &Agent{Provider: p, Tools: tools, model: model, system: system, steer: make(chan string, steerQueue)}
+	if router, ok := p.(*providerRouter); ok {
+		router.rememberHosted(model)
+	}
 	if tools != nil {
 		switch gateway := p.(type) {
 		case *Client:
 			tools.Register(tools.webSearchTool(gateway.WebSearch))
 			tools.Register(tools.imageGenTool(gateway.generateImage))
+		case *providerRouter:
+			tools.Register(tools.webSearchTool(func(ctx context.Context, req WebSearchRequest) (WebSearchResponse, error) {
+				client, err := labelClient(ctx, gateway, a.Model())
+				if err != nil {
+					return WebSearchResponse{}, err
+				}
+				if client == nil {
+					return WebSearchResponse{}, errors.New("web search requires a hosted gateway model")
+				}
+				return client.WebSearch(ctx, req)
+			}))
+			tools.Register(tools.imageGenTool(func(ctx context.Context, req imageGenRequest) (imageGenResponse, error) {
+				client, err := labelClient(ctx, gateway, a.Model())
+				if err != nil {
+					return imageGenResponse{}, err
+				}
+				if client == nil {
+					return imageGenResponse{}, errors.New("image generation requires a hosted gateway model")
+				}
+				return client.generateImage(ctx, req)
+			}))
 		case *scopedInference:
 			tools.Register(tools.webSearchTool(func(ctx context.Context, req WebSearchRequest) (WebSearchResponse, error) {
 				return gateway.webSearch(ctx, a.Model(), req)
@@ -97,12 +121,21 @@ func (a *Agent) Model() string {
 
 // setModel changes the alias within the current gateway and credential scope.
 func (a *Agent) setModel(alias string) error {
-	if !validChatModel(alias) {
+	if !validChatModel(alias) && !validLocalModel(alias) {
 		return errChatModel
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.model = withModelAlias(a.model, alias)
+	current := a.model
+	if router, ok := a.Provider.(*providerRouter); ok {
+		if strings.HasPrefix(current, LocalModelPrefix) && !strings.HasPrefix(alias, LocalModelPrefix) {
+			current = router.hostedSelection()
+		}
+		a.model = withModelAlias(current, alias)
+		router.rememberHosted(a.model)
+	} else {
+		a.model = withModelAlias(current, alias)
+	}
 	return nil
 }
 
@@ -125,6 +158,9 @@ func (a *Agent) SetEffort(effort string) error {
 }
 
 func withModelAlias(model, alias string) string {
+	if strings.HasPrefix(alias, LocalModelPrefix) || strings.HasPrefix(model, LocalModelPrefix) {
+		return alias
+	}
 	if i := strings.LastIndexByte(model, '/'); strings.HasPrefix(model, scopedModelPrefix) && i >= len(scopedModelPrefix) {
 		return model[:i+1] + alias
 	}
@@ -132,7 +168,10 @@ func withModelAlias(model, alias string) string {
 }
 
 // ProviderFor names the gateway serving the session.
-func (a *Agent) ProviderFor(_ string) string {
+func (a *Agent) ProviderFor(model string) string {
+	if p, ok := a.Provider.(*providerRouter); ok {
+		return p.forModel(model).ID()
+	}
 	if a.Provider == nil {
 		return ""
 	}
@@ -367,7 +406,7 @@ func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string
 		// slug can carry a dated variant.
 		model := req.Model
 		provider := a.ProviderFor(model)
-		a.append(Message{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls, turn: turn})
+		a.append(Message{Role: "assistant", Content: res.Content, Reasoning: res.Reasoning, ToolCalls: res.ToolCalls, turn: turn})
 		usage := res.Usage
 		a.Session.Write(Record{Type: "assistant", Turn: turn, Role: "assistant", Model: model, Provider: provider, Content: res.Content, ToolCalls: res.ToolCalls, Usage: &usage, GatewayModel: res.GatewayModel, GatewayAdapter: res.GatewayAdapter})
 		emit(Event{Kind: EventUsage, Usage: usage, Model: model})
