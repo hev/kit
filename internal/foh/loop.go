@@ -265,7 +265,7 @@ func (a *Agent) append(msgs ...Message) {
 	}
 }
 
-func (a *Agent) request(live string) ChatRequest {
+func (a *Agent) request() ChatRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	msgs := make([]Message, 0, len(a.history)+1)
@@ -273,14 +273,11 @@ func (a *Agent) request(live string) ChatRequest {
 		msgs = append(msgs, Message{Role: "system", Content: a.system})
 	}
 	msgs = append(msgs, a.history...)
-	// Keep the first system message and all stored history independent of the
-	// current workspace snapshot. Only the newest user message carries it.
-	if live != "" {
-		for i := len(msgs) - 1; i >= 0; i-- {
-			if msgs[i].Role == "user" {
-				msgs[i].Content = "[Current workspace context]\n" + live + "\n\n[User message]\n" + msgs[i].Content
-				break
-			}
+	// Render each snapshot on a copy so history and session content stay clean.
+	// Never move context onto a newer user message (including injected steers).
+	for i := range msgs {
+		if msgs[i].liveContext != "" {
+			msgs[i].Content = "[Current workspace context]\n" + msgs[i].liveContext + "\n\n[User message]\n" + msgs[i].Content
 		}
 	}
 	req := ChatRequest{Model: a.model, Messages: msgs, ReasoningEffort: a.effort}
@@ -370,7 +367,7 @@ func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string
 		live = strings.TrimSpace(live + "\n" + workspace)
 	}
 	a.syncSecrets()
-	a.append(Message{Role: "user", Content: user, turn: turn})
+	a.append(Message{Role: "user", Content: user, turn: turn, liveContext: live})
 	a.Session.Write(Record{Type: "user", Turn: turn, Role: "user", Content: user, Model: cur, Provider: a.ProviderFor(cur), EscalationMetadata: escalation})
 	steps := a.MaxSteps
 	if steps <= 0 {
@@ -380,7 +377,7 @@ func (a *Agent) runAttempt(ctx context.Context, turn int, user, workspace string
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
-		req := a.request(live)
+		req := a.request()
 		req.Model = cur
 		thought := newReasoningClock(emit)
 		res, err := a.Provider.Stream(ctx, req, func(d Delta) {
