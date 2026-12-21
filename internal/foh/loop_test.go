@@ -450,9 +450,9 @@ func TestGatewayStaticPromptAndNativeTurnTrace(t *testing.T) {
 		}
 	}
 	if !strings.Contains(first.Messages[1].Content, "first timestamp\npeers: 1") ||
-		second.Messages[1].Content != "dispatch now" ||
+		second.Messages[1].Content != first.Messages[1].Content ||
 		!strings.Contains(second.Messages[len(second.Messages)-1].Content, "second timestamp\npeers: 2") {
-		t.Fatal("live state was missing, stale, or persisted in history")
+		t.Fatal("live state was missing, stale, or changed on an earlier message")
 	}
 	if output.String() != "safe text [REDACTED] [REDACTED] [REDACTED]" {
 		t.Fatal("gateway output failed to preserve text or redact credentials")
@@ -487,5 +487,129 @@ func TestGatewayStaticPromptAndNativeTurnTrace(t *testing.T) {
 	}
 	if links != 1 {
 		t.Fatalf("trace linked %d successful dispatches, want one", links)
+	}
+}
+
+// Compare the actual JSON representation, including reasoning and tool calls,
+// rather than just Content: the provider must be able to reuse every old token.
+func assertRequestPrefix(t *testing.T, before, after ChatRequest) {
+	t.Helper()
+	if len(after.Messages) <= len(before.Messages) {
+		t.Fatalf("request did not extend prefix: %d -> %d", len(before.Messages), len(after.Messages))
+	}
+	marshal := func(v any) string {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if got, want := marshal(after.Messages[:len(before.Messages)]), marshal(before.Messages); got != want {
+		t.Fatalf("message prefix changed:\n got %s\nwant %s", got, want)
+	}
+	if marshal(after.Tools) != marshal(before.Tools) {
+		t.Fatal("tool specifications changed between requests")
+	}
+}
+
+func TestLoopLiveContextAppendOnly(t *testing.T) {
+	for _, steer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("steer=%t", steer), func(t *testing.T) {
+			p := &scripted{replies: []ChatResult{
+				{Reasoning: "first reasoning", ToolCalls: []ToolCall{call("c1", "tick", `{}`)}},
+				{Reasoning: "second reasoning", ToolCalls: []ToolCall{call("c2", "tick", `{}`)}},
+				{Content: "first answer", Reasoning: "final reasoning"},
+				{Content: "second answer"},
+			}}
+			tools := NewToolset(t.TempDir(), noHev)
+			a := NewAgent(p, tools, "test/a", "STATIC SYSTEM")
+			tools.Register(Tool{Spec: FunctionSpec{Name: "tick", Parameters: schema(`{"type":"object"}`)},
+				Run: func(context.Context, json.RawMessage) ToolResult {
+					if steer && !a.Steer("keep going") {
+						t.Error("steer refused")
+					}
+					return ToolResult{Content: "ok"}
+				}})
+			calls := 0
+			a.LiveContext = func() string {
+				calls++
+				return fmt.Sprintf("time: 2026-12-21T00:00:%02dZ", calls)
+			}
+			session, err := OpenSession(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Session = session
+			t.Cleanup(func() { session.Close() })
+			if err := a.run(context.Background(), "first user", "peers: first", nil); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 || len(p.requests) != 3 {
+				t.Fatalf("first turn: live calls=%d requests=%d", calls, len(p.requests))
+			}
+			for i := 1; i < len(p.requests); i++ {
+				assertRequestPrefix(t, p.requests[i-1], p.requests[i])
+			}
+			firstContext := "[Current workspace context]\ntime: 2026-12-21T00:00:01Z\npeers: first\n\n[User message]\nfirst user"
+			if p.requests[0].Messages[1].Content != firstContext {
+				t.Fatalf("first context = %q", p.requests[0].Messages[1].Content)
+			}
+			if err := a.run(context.Background(), "second user", "peers: second", nil); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 2 || len(p.requests) != 4 {
+				t.Fatalf("second turn: live calls=%d requests=%d", calls, len(p.requests))
+			}
+			assertRequestPrefix(t, p.requests[2], p.requests[3])
+			last := p.requests[3].Messages
+			want := "[Current workspace context]\ntime: 2026-12-21T00:00:02Z\npeers: second\n\n[User message]\nsecond user"
+			if last[len(last)-1].Content != want {
+				t.Fatalf("second context = %q", last[len(last)-1].Content)
+			}
+			if a.History()[0].Content != "first user" {
+				t.Fatal("live context polluted history content")
+			}
+			for _, m := range last {
+				if strings.Contains(m.Content, SteerPrefix) && m.Content != SteerPrefix+"keep going" {
+					t.Fatalf("live context moved to steer: %q", m.Content)
+				}
+			}
+			if err := session.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range readSession(t, session.Path) {
+				if strings.Contains(r.Content, "[Current workspace context]") {
+					t.Fatal("live context polluted session log")
+				}
+			}
+		})
+	}
+}
+
+func TestLoopLiveContextEmpty(t *testing.T) {
+	for _, live := range []struct {
+		name string
+		fn   func() string
+	}{{"nil", nil}, {"empty", func() string { return "" }}} {
+		t.Run(live.name, func(t *testing.T) {
+			p := &scripted{replies: []ChatResult{{Content: "one"}, {Content: "two"}}}
+			a := NewAgent(p, nil, "test/a", "SYSTEM")
+			a.LiveContext = live.fn
+			for _, user := range []string{"first", "second"} {
+				if err := a.Run(context.Background(), user, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertRequestPrefix(t, p.requests[0], p.requests[1])
+			for _, m := range p.requests[1].Messages {
+				if strings.Contains(m.Content, "[Current workspace context]") {
+					t.Fatalf("unexpected context wrapper: %q", m.Content)
+				}
+			}
+			if p.requests[1].Messages[1].Content != "first" || p.requests[1].Messages[3].Content != "second" {
+				t.Fatal("empty context changed user messages")
+			}
+		})
 	}
 }

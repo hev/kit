@@ -19,13 +19,14 @@ import (
 
 // Message is one OpenAI-compatible chat message.
 type Message struct {
-	turn       int        // local history provenance for retry boundaries
-	Role       string     `json:"role"`
-	Reasoning  string     `json:"reasoning_content,omitempty"`
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	Name       string     `json:"name,omitempty"`
+	turn        int        // local history provenance for retry boundaries
+	liveContext string     // immutable per-user-message snapshot; rendered only in requests
+	Role        string     `json:"role"`
+	Reasoning   string     `json:"reasoning_content,omitempty"`
+	Content     string     `json:"content"`
+	ToolCalls   []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID  string     `json:"tool_call_id,omitempty"`
+	Name        string     `json:"name,omitempty"`
 }
 
 // ToolCall is an assistant request to run a tool.
