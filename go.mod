@@ -23,7 +23,7 @@ require (
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.64.0
-	mvdan.cc/sh/v3 v3.14.1
+	mvdan.cc/sh/v3 v3.15.0
 )
 
 require (
