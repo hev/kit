@@ -53,7 +53,7 @@ func publicTraceConfig() (string, string, publictrace.Author, error) {
 
 func newTracesPublishCmd() *cobra.Command {
 	var tree, context, images, dry, asJSON bool
-	var title, note, author, out, namespace string
+	var title, note, author, out, namespace, orderFile, reportFile string
 	c := &cobra.Command{Use: "publish <id...>", Short: "Publish a scrubbed public trace snapshot", Args: cobra.MinimumNArgs(1)}
 	c.RunE = func(cmd *cobra.Command, args []string) error {
 		var store traceStore
@@ -222,7 +222,21 @@ func newTracesPublishCmd() *cobra.Command {
 		if len(args) > 1 {
 			kind = "bundle"
 		}
-		snap, e := publictrace.Build(inputs, publictrace.Options{Kind: kind, Title: title, Note: note, Author: identity, IncludeContext: context, IncludeImages: images})
+		var order, report string
+		for _, attachment := range []struct {
+			path   string
+			target *string
+		}{{orderFile, &order}, {reportFile, &report}} {
+			if attachment.path == "" {
+				continue
+			}
+			data, err := os.ReadFile(attachment.path)
+			if err != nil {
+				return fmt.Errorf("read public trace attachment: %w", err)
+			}
+			*attachment.target = string(data)
+		}
+		snap, e := publictrace.Build(inputs, publictrace.Options{Order: order, Report: report, Kind: kind, Title: title, Note: note, Author: identity, IncludeContext: context, IncludeImages: images})
 		if e != nil {
 			return e
 		}
@@ -278,6 +292,8 @@ func newTracesPublishCmd() *cobra.Command {
 	f.BoolVar(&context, "include-context", false, "Include scrubbed start context")
 	f.BoolVar(&images, "include-images", false, "Include scrubbed image metadata")
 	f.BoolVar(&dry, "dry-run", false, "Build locally without network calls")
+	f.StringVar(&orderFile, "order-file", "", "Attach an order file (scrubbed and size-capped)")
+	f.StringVar(&reportFile, "report-file", "", "Attach a report file (scrubbed and size-capped)")
 	f.StringVar(&out, "out", "", "Write snapshot JSON")
 	f.BoolVar(&asJSON, "json", false, "Print JSON result")
 	f.StringVar(&namespace, "namespace", "", "Trace namespace")
