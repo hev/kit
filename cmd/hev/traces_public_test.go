@@ -57,11 +57,17 @@ func TestPublicCLI(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("HEV_KIT_SERVICE", srv.URL)
+	orderPath, reportPath := filepath.Join(home, "order.md"), filepath.Join(home, "report.md")
+	for _, path := range []string{orderPath, reportPath} {
+		if err := os.WriteFile(path, []byte("---\nhost: private\nreply: route\n---\n# Attached\ninternal/foo.go\nsk-abcdefghijklmnopqrstuvwxyz123456"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	out := filepath.Join(home, "snapshot.json")
 	cmd := newTracesPublishCmd()
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
-	cmd.SetArgs([]string{"0b0b0b0b", "--dry-run", "--out", out, "--json", "--title", "public title", "--note", "public note", "--author", "hevbot"})
+	cmd.SetArgs([]string{"0b0b0b0b", "--dry-run", "--out", out, "--json", "--order-file", orderPath, "--report-file", reportPath, "--title", "public title", "--note", "public note", "--author", "hevbot"})
 	if e := cmd.Execute(); e != nil {
 		t.Fatal(e)
 	}
@@ -78,6 +84,11 @@ func TestPublicCLI(t *testing.T) {
 	}
 	if snapshot.Title != "public title" || snapshot.Note != "public note" || snapshot.Author.Handle != "hevbot" || !strings.Contains(buf.String(), `"sessions":1`) {
 		t.Fatalf("snapshot/summary: %s %s", data, buf.String())
+	}
+	for _, text := range []string{snapshot.Order, snapshot.Report, snapshot.Sessions[0].Order, snapshot.Sessions[0].Report} {
+		if !strings.Contains(text, "# Attached\ninternal/foo.go") || strings.Contains(text, "host:") || strings.Contains(text, "reply:") || strings.Contains(text, "sk-abcdefghijklmnopqrstuvwxyz") {
+			t.Fatalf("attachment: %q", text)
+		}
 	}
 	cmd = newTracesPublishCmd()
 	cmd.SetOut(&buf)

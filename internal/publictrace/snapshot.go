@@ -11,9 +11,11 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hev/kit/internal/redact"
 	"github.com/hev/kit/internal/trace"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 type Author struct {
@@ -27,6 +29,8 @@ type Redaction struct {
 	ImagesIncluded       bool          `json:"images_included"`
 }
 type Snapshot struct {
+	Order         string    `json:"order,omitempty"`
+	Report        string    `json:"report,omitempty"`
 	SchemaVersion int       `json:"schema_version"`
 	Kind          string    `json:"kind"`
 	Title         string    `json:"title"`
@@ -37,6 +41,8 @@ type Snapshot struct {
 	Sessions      []Session `json:"sessions"`
 }
 type Session struct {
+	Order   string      `json:"order,omitempty"`
+	Report  string      `json:"report,omitempty"`
 	ID      string      `json:"public_session_id"`
 	Parent  string      `json:"parent_public_session_id"`
 	Harness string      `json:"harness"`
@@ -80,6 +86,7 @@ type Input struct {
 }
 type Options struct {
 	Kind, Title, Note             string
+	Order, Report                 string
 	Author                        Author
 	IncludeContext, IncludeImages bool
 }
@@ -361,6 +368,13 @@ func Build(inputs []Input, o Options) (*Snapshot, error) {
 		}
 		turns := append([]trace.Turn(nil), in.Turns...)
 		sort.SliceStable(turns, func(i, j int) bool { return turns[i].Seq < turns[j].Seq })
+		out.Order, out.Report = extractDocuments(turns)
+		if o.Order != "" {
+			out.Order = stripFrontmatter(o.Order)
+		}
+		if o.Report != "" {
+			out.Report = stripFrontmatter(o.Report)
+		}
 		for _, t := range turns {
 			pt := Turn{Seq: t.Seq, TS: t.TS, Role: t.Role, Model: t.Model, Effort: t.Effort, Sidechain: t.IsSidechain, Blocks: []Block{}}
 			if o.IncludeContext && out.Context == nil && t.StartContext != nil {
@@ -381,6 +395,9 @@ func Build(inputs []Input, o Options) (*Snapshot, error) {
 		}
 		s.Sessions = append(s.Sessions, out)
 	}
+	// The first topologically ordered session is the snapshot's primary
+	// session; bundles retain each additional session's own documents.
+	s.Order, s.Report = s.Sessions[0].Order, s.Sessions[0].Report
 	// Scrub a detached JSON-shaped value, including optional context, without
 	// mutating the archive's pointers. All retained string fields pass this path.
 	return scrubSnapshot(s, inputs, scrub)
@@ -528,6 +545,11 @@ func scrubSnapshot(s *Snapshot, inputs []Input, scrub *redact.Scrubber) (*Snapsh
 		}
 	}
 	walk(reflect.ValueOf(&detached).Elem())
+	detached.Order, detached.Report = capDocument(detached.Order), capDocument(detached.Report)
+	for i := range detached.Sessions {
+		detached.Sessions[i].Order = capDocument(detached.Sessions[i].Order)
+		detached.Sessions[i].Report = capDocument(detached.Sessions[i].Report)
+	}
 	return &detached, nil
 }
 func scrubAny(v any, clean func(string) string) any {
@@ -551,4 +573,271 @@ func scrubAny(v any, clean func(string) string) any {
 		return x
 	}
 	return v
+}
+
+// Documents are capped after scrubbing so expanding redaction markers cannot
+// exceed the wire limit or split a UTF-8 character.
+const documentLimit = 131072
+
+func capDocument(s string) string {
+	if len(s) <= documentLimit {
+		return s
+	}
+	s = s[:documentLimit]
+	for !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+func stripFrontmatter(s string) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+	if strings.HasPrefix(s, "---\n") {
+		if end := strings.Index(s[4:], "\n---"); end >= 0 {
+			tail := s[4+end+4:]
+			if tail == "" || strings.HasPrefix(tail, "\n") {
+				return strings.TrimSpace(tail)
+			}
+		}
+	}
+	return s
+}
+
+var dispatchListing = regexp.MustCompile(`^(?:(?:inbox|order|report|meta|status)\.(?:md|json)|wt)(?:[\t ]|\r?$)`)
+var documentNoise = regexp.MustCompile(`(?m)^(?:cat: \.\./inbox\.md|## [^\n]*\.\.\.[^\n]*|On branch |nothing to commit|Changes not staged|Untracked files:|(?:git status(?: -sb)?|ls \.\.)$|# (?:Inbox|Dispatcher inbox)\b)`)
+
+// Only reads with a known destination are eligible. Result IDs are essential:
+// tools may run concurrently and their outputs need not arrive in call order.
+func readDocument(b trace.Block) string {
+	text := documentCommand(b)
+	if file, err := syntax.NewParser().Parse(strings.NewReader(text), ""); err == nil {
+		kind := ""
+		syntax.Walk(file, func(node syntax.Node) bool {
+			call, ok := node.(*syntax.CallExpr)
+			if !ok || len(call.Args) < 2 || call.Args[0].Lit() != "cat" {
+				return true
+			}
+			// The document must be the first file operand; otherwise the result's
+			// beginning belongs to another file and has no trustworthy boundary.
+			i := 1
+			if call.Args[i].Lit() == "--" {
+				i++
+			}
+			if i >= len(call.Args) {
+				return true
+			}
+			for _, candidate := range []string{"order", "report"} {
+				if literalDocumentWord(call.Args[i]) == "../"+candidate+".md" && kind == "" {
+					kind = candidate
+				}
+			}
+			return true
+		})
+		if kind != "" {
+			return kind
+		}
+	}
+	name := strings.ToLower(b.ToolName)
+	if name == "read_file" || name == "read" || name == "functions.read_file" {
+		for _, kind := range []string{"order", "report"} {
+			path := "../" + kind + ".md"
+			for _, field := range strings.FieldsFunc(b.Text, func(r rune) bool { return strings.ContainsRune(" \t\r\n\"'{}:,", r) }) {
+				if field == path {
+					return kind
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func resultDocument(s string, listing bool) string {
+	// Codex wrappers contain process metadata before Output:, and some exec
+	// tools return a JSON object whose output member holds the actual text.
+	var envelope struct {
+		Output string `json:"output"`
+	}
+	if json.Unmarshal([]byte(s), &envelope) == nil && envelope.Output != "" {
+		s = envelope.Output
+	}
+	if i := strings.Index(s, "\nOutput:\n"); i >= 0 {
+		s = s[i+9:]
+	}
+	s = stripFrontmatter(s)
+	// Noise-like lines inside fenced examples are still document content.
+	fence := ""
+	offset := 0
+	for _, line := range strings.SplitAfter(s, "\n") {
+		trimmed := strings.TrimSpace(line)
+		marker := ""
+		if strings.HasPrefix(trimmed, "```") {
+			marker = "```"
+		}
+		if strings.HasPrefix(trimmed, "~~~") {
+			marker = "~~~"
+		}
+		if marker != "" {
+			if fence == "" {
+				fence = marker
+			} else if fence == marker {
+				fence = ""
+			}
+		} else if fence == "" && (documentNoise.MatchString(line) || (listing && dispatchListing.MatchString(strings.TrimRight(line, "\r\n")))) {
+			s = s[:offset]
+			break
+		}
+		offset += len(line)
+	}
+	return strings.TrimSpace(s)
+}
+
+func extractDocuments(turns []trace.Turn) (order, report string) {
+	pending := map[string]string{}
+	writes := map[string]string{}
+	listings := map[string]bool{}
+	for _, t := range turns {
+		for _, b := range t.Blocks {
+			switch b.Type {
+			case "tool_use":
+				if kind := readDocument(b); kind != "" && b.ToolUseID != "" {
+					pending[b.ToolUseID] = kind
+					listings[b.ToolUseID] = strings.Contains(documentCommand(b), "ls ..")
+				}
+				// Capture literal file writes, never reconstruct shell substitutions.
+				if value, ok := writtenReport(b); ok && b.ToolUseID != "" {
+					writes[b.ToolUseID] = stripFrontmatter(value)
+				}
+			case "tool_result":
+				if value, ok := writes[b.ToolUseID]; ok {
+					if !b.IsError && (b.ExitCode == nil || *b.ExitCode == 0) {
+						report = value
+					}
+					delete(writes, b.ToolUseID)
+				}
+				kind := pending[b.ToolUseID]
+				delete(pending, b.ToolUseID)
+				// A chained inbox read can fail after cat has emitted the full order.
+				if kind == "" || (b.IsError && kind != "order") {
+					continue
+				}
+				value := resultDocument(b.Text, listings[b.ToolUseID])
+				delete(listings, b.ToolUseID)
+				if kind == "order" && order == "" && (strings.HasPrefix(value, "# ") || strings.Contains(value, "\n## Goal") || strings.HasPrefix(value, "## Goal") || strings.Contains(value, "## Acceptance") || strings.Contains(value, "## Scope")) {
+					order = value
+				}
+				if kind == "report" {
+					report = value
+				}
+			}
+		}
+	}
+	return
+}
+
+func writtenReport(b trace.Block) (string, bool) {
+	// write_file tools retain JSON input in some normalizers.
+	if strings.Contains(strings.ToLower(b.ToolName), "write") {
+		start := strings.IndexByte(b.Text, '{')
+		if start >= 0 {
+			var v struct {
+				Path     string `json:"path"`
+				FilePath string `json:"file_path"`
+				Content  string `json:"content"`
+			}
+			if json.Unmarshal([]byte(b.Text[start:]), &v) == nil && (v.Path == "../report.md" || v.FilePath == "../report.md") {
+				return v.Content, true
+			}
+		}
+	}
+	// A literal cat heredoc with an explicit output destination is a full
+	// report write. Parse shell syntax so quoted examples cannot become writes.
+	if file, err := syntax.NewParser().Parse(strings.NewReader(documentCommand(b)), ""); err == nil {
+		content, found := "", false
+		syntax.Walk(file, func(node syntax.Node) bool {
+			stmt, ok := node.(*syntax.Stmt)
+			if !ok {
+				return true
+			}
+			call, ok := stmt.Cmd.(*syntax.CallExpr)
+			if !ok || len(call.Args) != 1 || call.Args[0].Lit() != "cat" {
+				return true
+			}
+			destination := false
+			var heredoc *syntax.Word
+			for _, redir := range stmt.Redirs {
+				if redir.Op == syntax.RdrOut && literalDocumentWord(redir.Word) == "../report.md" {
+					destination = true
+				}
+				if redir.Hdoc != nil {
+					heredoc = redir.Hdoc
+				}
+			}
+			if destination && heredoc != nil {
+				value := literalDocumentWord(heredoc)
+				if value != "" {
+					content, found = value, true
+				}
+			}
+			return true
+		})
+		if found {
+			return content, true
+		}
+	}
+	lines := strings.Split(b.Text, "\n")
+	for i, line := range lines {
+		if strings.Contains(b.ToolName, "apply_patch") && line == "*** Add File: ../report.md" {
+			var content []string
+			for _, next := range lines[i+1:] {
+				if strings.HasPrefix(next, "*** ") {
+					break
+				}
+				if strings.HasPrefix(next, "+") {
+					content = append(content, next[1:])
+				}
+			}
+			return strings.Join(content, "\n"), true
+		}
+
+	}
+	return "", false
+}
+
+// Normalized tool input can carry the tool name and named command argument.
+func documentCommand(b trace.Block) string {
+	text := strings.TrimSpace(strings.TrimPrefix(b.Text, b.ToolName))
+	for _, prefix := range []string{"cmd:", "command:"} {
+		text = strings.TrimSpace(strings.TrimPrefix(text, prefix))
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(text), &fields) == nil {
+		for _, key := range []string{"cmd", "command"} {
+			var command string
+			if json.Unmarshal(fields[key], &command) == nil {
+				return command
+			}
+		}
+	}
+	return text
+}
+func literalDocumentWord(w *syntax.Word) string {
+	var value strings.Builder
+	for _, part := range w.Parts {
+		switch part := part.(type) {
+		case *syntax.Lit:
+			value.WriteString(part.Value)
+		case *syntax.SglQuoted:
+			value.WriteString(part.Value)
+		case *syntax.DblQuoted:
+			for _, nested := range part.Parts {
+				lit, ok := nested.(*syntax.Lit)
+				if !ok {
+					return ""
+				}
+				value.WriteString(lit.Value)
+			}
+		default:
+			return ""
+		}
+	}
+	return value.String()
 }

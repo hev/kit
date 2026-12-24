@@ -648,3 +648,120 @@ func TestPublicV14PathScrubbing(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicDocuments(t *testing.T) {
+	private := strings.Join([]string{"sk-abcdefghijklmnopqrstuvwxyz123456", "hk_abcdefghijklmnopqrstuvwxyz123456", "tpuf_abcdefghijklmnopqrstuvwxyz123456", "-----BEGIN PRIVATE KEY-----\nmaterial\n-----END PRIVATE KEY-----", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature", "/Users/alice/work/a.go", "/home/bob/private", `C:\Users\carol\private`, "oven 100.88.1.2 oven.tail.ts.net"}, "\n")
+	markdown := "# Engineering order\n\n## Goal\nKeep scope.\n## Scope\ninternal/foo.go\n## Acceptance\n```go\nvar ok = true\n```\n" + private
+	document := "---\nhost: oven\nreply: private-routing\n---\n" + markdown
+	inputs := []Input{{Row: trace.SessionRow{SessionID: "session", Host: "oven"}, Turns: []trace.Turn{
+		{Seq: 1, Blocks: []trace.Block{{Type: "tool_use", ToolUseID: "order", ToolName: "exec_command", Text: "cat ../order.md ../inbox.md; git status -sb"}}},
+		{Seq: 2, Blocks: []trace.Block{{Type: "tool_result", ToolUseID: "other", Text: "# wrong order.md"}, {Type: "tool_result", ToolUseID: "order", IsError: true, Text: document + "\ncat: ../inbox.md: No such file\n## branch...origin/main"}}},
+		{Seq: 3, Blocks: []trace.Block{{Type: "tool_use", ToolName: "exec_command", Text: "cat > ../report.md <<'EOF'\nold report\nEOF"}}},
+		{Seq: 4, Blocks: []trace.Block{{Type: "tool_use", ToolUseID: "report", ToolName: "read_file", Text: "path: ../report.md"}}},
+		{Seq: 5, Blocks: []trace.Block{{Type: "tool_result", ToolUseID: "report", Text: document}}},
+	}}}
+	a, err := Build(inputs, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Build(inputs, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{a.Order, a.Report, a.Sessions[0].Order, a.Sessions[0].Report} {
+		for _, bad := range []string{"host:", "reply:", "private-routing", "sk-abcdefghijklmnopqrstuvwxyz", "hk_abcdefghijklmnopqrstuvwxyz", "tpuf_abcdefghijklmnopqrstuvwxyz", "material", "eyJhbGci", "alice", "bob", "carol", "oven", "100.88.1.2", "cat:", "origin/main", "wrong", "old report"} {
+			if strings.Contains(text, bad) {
+				t.Errorf("leaked %q: %s", bad, text)
+			}
+		}
+		for _, good := range []string{"# Engineering order", "## Goal", "## Scope", "## Acceptance", "internal/foo.go", "```go\nvar ok = true\n```"} {
+			if !strings.Contains(text, good) {
+				t.Errorf("lost %q: %s", good, text)
+			}
+		}
+	}
+	if a.Order == b.Order || a.Report == b.Report {
+		t.Fatal("document secrets were not re-salted")
+	}
+	override, err := Build(inputs, Options{Order: "---\nhost: private\n---\n# Override", Report: "# Final"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if override.Order != "# Override" || override.Report != "# Final" || override.Sessions[0].Order != override.Order {
+		t.Fatalf("overrides: %+v", override)
+	}
+}
+
+func TestPublicDocumentRejectionAndLimits(t *testing.T) {
+	for _, call := range []trace.Block{{Type: "tool_use", ToolUseID: "x", Text: "rg order.md"}, {Type: "tool_use", ToolUseID: "x", Text: "echo cat ../order.md"}, {Type: "tool_result", ToolUseID: "x", Text: "cat ../order.md"}} {
+		order, _ := extractDocuments([]trace.Turn{{Blocks: []trace.Block{call, {Type: "tool_result", ToolUseID: "x", Text: "# Apparently real order\n## Goal\nBut unrelated"}}}})
+		if order != "" {
+			t.Fatalf("promoted unrelated output: %q", order)
+		}
+	}
+	s, err := Build([]Input{{Row: trace.SessionRow{SessionID: "a"}}}, Options{Order: strings.Repeat("界", documentLimit), Report: strings.Repeat("hk_abcdefghijklmnopqrstuvwxyz123456 ", 6000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{s.Order, s.Report, s.Sessions[0].Order, s.Sessions[0].Report} {
+		if len(text) > documentLimit || !json.Valid([]byte(fmt.Sprintf("%q", text))) {
+			t.Fatal("invalid cap")
+		}
+	}
+	absent, _ := Build([]Input{{Row: trace.SessionRow{SessionID: "a"}}}, Options{})
+	raw, _ := json.Marshal(absent)
+	if strings.Contains(string(raw), `"order":`) || strings.Contains(string(raw), `"report":`) {
+		t.Fatal("optional fields serialized empty")
+	}
+}
+
+func TestPublicDocumentToolForms(t *testing.T) {
+	for _, call := range []trace.Block{
+		{ToolName: "exec_command", Text: "exec_command cmd: cat '../order.md'\nmax_output_tokens: 1000"},
+		{ToolName: "Bash", Text: "Bash cat ../order.md; git status -sb"},
+		{ToolName: "Read", Text: "Read ../order.md"},
+		{ToolName: "exec_command", Text: `{"cmd":"cat ../order.md"}`},
+	} {
+		call.Type, call.ToolUseID = "tool_use", "x"
+		order, _ := extractDocuments([]trace.Turn{{Blocks: []trace.Block{call, {Type: "tool_result", ToolUseID: "x", Text: "Process exited with code 0\nOutput:\n---\nhost: private\n---\n# Order\n```sh\ngit status\n```\n# Inbox\nprivate inbox\n## branch...origin/main"}}}})
+		if order != "# Order\n```sh\ngit status\n```" {
+			t.Errorf("%+v: %q", call, order)
+		}
+	}
+	for _, call := range []string{`echo 'cat ../order.md'`, `echo 'example; cat ../order.md'`, "rg order.md", "cat other.md ../order.md"} {
+		order, _ := extractDocuments([]trace.Turn{{Blocks: []trace.Block{{Type: "tool_use", ToolUseID: "x", Text: call}, {Type: "tool_result", ToolUseID: "x", Text: "# Unrelated"}}}})
+		if order != "" {
+			t.Errorf("promoted %q", call)
+		}
+	}
+	for _, write := range []trace.Block{
+		{ToolName: "exec_command", Text: "cat > ../report.md <<'EOF'\n# Final\ninternal/foo.go\nEOF"},
+		{ToolName: "exec_command", Text: "cat <<'EOF' > ../report.md\n# Final\ninternal/foo.go\nEOF"},
+		{ToolName: "apply_patch", Text: "*** Begin Patch\n*** Add File: ../report.md\n+# Final\n+internal/foo.go\n*** End Patch"},
+		{ToolName: "write_file", Text: `{"path":"../report.md","content":"# Final\ninternal/foo.go"}`},
+	} {
+		write.Type, write.ToolUseID = "tool_use", "w"
+		for _, failed := range []bool{false, true} {
+			_, report := extractDocuments([]trace.Turn{{Blocks: []trace.Block{write, {Type: "tool_result", ToolUseID: "w", IsError: failed}}}})
+			want := "# Final\ninternal/foo.go"
+			if failed {
+				want = ""
+			}
+			if report != want {
+				t.Errorf("write %+v failed=%v: %q", write, failed, report)
+			}
+		}
+	}
+}
+
+func TestPublicOrderListingBoundary(t *testing.T) {
+	for _, tc := range []struct{ command, output, want string }{
+		{"cat ../order.md; ls ..", "# Order\n## Acceptance\nKeep internal/foo.go\norder.md\nreport.md\nwt\n", "# Order\n## Acceptance\nKeep internal/foo.go"},
+		{"cat ../order.md", "# Order\norder.md\ninternal/foo.go", "# Order\norder.md\ninternal/foo.go"},
+	} {
+		order, _ := extractDocuments([]trace.Turn{{Blocks: []trace.Block{{Type: "tool_use", ToolUseID: "x", Text: tc.command}, {Type: "tool_result", ToolUseID: "x", Text: tc.output}}}})
+		if order != tc.want {
+			t.Errorf("%s: got %q want %q", tc.command, order, tc.want)
+		}
+	}
+}
