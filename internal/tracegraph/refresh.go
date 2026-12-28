@@ -67,6 +67,9 @@ func readLocalJSON(path string, out any, strict bool) error {
 	if err != nil || len(b) > MaxManifestBytes {
 		return errors.New("cannot read bounded refresh source")
 	}
+	if err := uniqueManifestKeys(json.NewDecoder(bytes.NewReader(b)), 0); err != nil {
+		return err
+	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	if strict {
 		d.DisallowUnknownFields()

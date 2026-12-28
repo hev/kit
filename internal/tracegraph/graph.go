@@ -99,14 +99,14 @@ func ReadManifest(r io.Reader) (Manifest, error) {
 }
 
 // Duplicate JSON keys can hide a graph field behind a later empty value.
-// Reject them at every level before decoding the public manifest whitelist.
+// Reject them at every level before decoding manifests or local refresh sources.
 func uniqueManifestKeys(d *json.Decoder, depth int) error {
 	if depth > 32 {
-		return errors.New("manifest JSON nesting exceeds limit")
+		return errors.New("JSON nesting exceeds limit")
 	}
 	token, err := d.Token()
 	if err != nil {
-		return errors.New("invalid manifest JSON")
+		return errors.New("invalid JSON")
 	}
 	delim, compound := token.(json.Delim)
 	if !compound {
@@ -121,7 +121,7 @@ func uniqueManifestKeys(d *json.Decoder, depth int) error {
 			// encoding/json matches struct fields without regard to case.
 			name = strings.ToLower(name)
 			if err != nil || !ok || seen[name] {
-				return errors.New("invalid or duplicate manifest JSON key")
+				return errors.New("invalid or duplicate JSON key")
 			}
 			seen[name] = true
 			if err := uniqueManifestKeys(d, depth+1); err != nil {
@@ -135,10 +135,10 @@ func uniqueManifestKeys(d *json.Decoder, depth int) error {
 			}
 		}
 	default:
-		return errors.New("invalid manifest JSON delimiter")
+		return errors.New("invalid JSON delimiter")
 	}
 	if _, err := d.Token(); err != nil {
-		return errors.New("invalid manifest JSON")
+		return errors.New("invalid JSON")
 	}
 	return nil
 }

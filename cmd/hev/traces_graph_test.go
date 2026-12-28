@@ -154,6 +154,67 @@ func TestTracesGraphRefreshRejectsAttemptProvenanceReplacement(t *testing.T) {
 	}
 }
 
+func TestTracesGraphRefreshSourceJSONKeys(t *testing.T) {
+	const result = `{"session_id":"session-one","trace_id":"trace-original","head_sha":"rev-original"}`
+	const source = `{"namespace":"orders","id":"order-example","history_file":"history.json","result_file":"result.json"}`
+	for _, tc := range []struct {
+		name, file, body string
+		deny             bool
+	}{
+		{"mapping_root", "sources.json", `{"version":2,"version":1,"sources":[` + source + `]}`, true},
+		{"mapping_case", "sources.json", `{"VERSION":2,"version":1,"sources":[` + source + `]}`, true},
+		{"mapping_nested", "sources.json", `{"version":1,"sources":[{"namespace":"wrong","namespace":"orders","id":"order-example","history_file":"history.json","result_file":"result.json"}]}`, true},
+		{"mapping_nested_case", "sources.json", `{"version":1,"sources":[{"namespace":"orders","ID":"wrong","id":"order-example","history_file":"history.json","result_file":"result.json"}]}`, true},
+		{"history_root", "history.json", `{"attempts":[],"attempts":[{"number":1,"result":` + result + `}]}`, true},
+		{"history_root_case", "history.json", `{"ATTEMPTS":[],"attempts":[{"number":1,"result":` + result + `}]}`, true},
+		{"history_nested", "history.json", `{"attempts":[{"number":1,"result":{"session_id":"session-one","trace_id":"trace-other","trace_id":""}}]}`, true},
+		{"history_nested_case", "history.json", `{"attempts":[{"number":1,"result":{"session_id":"session-one","TRACE_ID":"trace-other","trace_id":""}}]}`, true},
+		{"history_unknown_nested", "history.json", `{"extra":[{"key":1,"KEY":2}],"attempts":[{"number":1,"result":` + result + `}]}`, true},
+		{"result_root", "result.json", `{"session_id":"session-one","head_sha":"rev-original","trace_id":"trace-other","trace_id":""}`, true},
+		{"result_case", "result.json", `{"session_id":"session-one","head_sha":"rev-original","TRACE_ID":"trace-other","trace_id":""}`, true},
+		{"result_unknown_nested", "result.json", `{"session_id":"session-one","extra":[{"key":1,"KEY":2}]}`, true},
+		{"unique_unknown_history", "history.json", `{"extra":[{"key":1},{"key":2}],"attempts":[{"number":1,"ignored":true,"result":{"session_id":"session-one","extra":{"key":1}}}]}`, false},
+		{"unique_unknown_result", "result.json", `{"session_id":"session-one","extra":[{"key":1},{"key":2}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{
+				"manifest.json": `{"version":1,"records":[{"namespace":"orders","id":"order-example","kind":"order","session_id":"session-one","source_namespace":"archive","attempts":[{"number":1,"session_id":"session-one","trace_id":"trace-original","source_revision":"rev-original"}]}]}`,
+				"sources.json":  `{"version":1,"sources":[` + source + `]}`,
+				"history.json":  `{"attempts":[{"number":1,"result":` + result + `}]}`,
+				"result.json":   result,
+			}
+			files[tc.file] = tc.body
+			for name, body := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := newTracesGraphCmd()
+			c.SilenceErrors, c.SilenceUsage = true, true
+			out := new(bytes.Buffer)
+			c.SetOut(out)
+			c.SetErr(new(bytes.Buffer))
+			c.SetArgs([]string{"refresh", "--manifest", filepath.Join(dir, "manifest.json"), "--sources", filepath.Join(dir, "sources.json"), "--members", "orders"})
+			err := c.Execute()
+			if tc.deny {
+				if err == nil || out.Len() != 0 {
+					t.Fatalf("ambiguous JSON emitted a manifest: err=%v, stdout=%s", err, out)
+				}
+				return
+			}
+			var got tracegraph.Manifest
+			if err != nil || json.Unmarshal(out.Bytes(), &got) != nil || len(got.Records) != 1 {
+				t.Fatalf("unique unknown fields rejected: err=%v, stdout=%s", err, out)
+			}
+			want := tracegraph.Attempt{Number: 1, SessionID: "session-one", TraceID: "trace-original", SourceRevision: "rev-original"}
+			if len(got.Records[0].Attempts) != 1 || got.Records[0].Attempts[0] != want || strings.Contains(out.String(), "extra") {
+				t.Fatalf("unexpected projected metadata: %s", out)
+			}
+		})
+	}
+}
+
 func TestTracesGraphLabeledSourceDisplay(t *testing.T) {
 	r := tracegraph.Result{Documents: []tracegraph.Document{{Reference: tracegraph.Ref{Namespace: "memories", ID: "board-7"}, Record: tracegraph.Record{SessionID: "citing-session", BoardID: 7, SourceNamespace: "archive"}}}}
 	if err := r.AddSourceLinks(tracegraph.Origins{Dashboard: "https://dashboard.example.org", Board: "https://board.example.org"}); err != nil {

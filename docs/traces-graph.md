@@ -124,6 +124,10 @@ must be a regular JSON file of at most 128 KiB. At most 100 source entries and
 100 attempts per order are accepted. There is no directory scan. Kit history
 and result files may contain other fields; only session ID, trace ID, revision
 and attempt number are projected, never raw logs, order text or tools.
+All source JSON (the mapping, history and result files) rejects duplicate keys,
+including case variants, at every nesting level before projecting metadata.
+Nesting is limited to 32 levels. Unknown unique history/result fields remain
+accepted; ambiguous JSON fails the entire refresh without emitting a manifest.
 
 For an order, `history_file` supplies numbered `attempts[].result`; optional
 `result_file` supplies the final attempt's current result. Attempt numbers must

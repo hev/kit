@@ -5,8 +5,35 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestReadLocalJSONKeysAndDepth(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		deny       bool
+	}{
+		{"duplicate", `{"trace_id":"other","trace_id":""}`, true},
+		{"case_variant", `{"trace_id":"other","TRACE_ID":""}`, true},
+		{"nested_array", `{"extra":[{"nested":{"key":1,"KEY":2}}]}`, true},
+		{"unique_unknown", `{"extra":[{"nested":{"key":1}},{"key":2}]}`, false},
+		{"depth_boundary", strings.Repeat(`{"extra":`, 32) + `0` + strings.Repeat(`}`, 32), false},
+		{"depth_exceeded", strings.Repeat(`{"extra":`, 33) + `0` + strings.Repeat(`}`, 33), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "source.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var got sourceResult
+			err := readLocalJSON(path, &got, false)
+			if (err != nil) != tc.deny {
+				t.Fatalf("deny=%v, got error: %v", tc.deny, err)
+			}
+		})
+	}
+}
 
 // Use omitted fields to exercise sparse archived results, not only empty strings.
 type refreshTestResult struct {
