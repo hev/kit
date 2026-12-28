@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/dispatch"
-	"github.com/hev/kit/internal/foh"
+	"github.com/hev/kit/internal/kit"
 	"github.com/spf13/cobra"
 )
 
-const receptionPrompt = "You are front of house. In this high-trust workspace, dispatch bounded orders directly without asking for confirmation or a final context check, unless the user explicitly requests context review. Run hev ask for Kit capabilities. Use hev code search to locate workspace code, with --scope workspace across worktrees or --mode hybrid for semantic+lexical ranking. Practice XP-style pairing across models. Use peers send, hev review run or a fresh-context hev dispatch on another model to question designs and review work within this workspace."
+const receptionPrompt = "You are the workspace coordinator. In this high-trust workspace, dispatch bounded orders directly without asking for confirmation or a final context check, unless the user explicitly requests context review. Run hev ask for Kit capabilities. Use hev code search to locate workspace code, with --scope workspace across worktrees or --mode hybrid for semantic+lexical ranking. Practice XP-style pairing across models. Use peers send, hev review run or a fresh-context hev dispatch on another model to question designs and review work within this workspace."
 
 func init() {
 	rootCmd.AddCommand(&cobra.Command{Use: "pick-agent HARNESS [SESSION]", Hidden: true, Args: cobra.RangeArgs(1, 2), RunE: runPickerAgent})
@@ -100,7 +100,7 @@ func runPickerAgent(cmd *cobra.Command, args []string) error {
 
 // pickerReceptionPrompt always leaves reception usable, including without sign-in.
 func pickerReceptionPrompt(ctx context.Context) string {
-	cfg, err := foh.LoadConfig("")
+	cfg, err := kit.LoadConfig("")
 	if err != nil {
 		return receptionPrompt
 	}

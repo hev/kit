@@ -38,7 +38,7 @@ func TestPickerReceptionPromptSelection(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	config := filepath.Join(home, "config.toml")
 	t.Setenv("HEV_CONFIG", config)
-	for _, name := range append(layerenv.Names(), "HEV_API_KEY", "HEV_FOH_BASE_URL", "HEV_KIT_SERVICE") {
+	for _, name := range append(layerenv.Names(), "HEV_API_KEY", "HEV_KIT_BASE_URL", "HEV_KIT_SERVICE") {
 		t.Setenv(name, "")
 	}
 	var calls atomic.Int32

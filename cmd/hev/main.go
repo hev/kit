@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/hev/kit/internal/foh"
+	"github.com/hev/kit/internal/kit"
 	"github.com/hev/kit/internal/kitdocs"
 	"github.com/hev/kit/internal/version"
 	"github.com/spf13/cobra"
@@ -28,7 +28,7 @@ agy. It works across harnesses, sessions, and machines and ships as one
 distributed hev binary for macOS, Linux, and Windows.
 
 Run "hev ask" for the offline task guide and searchable Kit docs.
-%s`, foh.DefaultDocsURL)
+%s`, kit.DefaultDocsURL)
 	rootCmd.Version = version.String()
 	rootCmd.SetVersionTemplate("{{.Version}}\n")
 	rootCmd.AddCommand(&cobra.Command{Use: "version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { fmt.Fprintln(cmd.OutOrStdout(), version.String()) }})

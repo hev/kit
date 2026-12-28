@@ -21,7 +21,7 @@ func isolatedLabels(t *testing.T) string {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HEV_CONFIG", filepath.Join(home, ".hev", "config.toml"))
-	for _, key := range []string{"HEV_API_KEY", "HEV_FOH_BASE_URL", "HEV_KIT_SERVICE"} {
+	for _, key := range []string{"HEV_API_KEY", "HEV_KIT_BASE_URL", "HEV_KIT_SERVICE"} {
 		t.Setenv(key, "")
 	}
 	return filepath.Join(home, ".hev", "labels")
@@ -228,7 +228,7 @@ func TestLabelSecretsAreRefusedOrRedacted(t *testing.T) {
 		fmt.Fprint(w, text)
 	}))
 	defer server.Close()
-	t.Setenv("HEV_FOH_BASE_URL", server.URL+"/v1/inference")
+	t.Setenv("HEV_KIT_BASE_URL", server.URL+"/v1/inference")
 	for _, key := range []string{legacy, layer, provider} {
 		t.Setenv("HEV_API_KEY", key)
 		for _, args := range [][]string{{"label", "run", "--good"}, {"eval", "pin", "run", "--rule", "check"}, {"retro", "status"}} {
