@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/hev/kit/internal/foh"
+	"github.com/hev/kit/internal/kit"
 	"github.com/hev/kit/internal/platformops"
 	"github.com/hev/kit/internal/redact"
 	"github.com/hev/kit/pkg/kitapi"
@@ -54,21 +54,21 @@ type runLabelStore struct {
 }
 
 func openRunLabels(ctx context.Context) (runLabelStore, error) {
-	cfg, err := foh.LoadConfig("")
+	cfg, err := kit.LoadConfig("")
 	if err != nil {
 		return runLabelStore{}, errors.New("could not load gateway configuration")
 	}
 	// Labels belong to the signed-in account. Inference model scopes do
 	// not select the account that owns a label.
 	gateway, err := cfg.AccountGateway(ctx)
-	if errors.Is(err, foh.ErrNoAPIKey) {
+	if errors.Is(err, kit.ErrNoAPIKey) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return runLabelStore{}, errors.New("could not locate the local labels directory")
 		}
 		return runLabelStore{dir: filepath.Join(home, ".hev", "labels")}, nil
 	}
-	if errors.Is(err, foh.ErrLegacyKitKey) || (err == nil && !strings.HasPrefix(gateway.APIKey, "hev_")) {
+	if errors.Is(err, kit.ErrLegacyKitKey) || (err == nil && !strings.HasPrefix(gateway.APIKey, "hev_")) {
 		return runLabelStore{}, errors.New("labels require a gateway account key; run hev login")
 	}
 	if err != nil {
@@ -95,7 +95,7 @@ func (s runLabelStore) save(ctx context.Context, label runLabel) (runLabel, erro
 		return runLabel{}, errors.New("could not initialize label redaction")
 	}
 	scrub := func(value string) string {
-		value, _ = scrubber.Text(foh.Scrub(value, s.key))
+		value, _ = scrubber.Text(kit.Scrub(value, s.key))
 		return labelSecretRef.ReplaceAllString(value, "[redacted]")
 	}
 	// Changing a credential-bearing ID could redirect the update to a

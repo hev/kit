@@ -11,7 +11,7 @@ func TestLookup(t *testing.T) {
 	want := map[string]string{
 		"claude": Claude, "claude_code": Claude, "codex": Codex, "codex_cli": Codex,
 		"pi": Pi, "opencode": OpenCode, "agy": Agy, "dot": Dot, "grok": Grok,
-		"hev": FOH, "hev_foh": FOH, "foh": FOH, "kit": FOH,
+		"hev": Kit, "hev_kit": Kit, "kit": Kit,
 	}
 	for _, d := range All() {
 		for _, name := range append([]string{d.Name}, d.Aliases...) {
@@ -43,7 +43,7 @@ func TestCapabilities(t *testing.T) {
 	t.Setenv("HEV_PI_SESSIONS_DIR", "")
 	t.Setenv("HEV_OPENCODE_DATA_DIR", "")
 	t.Setenv("HEV_AGY_DATA_DIR", "")
-	t.Setenv("HEV_FOH_SESSIONS_DIR", "")
+	t.Setenv("HEV_KIT_SESSIONS_DIR", "")
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestCapabilities(t *testing.T) {
 			[]string{".grok/skills", ".agents/skills", ".claude/skills"}, []string{".grok/skills", ".claude/skills"},
 			[]string{"--output-format", "streaming-json", "--no-auto-update", "--model", "sample", "--reasoning-effort", "high", "--single=prompt"}, false, false},
 		{"dot", ".dot/traces", "", "", "", nil, nil, nil, false, false},
-		{"hev", ".hev/foh/sessions", "HEV_FOH_SESSIONS_DIR", "", "", nil, nil, nil, true, false},
+		{"hev", ".hev/kit/sessions", "HEV_KIT_SESSIONS_DIR", "", "", nil, nil, nil, true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d, ok := Lookup(tt.name)

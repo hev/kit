@@ -564,7 +564,7 @@ func screenState(agent string, raw, plain []string) string {
 	for i := len(plain) - 1; !agy && i >= 0; i-- {
 		s := strings.TrimLeftFunc(plain[i], unicode.IsSpace)
 		if strings.HasPrefix(s, "❯") || strings.HasPrefix(s, "›") {
-			if agent == harness.FOH {
+			if agent == harness.Kit {
 				rest := pyStrip(strings.TrimPrefix(s, "›"))
 				if rest == "" || strings.HasPrefix(rest, "Ask hev kit") {
 					break
@@ -588,11 +588,11 @@ func screenState(agent string, raw, plain []string) string {
 		if agyRunning && (i < inputStart || i >= inputEnd) && agyCancelRE.MatchString(plain[i]) {
 			return "working"
 		}
-		if agent == harness.FOH && (strings.Contains(plain[i], "Enter steers") || strings.Contains(plain[i], "working…") || strings.Contains(plain[i], "thinking…")) {
+		if agent == harness.Kit && (strings.Contains(plain[i], "Enter steers") || strings.Contains(plain[i], "working…") || strings.Contains(plain[i], "thinking…")) {
 			return "working"
 		}
 	}
-	if (agy || agent == harness.FOH) && agySpinning(plain) {
+	if (agy || agent == harness.Kit) && agySpinning(plain) {
 		return "working"
 	}
 	if agy && inputStart < 0 {

@@ -208,7 +208,7 @@ semantic search on [hev layer](https://hevlayer.com).
   `work-routing` for a personal skill that selects execution hosts.
 - **Native harness (`hev kit`):** Optional lean Go TUI with
   composable prompts, first-class `hev` tools, inline terminal images
-  (`/attach`, `hev imagine`), and `/escalate` ([hev kit](https://hevkit.com/docs/foh-harness)).
+  (`/attach`, `hev imagine`), and `/escalate` ([hev kit](https://hevkit.com/docs/kit-harness)).
 - **Cron & app traces (`hev cron`, `hev collect`):** Scheduled agent loops and
   OTLP/HTTP capture for your own apps' agents ([app traces](https://hevkit.com/docs/app-traces)).
 - **Headless & cross-platform:** Runs on macOS, Linux, and Windows with
