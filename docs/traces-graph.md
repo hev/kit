@@ -132,8 +132,19 @@ attempt remains the order's session, and `attempts` metadata retains each run's
 session, trace ID and source revision for labeled inspection links. Refresh
 rejects removal or replacement of existing attempt sessions, replacement of the
 order's first session, or replacement of a run's original session.
+For each existing order attempt, omitted `trace_id` and `head_sha` preserve the
+manifest's `trace_id` and `source_revision`. Different nonempty values are
+rejected, including for the final attempt supplied via `result_file`. The same
+checks merge history with that final result before comparing with the manifest;
+an omitted field in the final result cannot erase history provenance. Previously
+empty fields may be filled, and new attempts may be appended. A running attempt
+can acquire its first head on completion; a nonempty head is never replaced.
+Conflicts fail the whole refresh without emitting a manifest.
 An omitted optional run `trace_id` preserves the existing ID; replacing an
-existing run trace ID is rejected.
+existing run trace ID is rejected. Evidence follows the same trace-ID rule when
+the validator session is unchanged. When evidence selects a different validator
+session, its trace ID comes only from that result; an absent ID stays absent
+rather than inheriting the previous session's trace.
 For a run or evidence record, `result_file` is required and its `head_sha` must
 exactly match the record's nonempty `source_revision`. Evidence takes its session
 from that validator result, rather than guessing from an implementer or trace

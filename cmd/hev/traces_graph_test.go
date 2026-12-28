@@ -110,6 +110,50 @@ func TestTracesGraphSourcesAndRefreshCLI(t *testing.T) {
 	})
 }
 
+func TestTracesGraphRefreshRejectsAttemptProvenanceReplacement(t *testing.T) {
+	for _, withResult := range []bool{false, true} {
+		for _, field := range []string{"trace_id", "head_sha"} {
+			mode := "history_only"
+			if withResult {
+				mode = "history_and_result"
+			}
+			t.Run(mode+"/"+field, func(t *testing.T) {
+				dir := t.TempDir()
+				result := map[string]string{"session_id": "session-one", "trace_id": "trace-original", "head_sha": "rev-original"}
+				result[field] = "replacement"
+				source := map[string]string{"namespace": "orders", "id": "order-example", "history_file": "history.json"}
+				if withResult {
+					source["result_file"] = "result.json"
+				}
+				manifest := `{"version":1,"records":[{"namespace":"orders","id":"order-example","kind":"order","session_id":"session-one","source_namespace":"archive","attempts":[{"number":1,"session_id":"session-one","trace_id":"trace-original","source_revision":"rev-original"}]}]}`
+				for name, value := range map[string]any{
+					"manifest.json": json.RawMessage(manifest),
+					"history.json":  map[string]any{"attempts": []any{map[string]any{"number": 1, "result": result}}},
+					"result.json":   result,
+					"sources.json":  map[string]any{"version": 1, "sources": []any{source}},
+				} {
+					b, err := json.Marshal(value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, name), b, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				c := newTracesGraphCmd()
+				c.SilenceErrors, c.SilenceUsage = true, true
+				out := new(bytes.Buffer)
+				c.SetOut(out)
+				c.SetErr(new(bytes.Buffer))
+				c.SetArgs([]string{"refresh", "--manifest", filepath.Join(dir, "manifest.json"), "--sources", filepath.Join(dir, "sources.json"), "--members", "orders"})
+				if err := c.Execute(); err == nil || out.Len() != 0 {
+					t.Fatalf("conflicting attempt emitted a manifest: %s; error: %v", out, err)
+				}
+			})
+		}
+	}
+}
+
 func TestTracesGraphLabeledSourceDisplay(t *testing.T) {
 	r := tracegraph.Result{Documents: []tracegraph.Document{{Reference: tracegraph.Ref{Namespace: "memories", ID: "board-7"}, Record: tracegraph.Record{SessionID: "citing-session", BoardID: 7, SourceNamespace: "archive"}}}}
 	if err := r.AddSourceLinks(tracegraph.Origins{Dashboard: "https://dashboard.example.org", Board: "https://board.example.org"}); err != nil {

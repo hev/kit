@@ -31,6 +31,24 @@ type sourceResult struct {
 	Head      string `json:"head_sha"`
 }
 
+// Optional provenance can be filled, but never erased or replaced for an attempt.
+func mergeAttemptResult(previous, current sourceResult) (sourceResult, error) {
+	if previous.SessionID != "" && previous.SessionID != current.SessionID {
+		return sourceResult{}, errors.New("refresh would replace an existing attempt's session")
+	}
+	if current.TraceID == "" {
+		current.TraceID = previous.TraceID
+	} else if previous.TraceID != "" && current.TraceID != previous.TraceID {
+		return sourceResult{}, errors.New("refresh would replace an existing attempt's trace identity")
+	}
+	if current.Head == "" {
+		current.Head = previous.Head
+	} else if previous.Head != "" && current.Head != previous.Head {
+		return sourceResult{}, errors.New("refresh would replace an existing attempt's source revision")
+	}
+	return current, nil
+}
+
 func readLocalJSON(path string, out any, strict bool) error {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxManifestBytes {
@@ -120,8 +138,12 @@ func Refresh(m Manifest, sourceFile string, members []string, max int) (Manifest
 			}
 			if src.ResultFile != "" {
 				previous := h.Attempts[len(h.Attempts)-1].Result
-				if previous != nil && previous.SessionID != "" && previous.SessionID != latest.SessionID {
-					return Manifest{}, errors.New("latest result would replace a history attempt's session")
+				if previous != nil {
+					var err error
+					latest, err = mergeAttemptResult(*previous, latest)
+					if err != nil {
+						return Manifest{}, err
+					}
 				}
 				h.Attempts[len(h.Attempts)-1].Result = &latest
 			}
@@ -140,9 +162,14 @@ func Refresh(m Manifest, sourceFile string, members []string, max int) (Manifest
 				return Manifest{}, errors.New("refresh would remove existing attempt citations")
 			}
 			for j, old := range previous {
-				if old.SessionID != r.Attempts[j].SessionID {
-					return Manifest{}, errors.New("refresh would replace an existing attempt's session")
+				current := &r.Attempts[j]
+				merged, err := mergeAttemptResult(
+					sourceResult{SessionID: old.SessionID, TraceID: old.TraceID, Head: old.SourceRevision},
+					sourceResult{SessionID: current.SessionID, TraceID: current.TraceID, Head: current.SourceRevision})
+				if err != nil {
+					return Manifest{}, err
 				}
+				current.TraceID, current.SourceRevision = merged.TraceID, merged.Head
 			}
 		case "run", "evidence":
 			if src.HistoryFile != "" || src.ResultFile == "" || r.SourceRevision == "" || latest.Head != r.SourceRevision {
@@ -151,11 +178,11 @@ func Refresh(m Manifest, sourceFile string, members []string, max int) (Manifest
 			if r.Kind == "run" && latest.SessionID != r.SessionID {
 				return Manifest{}, errors.New("refresh would replace the run's original session")
 			}
-			if r.Kind == "run" {
+			if latest.SessionID == r.SessionID {
 				if latest.TraceID == "" {
 					latest.TraceID = r.TraceID
 				} else if r.TraceID != "" && latest.TraceID != r.TraceID {
-					return Manifest{}, errors.New("refresh would replace the run's original trace identity")
+					return Manifest{}, errors.New("refresh would replace the session's original trace identity")
 				}
 			}
 			r.SessionID, r.TraceID = latest.SessionID, latest.TraceID
