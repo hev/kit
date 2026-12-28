@@ -290,3 +290,41 @@ func TestExplicitEndpointAndLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestUniqueManifestKeysJSONSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		deny       bool
+	}{
+		{"long_s_literal", `{"ſession_id":"other","session_id":"one"}`, true},
+		{"long_s_escaped", `{"\u017fession_id":"other","session_id":"one"}`, true},
+		{"kelvin_literal", `{"extra":[{"K":1,"k":2}]}`, true},
+		{"kelvin_escaped", `{"extra":[{"\u212a":1,"k":2}]}`, true},
+		{"sigma_fold_cycle", `{"Σ":1,"ς":2}`, true},
+		{"dotted_i_distinct", `{"İ":1,"i":2}`, false},
+		{"large_unknown_number", `{"extra":1e400}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := uniqueManifestKeys(json.NewDecoder(strings.NewReader(tc.body)), 0)
+			if (err != nil) != tc.deny {
+				t.Fatalf("deny=%v, error=%v", tc.deny, err)
+			}
+		})
+	}
+}
+
+func TestManifestJSONFoldingAndNumbers(t *testing.T) {
+	for _, raw := range []string{
+		`{"verſion":2,"version":1}`,
+		`{"ver\u017fion":2,"version":1}`,
+		`{"version":1,"records":[{"Kind":"run","kind":"order"}]}`,
+		`{"version":1,"records":[{"\u212aind":"run","kind":"order"}]}`,
+	} {
+		if _, err := ReadManifest(strings.NewReader(raw)); err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Fatalf("ambiguous manifest not rejected by key scan: %v", err)
+		}
+	}
+	if _, err := ReadManifest(strings.NewReader(`{"version":1e400}`)); err == nil {
+		t.Fatal("overflow in typed version accepted")
+	}
+}

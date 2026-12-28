@@ -364,3 +364,74 @@ func TestTracesGraphCitationOverlayCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestTracesGraphRefreshJSONFoldingNumbers(t *testing.T) {
+	const result = `{"session_id":"session-one"}`
+	const source = `{"namespace":"orders","id":"order-example","history_file":"history.json","result_file":"result.json"}`
+	const manifest = `{"version":1,"records":[{"namespace":"orders","id":"order-example","kind":"order","session_id":"session-one","source_namespace":"archive","attempts":[{"number":1,"session_id":"session-one","trace_id":"trace-original","source_revision":"rev-original"}]}]}`
+	type testCase struct {
+		name, file, body string
+		deny             bool
+	}
+	cases := []testCase{
+		{"history_large_unknown", "history.json", `{"extra":1e400,"attempts":[{"number":1,"result":` + result + `}]}`, false},
+		{"result_large_unknown", "result.json", `{"extra":1e400,"session_id":"session-one"}`, false},
+		{"history_dotted_i_distinct", "history.json", `{"İ":1,"i":2,"attempts":[{"number":1,"result":` + result + `}]}`, false},
+		{"result_dotted_i_distinct", "result.json", `{"İ":1,"i":2,"session_id":"session-one"}`, false},
+		{"mapping_typed_overflow", "sources.json", `{"version":1e400,"sources":[` + source + `]}`, true},
+		{"manifest_typed_overflow", "manifest.json", strings.Replace(manifest, `"version":1`, `"version":1e400`, 1), true},
+		{"history_typed_overflow", "history.json", `{"attempts":[{"number":1e400,"result":` + result + `}]}`, true},
+		{"result_typed_overflow", "result.json", `{"session_id":1e400}`, true},
+	}
+	for _, spelling := range []struct{ name, longS, kelvin string }{
+		{"literal", "ſ", "K"}, {"escaped", `\u017f`, `\u212a`},
+	} {
+		cases = append(cases,
+			testCase{"mapping_long_s_" + spelling.name, "sources.json", `{"ver` + spelling.longS + `ion":2,"version":1,"sources":[` + source + `]}`, true},
+			testCase{"manifest_long_s_" + spelling.name, "manifest.json", strings.Replace(manifest, `"version":1`, `"ver`+spelling.longS+`ion":2,"version":1`, 1), true},
+			testCase{"manifest_kelvin_" + spelling.name, "manifest.json", strings.Replace(manifest, `"kind":"order"`, `"`+spelling.kelvin+`ind":"run","kind":"order"`, 1), true},
+			testCase{"history_long_s_" + spelling.name, "history.json", `{"attempts":[{"number":1,"result":{"` + spelling.longS + `ession_id":"other","session_id":"session-one"}}]}`, true},
+			testCase{"result_long_s_" + spelling.name, "result.json", `{"` + spelling.longS + `ession_id":"other","session_id":"session-one"}`, true},
+			testCase{"history_kelvin_" + spelling.name, "history.json", `{"extra":[{"` + spelling.kelvin + `":1,"k":2}],"attempts":[{"number":1,"result":` + result + `}]}`, true},
+			testCase{"result_kelvin_" + spelling.name, "result.json", `{"extra":[{"` + spelling.kelvin + `":1,"k":2}],"session_id":"session-one"}`, true},
+		)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{
+				"manifest.json": manifest,
+				"sources.json":  `{"version":1,"sources":[` + source + `]}`,
+				"history.json":  `{"attempts":[{"number":1,"result":` + result + `}]}`,
+				"result.json":   result,
+			}
+			files[tc.file] = tc.body
+			for name, body := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := newTracesGraphCmd()
+			c.SilenceErrors, c.SilenceUsage = true, true
+			out := new(bytes.Buffer)
+			c.SetOut(out)
+			c.SetErr(new(bytes.Buffer))
+			c.SetArgs([]string{"refresh", "--manifest", filepath.Join(dir, "manifest.json"), "--sources", filepath.Join(dir, "sources.json"), "--members", "orders"})
+			err := c.Execute()
+			if tc.deny {
+				if err == nil || out.Len() != 0 {
+					t.Fatalf("invalid JSON emitted manifest: err=%v, stdout=%s", err, out)
+				}
+				return
+			}
+			var got tracegraph.Manifest
+			if err != nil || json.Unmarshal(out.Bytes(), &got) != nil || len(got.Records) != 1 {
+				t.Fatalf("unique fields rejected: err=%v, stdout=%s", err, out)
+			}
+			want := tracegraph.Attempt{Number: 1, SessionID: "session-one", TraceID: "trace-original", SourceRevision: "rev-original"}
+			if len(got.Records[0].Attempts) != 1 || got.Records[0].Attempts[0] != want || strings.Contains(out.String(), "extra") || strings.Contains(out.String(), "1e400") || strings.Contains(out.String(), "İ") {
+				t.Fatalf("unexpected projected metadata: %s", out)
+			}
+		})
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const MaxManifestBytes = 128 << 10
@@ -101,6 +102,8 @@ func ReadManifest(r io.Reader) (Manifest, error) {
 // Duplicate JSON keys can hide a graph field behind a later empty value.
 // Reject them at every level before decoding manifests or local refresh sources.
 func uniqueManifestKeys(d *json.Decoder, depth int) error {
+	// The scan checks structure, not numeric range; typed decoding follows it.
+	d.UseNumber()
 	if depth > 32 {
 		return errors.New("JSON nesting exceeds limit")
 	}
@@ -118,8 +121,16 @@ func uniqueManifestKeys(d *json.Decoder, depth int) error {
 		for d.More() {
 			key, err := d.Token()
 			name, ok := key.(string)
-			// encoding/json matches struct fields without regard to case.
-			name = strings.ToLower(name)
+			// encoding/json uses Unicode simple folding, not lowercasing.
+			name = strings.Map(func(r rune) rune {
+				// Canonicalize the entire fold cycle to its smallest rune.
+				for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+					if next < r {
+						r = next
+					}
+				}
+				return r
+			}, name)
 			if err != nil || !ok || seen[name] {
 				return errors.New("invalid or duplicate JSON key")
 			}

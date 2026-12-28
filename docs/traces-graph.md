@@ -125,7 +125,11 @@ must be a regular JSON file of at most 128 KiB. At most 100 source entries and
 and result files may contain other fields; only session ID, trace ID, revision
 and attempt number are projected, never raw logs, order text or tools.
 All source JSON (the mapping, history and result files) rejects duplicate keys,
-including case variants, at every nesting level before projecting metadata.
+including Unicode simple-fold equivalents matched by `encoding/json` (such as
+long s/s and Kelvin sign/k), at every nesting level before projecting metadata.
+Literal and JSON-escaped keys follow the same rule; distinct keys such as dotted
+capital I/i remain distinct. Ignored fields may contain any valid JSON number
+(including `1e400`); numbers decoded into typed metadata must fit that field.
 Nesting is limited to 32 levels. Unknown unique history/result fields remain
 accepted; ambiguous JSON fails the entire refresh without emitting a manifest.
 
