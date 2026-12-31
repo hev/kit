@@ -256,7 +256,7 @@ func TestNoEmbedWhereTheStoreHasNoRoom(t *testing.T) {
 }
 
 func TestModelIsTheDefaultUnlessNamed(t *testing.T) {
-	for _, kind := range []string{"", "hosted", "hosted"} {
+	for _, kind := range []string{"", "hosted"} {
 		cl, err := New("http://x", "k", "ns", "").WithStore(kind)
 		if err != nil {
 			t.Fatal(err)
@@ -371,5 +371,54 @@ func approximateStore() Capabilities {
 			MaxVectorFields:           limit(1),
 		},
 		ArrayAttributes: Supported,
+	}
+}
+
+func TestSearchFusesAllLegs(t *testing.T) {
+	for _, legs := range []int{2, 6} {
+		t.Run(fmt.Sprintf("%d legs", legs), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				results := make([]map[string]any, legs)
+				for i := range results {
+					results[i] = map[string]any{"rows": []map[string]string{{"id": fmt.Sprint(i)}, {"id": "shared"}}}
+				}
+				json.NewEncoder(w).Encode(map[string]any{"results": results})
+			}))
+			defer srv.Close()
+			client, err := New(srv.URL, "", "ns", "").WithStore("hosted")
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(ids []string, err error) {
+				t.Helper()
+				if err != nil || len(ids) != legs+1 || ids[0] != "shared" {
+					t.Fatalf("got %v, %v", ids, err)
+				}
+				for i, id := range ids[1:] {
+					if id != fmt.Sprint(i) {
+						t.Fatalf("unexpected ranking %v", ids)
+					}
+				}
+			}
+			var hits []Hit
+			if legs == 6 {
+				hits, err = client.SearchPhrasings([]string{"one", "two", "three"}, 10, nil)
+			} else {
+				hits, err = client.Search("one", 10, nil)
+			}
+			var ids []string
+			for _, hit := range hits {
+				ids = append(ids, hit.ID)
+			}
+			check(ids, err)
+			if legs == 2 {
+				skills, err := client.SearchSkills("one", 10, nil)
+				ids = nil
+				for _, skill := range skills {
+					ids = append(ids, skill.ID)
+				}
+				check(ids, err)
+			}
+		})
 	}
 }

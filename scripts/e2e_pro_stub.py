@@ -4,9 +4,9 @@ calls, for scripts/test-e2e-oss-pro.py. Loopback only, no external network.
 Routes:
   GET  /health                            liveness, no key
   GET  /v1/whoami                         who the bearer key is
-  GET  /v1/namespaces/NS/schema           {} for a namespace with rows, else 404
-  POST /v2/namespaces/NS                  upsert_rows / patch_rows / deletes
-  POST /v2/namespaces/NS/query            rows (filters ignored, top_k honoured)
+  GET  /layer/v0/namespaces/NS/schema   {"fields": {}} for an existing namespace, else 404
+  POST /layer/v0/namespaces/NS/write    upsert_rows / patch_rows / deletes
+  POST /layer/v0/namespaces/NS/query    rows (filters ignored, limit honoured)
   POST /v1/search                         federated word match over every row
 
 Every request is recorded (method, path, namespace, key) so a test can prove
@@ -45,7 +45,7 @@ class Stub:
                 key = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
                 path = self.path.split("?", 1)[0]
                 parts = [p for p in path.split("/") if p]
-                ns = parts[2] if len(parts) > 2 and parts[1] == "namespaces" else ""
+                ns = parts[3] if len(parts) == 5 and parts[:3] == ["layer", "v0", "namespaces"] else ""
                 with stub.lock:
                     stub.requests.append({"method": method, "path": path, "namespace": ns, "account": stub.keys.get(key)})
                 if path == "/health":
@@ -64,26 +64,37 @@ class Stub:
                                 if words and all(w in text for w in words):
                                     hits.append({"namespace": space, "id": row.get("id")})
                         return self.reply(200, {"hits": hits})
-                    if ns and len(parts) == 5 and parts[4] == "schema" and method == "GET":
+                    if ns and parts[4] == "schema" and method == "GET":
                         if ns in stub.rows:
-                            return self.reply(200, {})
+                            return self.reply(200, {"fields": {}})
                         return self.reply(404, {"error": "namespace not found"})
-                    if ns and len(parts) == 3 and method == "POST":
+                    if ns and parts[4] == "write" and method == "POST":
                         rows = stub.rows.setdefault(ns, {})
                         up = body.get("upsert_rows") or []
                         for row in up:
                             rows[str(row.get("id"))] = dict(row)
-                        for row in body.get("patch_rows") or []:
+                        patches = body.get("patch_rows") or []
+                        for row in patches:
                             rows.setdefault(str(row.get("id")), {}).update(row)
-                        for rid in body.get("deletes") or []:
+                        deletes = body.get("deletes") or []
+                        for rid in deletes:
                             rows.pop(str(rid), None)
-                        return self.reply(200, {"status": "OK", "rows_upserted": len(up)})
-                    if ns and len(parts) == 4 and parts[3] == "query" and method == "POST":
+                        return self.reply(200, {
+                            "status": "OK",
+                            "rows_upserted": len(up),
+                            "rows_affected": len(up) + len(patches) + len(deletes),
+                        })
+                    if ns and parts[4] == "query" and method == "POST":
                         if ns not in stub.rows:
                             return self.reply(404, {"error": "namespace not found"})
                         rows = list(stub.rows[ns].values())
-                        top = body.get("top_k") or len(rows)
-                        return self.reply(200, {"rows": rows[: int(top)]})
+
+                        def result(query):
+                            return {"rows": rows[:int(query.get("limit", len(rows)))]}
+
+                        if "queries" in body:
+                            return self.reply(200, {"results": [result(q) for q in body["queries"]]})
+                        return self.reply(200, result(body))
                 return self.reply(404, {"error": "not found"})
 
             def do_GET(self):
@@ -112,7 +123,7 @@ class Stub:
 
     def writes(self, account=None):
         with self.lock:
-            return [r for r in self.requests if r["method"] == "POST" and r["namespace"] and not r["path"].endswith("/query")
+            return [r for r in self.requests if r["method"] == "POST" and r["namespace"] and r["path"].endswith("/write")
                     and (account is None or r["account"] == account)]
 
     def namespaces(self):

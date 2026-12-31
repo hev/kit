@@ -67,11 +67,9 @@ func (c *Client) SearchSkills(query string, topK int, filter any) ([]skillsource
 		return nil, err
 	}
 	var out struct {
-		Rows    []skillsources.Chunk `json:"rows"`
-		Results []struct {
-			Rows []skillsources.Chunk `json:"rows"`
-		} `json:"results"`
-		Error string `json:"error"`
+		Rows    []skillsources.Chunk                `json:"rows"`
+		Results []search.Result[skillsources.Chunk] `json:"results"`
+		Error   string                              `json:"error"`
 	}
 	if err := c.do("POST", "/layer/v0/namespaces/"+SkillsNamespace(c.Namespace)+"/query", body, &out); err != nil {
 		if isNamespaceMissing(err) {
@@ -85,8 +83,5 @@ func (c *Client) SearchSkills(query string, topK int, filter any) ([]skillsource
 	if route == RouteHybridText {
 		return out.Rows, nil
 	}
-	if len(out.Results) == 0 {
-		return nil, nil
-	}
-	return out.Results[0].Rows, nil
+	return search.Fuse(out.Results)
 }

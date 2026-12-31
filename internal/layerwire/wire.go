@@ -27,6 +27,7 @@ type native struct {
 	rawPath    string
 	body       []byte
 	limit      int64
+	status     int
 	response   []byte
 	retryAfter time.Duration
 }
@@ -50,6 +51,7 @@ func (n *native) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	n.status = resp.StatusCode
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		value := resp.Header.Get("Retry-After")
@@ -136,6 +138,9 @@ func Request(ctx context.Context, client *http.Client, endpoint, key, method, pa
 	}
 	if failure, ok := err.(*sdk.HevlayerError); ok && failure.StatusCode == http.StatusTooManyRequests {
 		return &RateLimitError{HevlayerError: failure, RetryAfter: n.retryAfter}
+	}
+	if err == nil && (n.status < 200 || n.status >= 300) {
+		return &sdk.HevlayerError{StatusCode: n.status, Body: n.response, Message: fmt.Sprintf("unexpected Layer HTTP status %d", n.status)}
 	}
 	if err != nil || out == nil {
 		return err

@@ -900,7 +900,7 @@ func (c *Client) SearchHits(query string, topK int, filter any) ([]Hit, error) {
 const MaxPhrasings = 8
 
 // SearchPhrasings fans several phrasings of one question out as legs of a
-// single multi-query — an ANN and a BM25 leg per phrasing — and lets the store
+// single multi-query — an ANN and a BM25 leg per phrasing — and lets the client
 // fuse every leg with RRF. One phrasing is SearchHits.
 func (c *Client) SearchPhrasings(phrasings []string, topK int, filter any) ([]Hit, error) {
 	if len(phrasings) == 1 {
@@ -925,10 +925,8 @@ func (c *Client) SearchPhrasings(phrasings []string, topK int, filter any) ([]Hi
 		return nil, err
 	}
 	var out struct {
-		Results []struct {
-			Rows []Hit `json:"rows"`
-		} `json:"results"`
-		Error string `json:"error"`
+		Results []search.Result[Hit] `json:"results"`
+		Error   string               `json:"error"`
 	}
 	instructionSearchAttributes(body, attrs)
 	if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
@@ -937,10 +935,7 @@ func (c *Client) SearchPhrasings(phrasings []string, topK int, filter any) ([]Hi
 	if out.Error != "" {
 		return nil, fmt.Errorf("layer query: %s", out.Error)
 	}
-	if len(out.Results) == 0 {
-		return nil, nil
-	}
-	return out.Results[0].Rows, nil
+	return search.Fuse(out.Results)
 }
 
 func (c *Client) search(query string, topK int, filter any, attrs []string) ([]Hit, error) {
@@ -955,12 +950,10 @@ func (c *Client) search(query string, topK int, filter any, attrs []string) ([]H
 		fmt.Fprintf(os.Stderr, "hev: search %s route=%s store=%s\n", c.Namespace, route, c.Caps.Store.Kind)
 	}
 	var out struct {
-		Rows    []Hit `json:"rows"`
-		Results []struct {
-			Rows []Hit `json:"rows"`
-		} `json:"results"`
-		Routing json.RawMessage `json:"routing"`
-		Error   string          `json:"error"`
+		Rows    []Hit                `json:"rows"`
+		Results []search.Result[Hit] `json:"results"`
+		Routing json.RawMessage      `json:"routing"`
+		Error   string               `json:"error"`
 	}
 	body, err := c.multiQueryBody(query, topK, filter, attrs)
 	if route == RouteHybridText {
@@ -982,15 +975,10 @@ func (c *Client) search(query string, topK int, filter any, attrs []string) ([]H
 		}
 		return out.Rows, nil
 	}
-	if len(out.Results) == 0 {
-		return nil, nil
-	}
-	// Native multi-query returns separate legs under
-	// the multi-query envelope.
-	return out.Results[0].Rows, nil
+	return search.Fuse(out.Results)
 }
 
-// multiQueryBody is the native passthrough: two legs, fused by the store.
+// multiQueryBody is the native passthrough: two legs, fused by the client.
 // The body is pkg/search's, so anything else that searches a Layer namespace
 // the way kit does sends the same request.
 func (c *Client) multiQueryBody(query string, topK int, filter any, attrs []string) (map[string]any, error) {

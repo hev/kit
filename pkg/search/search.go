@@ -135,11 +135,9 @@ func (q Query) AutoBody(opts map[string]any) (map[string]any, error) {
 // multi-query set (`results[].rows`) or a single query's `rows`.
 func Rows[T any](raw []byte) ([]T, error) {
 	var out struct {
-		Rows    []T `json:"rows"`
-		Results []struct {
-			Rows []T `json:"rows"`
-		} `json:"results"`
-		Error string `json:"error"`
+		Rows    []T         `json:"rows"`
+		Results []Result[T] `json:"results"`
+		Error   string      `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
@@ -150,11 +148,20 @@ func Rows[T any](raw []byte) ([]T, error) {
 	if out.Rows != nil {
 		return out.Rows, nil
 	}
-	if len(out.Results) == 0 {
+	return Fuse(out.Results)
+}
+
+type Result[T any] struct {
+	Rows []T `json:"rows"`
+}
+
+// Fuse combines ranked results by reciprocal rank, preserving first appearance on ties.
+func Fuse[T any](results []Result[T]) ([]T, error) {
+	if len(results) == 0 {
 		return nil, nil
 	}
-	if len(out.Results) == 1 {
-		return out.Results[0].Rows, nil
+	if len(results) == 1 {
+		return results[0].Rows, nil
 	}
 	// Native multi-query returns one result per leg. Fuse by document ID
 	// while keeping the first occurrence as the tie breaker.
@@ -164,7 +171,7 @@ func Rows[T any](raw []byte) ([]T, error) {
 	}
 	var hits []ranked
 	byID := map[string]int{}
-	for _, leg := range out.Results {
+	for _, leg := range results {
 		for rank, row := range leg.Rows {
 			data, err := json.Marshal(row)
 			if err != nil {

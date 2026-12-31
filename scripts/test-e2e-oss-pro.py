@@ -353,7 +353,7 @@ def pro_switch(A, stub):
     assert stub_rows.get("hev-traces", 0) > 0, stub_rows
     n = len(stub.requests)
     A.run("traces", "search", "zebra pineapple", env=env)
-    assert any(q["path"].startswith("/v2/namespaces/hev-traces") and q["account"] == "alice"
+    assert any(q["path"].startswith("/layer/v0/namespaces/hev-traces") and q["account"] == "alice"
                for q in stub.requests[n:]), stub.requests[n:]
 
     # Board writes go to the stub through a keyed board server.
