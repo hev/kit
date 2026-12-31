@@ -1,8 +1,10 @@
 package layer
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -150,20 +152,56 @@ func (c *Client) write(body map[string]any) error {
 	return nil
 }
 func (c *Client) Query(body map[string]any) ([]Row, error) {
-	var out struct {
-		Rows  []Row  `json:"rows"`
-		Error string `json:"error"`
+	return c.QueryContext(context.Background(), body)
+}
+
+const MaxQueryPage = 1000
+
+func (c *Client) QueryContext(ctx context.Context, body map[string]any) ([]Row, error) {
+	request := maps.Clone(body)
+	limit, _ := request["limit"].(int)
+	if limit <= 0 {
+		limit = MaxQueryPage
 	}
-	if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
-		if isMissingNamespace(err) {
-			return nil, nil
+	transport := c.transport.WithContext(ctx)
+	seen := map[string]bool{}
+	if after, ok := request["after"].(string); ok {
+		seen[after] = true
+	}
+	var rows []Row
+	for {
+		var out struct {
+			Rows       []Row  `json:"rows"`
+			Error      string `json:"error"`
+			Pagination struct {
+				After   string `json:"after"`
+				HasMore bool   `json:"has_more"`
+			} `json:"pagination"`
 		}
-		return nil, err
+		request["limit"] = min(MaxQueryPage, limit-len(rows))
+		if err := transport.Request("POST", "/layer/v0/namespaces/"+c.Namespace+"/query", request, &out); err != nil {
+			if len(rows) == 0 && isMissingNamespace(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if out.Error != "" {
+			return nil, fmt.Errorf("layer query: %s", out.Error)
+		}
+		after := out.Pagination.After
+		if after == "" && out.Pagination.HasMore || after != "" && (seen[after] || len(out.Rows) == 0) {
+			return nil, fmt.Errorf("layer pagination did not advance")
+		}
+		rows = append(rows, out.Rows...)
+		if len(rows) >= limit {
+			return rows[:limit], nil
+		}
+		if after == "" {
+			return rows, nil
+		}
+		seen[after] = true
+		request["after"] = after
 	}
-	if out.Error != "" {
-		return nil, fmt.Errorf("layer query: %s", out.Error)
-	}
-	return out.Rows, nil
 }
 func (c *Client) Search(q search.Query) ([]Row, error) {
 	if c.storeAware {

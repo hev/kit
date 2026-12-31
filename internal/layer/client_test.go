@@ -495,3 +495,39 @@ func TestTeamSessionAuthorComesFromMachineIdentity(t *testing.T) {
 		t.Fatal("caller rows mutated")
 	}
 }
+
+func TestListSessionRowsDescendingPages(t *testing.T) {
+	for _, loop := range []bool{false, true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+				return
+			}
+			if !reflect.DeepEqual(body["rank_by"], []any{"start", "desc"}) {
+				t.Error(body)
+			}
+			switch body["after"] {
+			case nil:
+				fmt.Fprint(w, `{"rows":[{"id":"z","start":3}],"pagination":{"after":"a"}}`)
+			case "a":
+				fmt.Fprint(w, `{"rows":[{"id":"m","start":2}],"pagination":{"after":"b"}}`)
+			case "b":
+				if loop {
+					fmt.Fprint(w, `{"rows":[{"id":"c"}],"pagination":{"after":"a"}}`)
+					return
+				}
+				fmt.Fprint(w, `{"rows":[{"id":"c","start":1}]}`)
+			}
+		}))
+		rows, err := New(srv.URL, "k", "ns", "").ListSessionRows(4, nil)
+		srv.Close()
+		if loop {
+			if err == nil {
+				t.Fatal("accepted cursor cycle")
+			}
+		} else if err != nil || len(rows) != 3 || rows[1].ID != "m" {
+			t.Fatal(rows, err)
+		}
+	}
+}

@@ -642,6 +642,7 @@ func (c *Client) listProjectedSessionRows(topK int, filter any, slim, index bool
 	}
 	rows := []trace.SessionRow{}
 	cursor, after := "", ""
+	seen := map[string]bool{}
 	for {
 		f := filter
 		if cursor != "" && after == "" {
@@ -676,10 +677,11 @@ func (c *Client) listProjectedSessionRows(topK int, filter any, slim, index bool
 		if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", body, &out); err != nil {
 			return nil, err
 		}
-		if out.Pagination.HasMore && out.Pagination.After == "" || out.Pagination.After != "" && (out.Pagination.After == after || len(out.Rows) == 0) {
+		if out.Pagination.HasMore && out.Pagination.After == "" || out.Pagination.After != "" && (seen[out.Pagination.After] || len(out.Rows) == 0) {
 			return nil, fmt.Errorf("layer pagination did not advance")
 		}
 		after = out.Pagination.After
+		seen[after] = true
 		if out.Error != "" {
 			return nil, fmt.Errorf("layer query: %s", out.Error)
 		}
@@ -697,7 +699,7 @@ func (c *Client) listProjectedSessionRows(topK int, filter any, slim, index bool
 			break
 		}
 		next := out.Rows[len(out.Rows)-1].ID
-		if next <= cursor {
+		if (all || after == "") && next <= cursor {
 			return nil, fmt.Errorf("session pagination did not advance")
 		}
 		cursor = next
