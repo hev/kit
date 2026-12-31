@@ -17,7 +17,7 @@ func TestTraceSpansWriteAndPagedRead(t *testing.T) {
 	var wrote map[string]any
 	missing := true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/query"), "/ns-spans") {
+		if !strings.HasSuffix(strings.TrimSuffix(strings.TrimSuffix(r.URL.Path, "/query"), "/write"), "/ns-spans") {
 			t.Errorf("namespace: %s", r.URL.Path)
 		}
 		var body map[string]any

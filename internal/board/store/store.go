@@ -321,12 +321,9 @@ func and(clauses ...any) any {
 }
 
 func (s *layerStore) query(ctx context.Context, filter any, rankBy any, topK int, attrs []string) ([]layer.Row, error) {
-	body := map[string]any{"top_k": topK}
-	if attrs == nil {
-		// Full board records can have optional fields absent from the namespace schema.
-		body["exclude_attributes"] = []string{"vector"}
-	} else {
-		body["include_attributes"] = attrs
+	body := map[string]any{"limit": topK}
+	if attrs != nil {
+		body["include"] = attrs
 	}
 	if filter != nil {
 		body["filters"] = filter

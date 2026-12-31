@@ -13,25 +13,33 @@ var ExportSuffixes = []string{"", "-blocks", "-sessions", "-evals", "-instructio
 // with every attribute but the vector, and hands each page to fn as raw
 // JSON objects. A namespace that does not exist exports nothing.
 func (c *Client) ExportRows(suffix string, page int, fn func(rows []json.RawMessage) error) error {
-	if page < 1 || page > 10000 {
+	if page < 1 || page > 1000 {
 		page = 1000
 	}
-	cursor := ""
+	cursor, after := "", ""
 	for {
-		body := map[string]any{"rank_by": []any{"id", "asc"}, "top_k": page, "exclude_attributes": []string{"vector"}}
-		if cursor != "" {
+		body := map[string]any{"rank_by": []any{"id", "asc"}, "limit": page}
+		if cursor != "" && after == "" {
 			body["filters"] = []any{"id", "Gt", cursor}
 		}
-		var out struct {
-			Rows  []json.RawMessage `json:"rows"`
-			Error string            `json:"error"`
+		if after != "" {
+			body["after"] = after
 		}
-		if err := c.do("POST", "/v2/namespaces/"+c.Namespace+suffix+"/query", body, &out); err != nil {
+		var out struct {
+			Pagination pagination        `json:"pagination"`
+			Rows       []json.RawMessage `json:"rows"`
+			Error      string            `json:"error"`
+		}
+		if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+suffix+"/query", body, &out); err != nil {
 			if isNamespaceMissing(err) {
 				return nil
 			}
 			return err
 		}
+		if out.Pagination.After != "" && (out.Pagination.After == after || len(out.Rows) == 0) {
+			return fmt.Errorf("layer pagination did not advance")
+		}
+		after = out.Pagination.After
 		if out.Error != "" {
 			return fmt.Errorf("export %s%s: %s", c.Namespace, suffix, out.Error)
 		}
@@ -41,7 +49,7 @@ func (c *Client) ExportRows(suffix string, page int, fn func(rows []json.RawMess
 		if err := fn(out.Rows); err != nil {
 			return err
 		}
-		if len(out.Rows) < page {
+		if out.Pagination.After == "" && len(out.Rows) < page {
 			return nil
 		}
 		var last struct {

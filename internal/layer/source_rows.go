@@ -23,12 +23,12 @@ func (c *Client) dashboardSourceRows(attrs []string) ([]trace.SessionRow, error)
 	// serialization expansion can therefore fail closed even within source budget.
 	const maxWireBytes = 256 << 20
 	var out projectedRowsResponse
-	body := map[string]any{"include_attributes": attrs, "scan": map[string]any{"max_rows": maxRows, "max_bytes": maxBytes, "consistency": "observed"}}
+	body := map[string]any{"include": attrs, "scan": map[string]any{"max_rows": maxRows, "max_bytes": maxBytes, "consistency": "observed"}}
 	ctx := c.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	err := c.doContextBounded(ctx, "POST", "/v2/namespaces/"+url.PathEscape(c.Namespace+"-sessions")+"/scans/rows", body, &out, maxWireBytes)
+	err := c.doContextBounded(ctx, "POST", "/layer/v0/namespaces/"+url.PathEscape(c.Namespace+"-sessions")+"/scans/rows", body, &out, maxWireBytes)
 	if projectedSourceUnsupported(err) {
 		return c.listProjectedSessionRows(-1, nil, false, false, attrs)
 	}
@@ -99,7 +99,15 @@ func (out *projectedRowsResponse) UnmarshalJSON(raw []byte) error {
 // compatibility path. Missing endpoints, auth, throttle and data errors fail.
 func projectedSourceUnsupported(err error) bool {
 	var e *HTTPError
-	if !errors.As(err, &e) || e.Status != http.StatusUnprocessableEntity {
+	if !errors.As(err, &e) {
+		return false
+	}
+	// The native router can omit the optional scan extension altogether.
+	// Only an empty route-level 404 is eligible, never a namespace error.
+	if e.Status == http.StatusNotFound && len(e.Body) == 0 {
+		return true
+	}
+	if e.Status != http.StatusUnprocessableEntity {
 		return false
 	}
 	var body struct {

@@ -526,7 +526,7 @@ func TestOpenUsesLayerWithAKeyAndWritesNoFiles(t *testing.T) {
 		mu.Lock()
 		calls++
 		mu.Unlock()
-		if r.Header.Get("Authorization") != "Bearer layer-test-key" || !strings.HasPrefix(r.URL.Path, "/v2/namespaces/board-ns") {
+		if r.Header.Get("Authorization") != "Bearer layer-test-key" || !strings.HasPrefix(r.URL.Path, "/layer/v0/namespaces/board-ns") {
 			t.Errorf("%s %s", r.Method, r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")

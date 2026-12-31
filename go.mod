@@ -12,6 +12,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.2
 	github.com/google/uuid v1.6.0
 	github.com/hev/ask v0.3.7
+	github.com/hev/layer/clients/go v0.9.1
 	github.com/lib/pq v1.12.3
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/oklog/ulid/v2 v2.1.2

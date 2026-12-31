@@ -34,7 +34,7 @@ func TestInstructionVersionHistory(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"rows": rows})
 			return
 		}
-		if strings.HasSuffix(r.URL.Path, "-instructions") {
+		if strings.HasSuffix(r.URL.Path, "-instructions/write") {
 			if fail {
 				http.Error(w, "retry", 500)
 				return

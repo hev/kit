@@ -103,7 +103,7 @@ func TestIndexCycleRetriesOfflineAndPicksUpGrowingTranscript(t *testing.T) {
 			http.Error(w, "bad fixture request", 400)
 			return
 		}
-		ns := strings.TrimPrefix(r.URL.Path, "/v2/namespaces/")
+		ns := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/layer/v0/namespaces/"), "/write")
 		query := strings.HasSuffix(ns, "/query")
 		ns = strings.TrimSuffix(ns, "/query")
 		if namespaces[ns] == nil {

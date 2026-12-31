@@ -61,7 +61,7 @@ func TestStatsSelectsProjectedSourceAndPreservesCompleteOutput(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		attrs, ok := body["include_attributes"].([]any)
+		attrs, ok := body["include"].([]any)
 		if !ok || body["scan"] == nil || body["filters"] != nil {
 			t.Errorf("bad source request %v", body)
 		}
@@ -70,9 +70,9 @@ func TestStatsSelectsProjectedSourceAndPreservesCompleteOutput(t *testing.T) {
 				t.Errorf("full trace projection %v", attrs)
 			}
 		}
-		query, _ := json.Marshal(map[string]any{"include_attributes": attrs, "top_k": 1000000, "rank_by": []string{"id", "asc"}})
+		query, _ := json.Marshal(map[string]any{"include": attrs, "limit": 1000000, "rank_by": []string{"id", "asc"}})
 		recorder := httptest.NewRecorder()
-		fixture.ServeHTTP(recorder, httptest.NewRequest("POST", "/v2/namespaces/test-sessions/query", bytes.NewReader(query)))
+		fixture.ServeHTTP(recorder, httptest.NewRequest("POST", "/layer/v0/namespaces/test-sessions/query", bytes.NewReader(query)))
 		var out map[string]any
 		_ = json.Unmarshal(recorder.Body.Bytes(), &out)
 		out["source"] = map[string]any{"rows": len(out["rows"].([]any)), "pages": 16, "bytes": recorder.Body.Len(), "complete": true, "consistency": "observed", "threads": 8}

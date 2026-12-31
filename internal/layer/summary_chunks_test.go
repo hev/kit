@@ -11,7 +11,7 @@ import (
 func TestSummaryUserChunksIncludesPart(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var query struct {
-			Include []string `json:"include_attributes"`
+			Include []string `json:"include"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
 			t.Error(err)

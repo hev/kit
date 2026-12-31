@@ -31,10 +31,10 @@ func (c *Client) WriteTraceSpans(rows []trace.SpanRow) (WriteResult, error) {
 // cursor. An archive with no spans namespace yet reads as empty.
 func (c *Client) ListTraceSpanRows(filter any) ([]trace.SpanRow, error) {
 	var rows []trace.SpanRow
-	cursor := ""
+	cursor, after := "", ""
 	for {
 		f := filter
-		if cursor != "" {
+		if cursor != "" && after == "" {
 			page := []any{"id", "Gt", cursor}
 			if f == nil {
 				f = page
@@ -42,21 +42,29 @@ func (c *Client) ListTraceSpanRows(filter any) ([]trace.SpanRow, error) {
 				f = And(f, page)
 			}
 		}
-		body := map[string]any{"rank_by": []any{"id", "asc"}, "top_k": 1000, "include_attributes": true}
+		body := map[string]any{"rank_by": []any{"id", "asc"}, "limit": 1000}
 		if f != nil {
 			body["filters"] = f
 		}
-		var out struct {
-			Rows  []trace.SpanRow `json:"rows"`
-			Error string          `json:"error"`
+		if after != "" {
+			body["after"] = after
 		}
-		err := c.do("POST", "/v2/namespaces/"+c.Namespace+"-spans/query", body, &out)
+		var out struct {
+			Pagination pagination      `json:"pagination"`
+			Rows       []trace.SpanRow `json:"rows"`
+			Error      string          `json:"error"`
+		}
+		err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"-spans/query", body, &out)
 		if isNamespaceMissing(err) {
 			return rows, nil
 		}
 		if err != nil {
 			return nil, err
 		}
+		if out.Pagination.After != "" && (out.Pagination.After == after || len(out.Rows) == 0) {
+			return nil, fmt.Errorf("layer pagination did not advance")
+		}
+		after = out.Pagination.After
 		if out.Error != "" {
 			return nil, fmt.Errorf("trace spans: %s", out.Error)
 		}
@@ -67,7 +75,7 @@ func (c *Client) ListTraceSpanRows(filter any) ([]trace.SpanRow, error) {
 			cursor = r.ID
 			rows = append(rows, r)
 		}
-		if len(out.Rows) < 1000 {
+		if out.Pagination.After == "" && len(out.Rows) < 1000 {
 			return rows, nil
 		}
 	}

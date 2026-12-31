@@ -64,10 +64,10 @@ func TestReadSideWorkersBoundWritesAndRetryFailedUnits(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if !strings.HasSuffix(r.URL.Path, "-blocks") && !strings.HasSuffix(r.URL.Path, "-sessions") {
+		if !strings.HasSuffix(r.URL.Path, "-blocks/write") && !strings.HasSuffix(r.URL.Path, "-sessions/write") {
 			t.Errorf("embedding path contacted: %s", r.URL.Path)
 		}
-		if fail && strings.HasSuffix(r.URL.Path, "-blocks") && body.Rows[0].SessionID == "s2" {
+		if fail && strings.HasSuffix(r.URL.Path, "-blocks/write") && body.Rows[0].SessionID == "s2" {
 			http.Error(w, "fixture write failure", 500)
 			return
 		}

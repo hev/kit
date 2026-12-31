@@ -25,7 +25,7 @@ func cleanLayerEnv(t *testing.T) {
 }
 
 func TestHEVLayerUpLane(t *testing.T) {
-	for _, name := range []string{"HEVLAYER_API_KEY", "LAYER_API_KEY", "TURBOPUFFER_API_KEY", "TPUF_API_KEY"} {
+	for _, name := range []string{"HEVLAYER_API_KEY", "LAYER_API_KEY"} {
 		t.Run(name, func(t *testing.T) {
 			cleanLayerEnv(t)
 			t.Setenv("HEV_CONFIG", filepath.Join(t.TempDir(), "absent.toml"))
@@ -93,7 +93,7 @@ func TestHEVLayerHostedUpSkipsDockerAndPersistsTarget(t *testing.T) {
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
-				if r.Header.Get("Authorization") != "Bearer hosted-test-key" || r.URL.Path != "/v2/namespaces/shared-traces/query" {
+				if r.Header.Get("Authorization") != "Bearer hosted-test-key" || r.URL.Path != "/layer/v0/namespaces/shared-traces/query" {
 					t.Errorf("wrong hosted request: %s", r.URL.Path)
 				}
 				w.WriteHeader(http.StatusNotFound)
@@ -227,7 +227,7 @@ func TestHEVLayerStoreEnvironmentChoice(t *testing.T) {
 }
 
 func TestHEVLayerInitStoreChoice(t *testing.T) {
-	for _, store := range []string{"hosted", "turbopuffer"} {
+	for _, store := range []string{"hosted"} {
 		t.Run(store, func(t *testing.T) {
 			cleanLayerEnv(t)
 			path := filepath.Join(t.TempDir(), "config.toml")

@@ -141,7 +141,7 @@ func (c *Client) Patch(rows []Row) error {
 }
 func (c *Client) write(body map[string]any) error {
 	var out writeResponse
-	if err := c.do("POST", "/v2/namespaces/"+c.Namespace, body, &out); err != nil {
+	if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"/write", body, &out); err != nil {
 		return err
 	}
 	if out.Status != "OK" && out.Error != "" {
@@ -154,7 +154,7 @@ func (c *Client) Query(body map[string]any) ([]Row, error) {
 		Rows  []Row  `json:"rows"`
 		Error string `json:"error"`
 	}
-	if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
+	if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
 		if isMissingNamespace(err) {
 			return nil, nil
 		}
@@ -189,11 +189,11 @@ func (c *Client) Search(q search.Query) ([]Row, error) {
 	// Hosted board search returns full records, including attachment metadata
 	// when present. Older namespaces reject explicit projections of absent fields.
 	for _, leg := range body["queries"].([]map[string]any) {
-		delete(leg, "include_attributes")
-		leg["exclude_attributes"] = []string{"vector"}
+		delete(leg, "include")
+
 	}
 	var raw json.RawMessage
-	if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"/query", body, &raw); err != nil {
+	if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"/query", body, &raw); err != nil {
 		if isMissingNamespace(err) {
 			return nil, nil
 		}

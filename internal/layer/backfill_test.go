@@ -37,7 +37,7 @@ func TestBackfillReadbackAndLinkage(t *testing.T) {
 				if schema["workdir"]["full_text_search"] != true {
 					t.Error("lost existing schema settings")
 				}
-				if len(body["patch_condition"]) == 0 || string(body["return_affected_ids"]) != "true" {
+				if len(body["patch_condition"]) == 0 || body["return_affected_ids"] != nil {
 					t.Error("missing atomic condition or affected-ID reporting")
 				}
 				var patches []map[string]any

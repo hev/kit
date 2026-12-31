@@ -101,11 +101,11 @@ func TestCaptureTargetsIsolateWritesAndDiagnostics(t *testing.T) {
 	sessionRows := map[string][]json.RawMessage{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(r.URL.Path, "/")
-		if len(parts) < 4 {
+		if len(parts) < 5 {
 			http.NotFound(w, r)
 			return
 		}
-		ns := parts[3]
+		ns := parts[4]
 		base := strings.TrimSuffix(strings.TrimSuffix(ns, "-blocks"), "-sessions")
 		if key := wantKeys[base]; key == "" || r.Header.Get("Authorization") != "Bearer "+key {
 			t.Errorf("wrong credential or namespace for capture request")

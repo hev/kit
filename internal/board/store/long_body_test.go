@@ -50,7 +50,7 @@ func TestLongBodiesSurviveFilterableLimit(t *testing.T) {
 							return num(out[i], key) < num(out[j], key)
 						})
 					}
-					if k, ok := in["top_k"].(float64); ok && len(out) > int(k) {
+					if k, ok := in["limit"].(float64); ok && len(out) > int(k) {
 						out = out[:int(k)]
 					}
 					json.NewEncoder(w).Encode(map[string]any{"rows": out})

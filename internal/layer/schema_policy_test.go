@@ -97,7 +97,7 @@ func TestChunkQueryFiltersIndexed(t *testing.T) {
 	}
 	requests := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v2/namespaces/chunks/query" {
+		if r.URL.Path != "/layer/v0/namespaces/chunks/query" {
 			t.Errorf("unexpected query path: %s", r.URL.Path)
 		}
 		var body map[string]any

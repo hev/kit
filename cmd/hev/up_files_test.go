@@ -286,7 +286,7 @@ func TestRetiredLaneExportsWhenItsContainersStart(t *testing.T) {
 			w.Write([]byte(`{"status":"ok","version":"0.7.3"}`))
 			return
 		}
-		ns := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v2/namespaces/"), "/query")
+		ns := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/layer/v0/namespaces/"), "/query")
 		page, ok := pages[ns]
 		if !ok {
 			http.Error(w, `{"error":"namespace not found"}`, http.StatusNotFound)

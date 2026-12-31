@@ -53,7 +53,7 @@ func expectedIndexedSchema(model string) map[string]any {
 
 func legacySearchBody(query string, topK int, filter any, attrs []string) map[string]any {
 	leg := func(rankBy any) map[string]any {
-		q := map[string]any{"rank_by": rankBy, "top_k": topK, "include_attributes": attrs}
+		q := map[string]any{"rank_by": rankBy, "limit": topK, "include": attrs}
 		if filter != nil {
 			q["filters"] = filter
 		}
@@ -64,7 +64,6 @@ func legacySearchBody(query string, topK int, filter any, attrs []string) map[st
 			leg([]any{"text", "ANN", []any{"Embed", query}}),
 			leg([]any{"text", "BM25", query}),
 		},
-		"rerank_by": []any{"RRF"},
 	}
 }
 
@@ -103,7 +102,7 @@ func captureAll(t *testing.T, reply string) (*httptest.Server, *[]string, *[]str
 
 func TestHostedWireUsesExplicitIndexPolicy(t *testing.T) {
 	filter := []any{"plan", "Eq", "scoped-key-leak"}
-	for _, kind := range []string{"", StoreTurbopuffer} {
+	for _, kind := range []string{"", "hosted"} {
 		srv, _, bodies := captureAll(t, `{"status":"OK","results":[{"rows":[]}]}`)
 		cl, err := New(srv.URL, "k", "ns", "").WithStore(kind)
 		if err != nil {
@@ -151,7 +150,7 @@ func TestHostedWireUsesExplicitIndexPolicy(t *testing.T) {
 		if _, err := cl.WriteSessions([]trace.SessionRow{{ID: "s"}}); err != nil {
 			t.Fatal(err)
 		}
-		if got := (*bodies)[3]; got != `{"exclude_attributes":["vector"],"filters":["id","In",["s"]],"rank_by":["id","asc"],"top_k":1}` {
+		if got := (*bodies)[3]; got != `{"consistency":"strong","filters":["id","In",["s"]],"limit":1,"rank_by":["id","asc"]}` {
 			t.Fatalf("summary read %s", got)
 		}
 		if !strings.Contains((*bodies)[4], `"upsert_condition":["id","Eq",null]`) || !strings.Contains((*bodies)[4], `"prompt_ts":{"filterable":false,"type":"[]uint"}`) {
@@ -190,7 +189,7 @@ func TestRuntimeAnswerFillsTheSeam(t *testing.T) {
 			{Route: RouteMultiQuery, Support: Unsupported},
 		},
 	}
-	caps, err := ResolveCapabilities(runtime, StoreTurbopuffer)
+	caps, err := ResolveCapabilities(runtime, "hosted")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +210,7 @@ func TestUndeclaredFallsBackToTheStaticTable(t *testing.T) {
 		},
 		SchemaLimits: SchemaLimits{Embed: Coverage{Support: Undeclared}},
 	}
-	caps, err := ResolveCapabilities(undeclared, StoreTurbopuffer)
+	caps, err := ResolveCapabilities(undeclared, "hosted")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +256,7 @@ func TestNoEmbedWhereTheStoreHasNoRoom(t *testing.T) {
 }
 
 func TestModelIsTheDefaultUnlessNamed(t *testing.T) {
-	for _, kind := range []string{"", "hosted", StoreTurbopuffer} {
+	for _, kind := range []string{"", "hosted", "hosted"} {
 		cl, err := New("http://x", "k", "ns", "").WithStore(kind)
 		if err != nil {
 			t.Fatal(err)
@@ -266,7 +265,7 @@ func TestModelIsTheDefaultUnlessNamed(t *testing.T) {
 			t.Fatalf("kind %q model %s runes %d", kind, cl.Model, cl.ChunkRunes())
 		}
 	}
-	cl, _ := New("http://x", "k", "ns", "someone/else").WithStore(StoreTurbopuffer)
+	cl, _ := New("http://x", "k", "ns", "someone/else").WithStore("hosted")
 	if got := mustJSON(t, cl.textField()["embed"]); got != `{"model":"someone/else"}` {
 		t.Fatalf("named model embed = %s", got)
 	}
@@ -289,7 +288,7 @@ func TestUnsupportedByStoreIsAStatusNotAMessage(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusUnprocessableEntity)
-		io.WriteString(w, `{"error":"UnsupportedByStore","message":"text that will change","store":"search","route":"/v2/namespaces/ns/query"}`)
+		io.WriteString(w, `{"error":"UnsupportedByStore","message":"text that will change","store":"search","route":"/layer/v0/namespaces/ns/query"}`)
 	}))
 	defer srv.Close()
 	_, err := New(srv.URL, "k", "ns", "").Search("q", 1, nil)
@@ -303,7 +302,7 @@ func TestUnsupportedByStoreIsAStatusNotAMessage(t *testing.T) {
 // float; it is a count all the same.
 func TestWriteReadsAFloatTokenCount(t *testing.T) {
 	srv, _, _ := captureAll(t, `{"status":"OK","rows_upserted":2,"performance":{"embedding_tokens":30461.0}}`)
-	cl, _ := New(srv.URL, "", "ns", "").WithStore(StoreTurbopuffer)
+	cl, _ := New(srv.URL, "", "ns", "").WithStore("hosted")
 	res, err := cl.Write([]Row{{ID: "a", Text: "t"}})
 	if err != nil || res.EmbeddingTokens != 30461 || res.RowsUpserted != 2 {
 		t.Fatalf("res = %+v err = %v", res, err)
@@ -314,7 +313,7 @@ func TestWriteReadsAFloatTokenCount(t *testing.T) {
 // and sent as arrays.
 func TestListColumnsAreArraysWhereTheStoreHasThem(t *testing.T) {
 	srv, _, bodies := captureAll(t, `{"status":"OK","rows_upserted":1}`)
-	cl, _ := New(srv.URL, "", "ns", "").WithStore(StoreTurbopuffer)
+	cl, _ := New(srv.URL, "", "ns", "").WithStore("hosted")
 	if _, err := cl.WriteSessions([]trace.SessionRow{{ID: "s", Summary: "t", PromptTS: trace.UintList{1, 2}, ToolNames: trace.StringList{"Bash"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +329,7 @@ func TestListColumnsAreArraysWhereTheStoreHasThem(t *testing.T) {
 // strings, declared as strings, and they read back as lists either way.
 func TestListColumnsAreStringsWhereTheStoreHasNoArrays(t *testing.T) {
 	srv, _, bodies := captureAll(t, `{"status":"OK","rows_upserted":1}`)
-	cl, _ := New(srv.URL, "", "ns", "").WithStore(StoreTurbopuffer)
+	cl, _ := New(srv.URL, "", "ns", "").WithStore("hosted")
 	cl.Caps.ArrayAttributes = Unsupported
 	if _, err := cl.WriteSessions([]trace.SessionRow{{ID: "s", Summary: "t", PromptTS: trace.UintList{1, 2}, ToolNames: trace.StringList{"Bash"}}}); err != nil {
 		t.Fatal(err)

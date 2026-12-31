@@ -51,7 +51,7 @@ func TestCyclePersistsRedactionCounts(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"rows": out})
 			return
 		}
-		if list, ok := body["upsert_rows"].([]any); ok && strings.HasSuffix(r.URL.Path, "-sessions") {
+		if list, ok := body["upsert_rows"].([]any); ok && strings.HasSuffix(r.URL.Path, "-sessions/write") {
 			for _, raw := range list {
 				row := raw.(map[string]any)
 				rows[row["id"].(string)] = row

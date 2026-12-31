@@ -25,7 +25,7 @@ func TestSummarizeWritesOnlySessionRowsAndPreservesHarnessTitle(t *testing.T) {
 	}
 	var request map[string]json.RawMessage
 	srv := httptest.NewServer(withSessionPersistence(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v2/namespaces/namespace-sessions" {
+		if r.URL.Path != "/layer/v0/namespaces/namespace-sessions/write" {
 			t.Errorf("write path = %q", r.URL.Path)
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -122,9 +122,9 @@ func TestRunSkipsUnchangedCodexUnitWithoutEmbedding(t *testing.T) {
 		t.Fatalf("first report = %+v, writes = %d", first, writes)
 	}
 	wantPaths := []string{
-		"/v2/namespaces/namespace",
-		"/v2/namespaces/namespace-blocks",
-		"/v2/namespaces/namespace-sessions",
+		"/layer/v0/namespaces/namespace/write",
+		"/layer/v0/namespaces/namespace-blocks/write",
+		"/layer/v0/namespaces/namespace-sessions/write",
 	}
 	for i, want := range wantPaths {
 		if paths[i] != want {
@@ -150,7 +150,7 @@ func TestRunCollapsesDuplicateChunkIDsInOneUpsert(t *testing.T) {
 			fmt.Fprint(w, `{}`)
 			return
 		}
-		if r.URL.Path == "/v2/namespaces/namespace" {
+		if r.URL.Path == "/layer/v0/namespaces/namespace/write" {
 			var body struct {
 				Rows []struct {
 					ID string `json:"id"`
@@ -191,7 +191,7 @@ func TestRunRetriesFailedBlocksWithoutReset(t *testing.T) {
 	fail := true
 	blocks := 0
 	srv := httptest.NewServer(withSessionPersistence(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "-blocks") {
+		if strings.HasSuffix(r.URL.Path, "-blocks/write") {
 			blocks++
 			if fail {
 				http.Error(w, "request_text too large", 400)

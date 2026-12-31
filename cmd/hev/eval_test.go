@@ -41,7 +41,7 @@ func TestEvalPutStreamsJSONRows(t *testing.T) {
 func TestEvalPutCommandFileAndStdin(t *testing.T) {
 	stored := map[string]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v2/namespaces/demo-evals" {
+		if r.URL.Path != "/layer/v0/namespaces/demo-evals/write" {
 			t.Errorf("path=%s", r.URL.Path)
 		}
 		var body struct {

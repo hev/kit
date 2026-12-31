@@ -32,7 +32,7 @@ func open(t *testing.T) *Store {
 	}
 	cl.Namespace = fmt.Sprintf("kit-board-compat-%d", time.Now().UnixNano())
 	t.Cleanup(func() {
-		if err := kitlayer.New(cl.Endpoint, cl.APIKey, cl.Namespace, cl.Model).Request("DELETE", "/v2/namespaces/"+cl.Namespace, nil, nil); err != nil {
+		if err := kitlayer.New(cl.Endpoint, cl.APIKey, cl.Namespace, cl.Model).Request("DELETE", "/layer/v0/namespaces/"+cl.Namespace, nil, nil); err != nil {
 			t.Errorf("delete scratch namespace %s: %v", cl.Namespace, err)
 		}
 	})

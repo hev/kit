@@ -19,6 +19,12 @@ func capture(t *testing.T, reply string) (*Client, *map[string]any) {
 	var got map[string]any
 	rows := map[string]map[string]any{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/layer/v0/namespaces/ns") || r.Header.Get("Authorization") != "Bearer k" {
+			t.Errorf("unexpected namespace request: %s", r.URL.Path)
+		}
+		if r.Method == "POST" && !strings.HasSuffix(r.URL.Path, "/query") && !strings.HasSuffix(r.URL.Path, "/write") {
+			t.Errorf("unexpected POST path: %s", r.URL.Path)
+		}
 		if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "-sessions/schema") {
 			fmt.Fprint(w, `{}`)
 			return
@@ -142,7 +148,7 @@ func TestWriteDeclaresEmbeddingAndFullText(t *testing.T) {
 // Hybrid is a multi-query fused server-side. The single-rank_by form shown in
 // turbopuffer's embedding docs is rejected by the API; this test pins the form
 // that actually works so nobody re-derives it from the docs.
-func TestSearchIsMultiQueryFusedByRRF(t *testing.T) {
+func TestSearchIsMultiQuery(t *testing.T) {
 	cl, got := capture(t, `{"results":[{"rows":[{"id":"c1","$dist":0.03,"text":"found","harness":"codex"}]}]}`)
 
 	hits, err := cl.Search("why did it fail", 5, nil)
@@ -154,15 +160,14 @@ func TestSearchIsMultiQueryFusedByRRF(t *testing.T) {
 	}
 
 	body := *got
-	rerank, _ := body["rerank_by"].([]any)
-	if len(rerank) != 1 || rerank[0] != "RRF" {
-		t.Errorf("rerank_by = %v, want [RRF] — without it the two legs come back unfused", body["rerank_by"])
+	if _, exists := body["rerank_by"]; exists {
+		t.Fatal("unsupported rerank_by")
 	}
 	queries, _ := body["queries"].([]any)
 	if len(queries) != 2 {
 		t.Fatalf("queries = %d, want a semantic leg and a lexical leg", len(queries))
 	}
-	attrs := queries[0].(map[string]any)["include_attributes"].([]any)
+	attrs := queries[0].(map[string]any)["include"].([]any)
 	if !sliceContains(attrs, "harness") {
 		t.Errorf("search does not request harness: %v", attrs)
 	}
@@ -206,8 +211,8 @@ func TestSearchFilterAppliesToBothLegs(t *testing.T) {
 	}
 }
 
-func TestListSessionsUsesGroupedAggregation(t *testing.T) {
-	cl, got := capture(t, `{"aggregation_groups":[
+func TestListSessionsUsesProjectedCoordinates(t *testing.T) {
+	cl, got := capture(t, `{"rows":[
 		{"session_id":"s1","harness":"codex","workdir":"/w","ts":"2026-09-05T10:00:00Z","seq":0,"chunks":2},
 		{"session_id":"s1","harness":"codex","workdir":"/w","ts":"2026-09-05T10:01:00Z","seq":1,"chunks":1},
 		{"session_id":"s2","harness":"claude_code","workdir":"/x","ts":"2026-09-05T11:00:00Z","seq":0,"chunks":1}
@@ -221,11 +226,8 @@ func TestListSessionsUsesGroupedAggregation(t *testing.T) {
 		t.Fatalf("sessions = %+v", sessions)
 	}
 	body := *got
-	if body["aggregate_by"] == nil || body["group_by"] == nil {
-		t.Fatalf("not a grouped aggregation: %v", body)
-	}
-	if body["rank_by"] != nil || body["include_attributes"] != nil {
-		t.Fatalf("aggregation accidentally became a ranked fetch: %v", body)
+	if body["rank_by"] == nil || body["include"] == nil || body["group_by"] != nil {
+		t.Fatalf("expected projected ordered scan: %v", body)
 	}
 }
 
@@ -332,7 +334,7 @@ func TestListSessionsUsesSessionsNamespace(t *testing.T) {
 	if len(rows) != 1 || rows[0].SessionID != "s" {
 		t.Fatalf("rows=%+v", rows)
 	}
-	if (*got)["top_k"] != float64(5) || (*got)["filters"] == nil {
+	if (*got)["limit"] != float64(5) || (*got)["filters"] == nil {
 		t.Fatalf("query=%v", *got)
 	}
 }
@@ -412,7 +414,7 @@ func TestSessionIndexProjectionPreservesIdentityAndFacets(t *testing.T) {
 		t.Fatalf("identity/facets lost: %+v", rows)
 	}
 	want := []any{"session_id", "end", "repo_url", "model", "harness", "host", "tool_names", "skills"}
-	if !reflect.DeepEqual((*got)["include_attributes"], want) {
+	if !reflect.DeepEqual((*got)["include"], want) {
 		t.Fatalf("projection: %v", *got)
 	}
 }
@@ -428,13 +430,13 @@ func TestEvalMarksProjectionKeepsGradeWithoutProse(t *testing.T) {
 		t.Fatalf("grade lost: %+v %v", e, err)
 	}
 	want := []any{"session_id", "ts", "role", "instance", "host", "poor", "marks"}
-	if !reflect.DeepEqual((*got)["include_attributes"], want) {
+	if !reflect.DeepEqual((*got)["include"], want) {
 		t.Fatalf("projection: %v", *got)
 	}
 	if _, err := cl.ListEvalRows(nil); err != nil {
 		t.Fatal(err)
 	}
-	attrs := (*got)["include_attributes"].([]any)
+	attrs := (*got)["include"].([]any)
 	for _, required := range []string{"text", "summary", "evidence", "findings"} {
 		found := false
 		for _, attr := range attrs {
@@ -457,8 +459,8 @@ func TestSearchPhrasingsFusesEveryLegInOneRequest(t *testing.T) {
 			RerankBy []any            `json:"rerank_by"`
 		}
 		json.NewDecoder(r.Body).Decode(&body)
-		if len(body.Queries) != 6 || len(body.RerankBy) != 1 || body.RerankBy[0] != "RRF" {
-			t.Errorf("want 6 legs fused by RRF, got %d legs rerank_by=%v", len(body.Queries), body.RerankBy)
+		if len(body.Queries) != 6 || len(body.RerankBy) != 0 {
+			t.Errorf("want 6 native legs, got %d legs rerank_by=%v", len(body.Queries), body.RerankBy)
 		}
 		for _, q := range body.Queries {
 			if q["filters"] == nil {

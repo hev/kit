@@ -17,10 +17,10 @@ func TestSkillsCollectionWireAndKeys(t *testing.T) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		switch r.URL.Path {
-		case "/v2/namespaces/ns-skills":
+		case "/layer/v0/namespaces/ns-skills/write":
 			wrote = body
 			w.Write([]byte(`{"status":"OK","rows_upserted":1}`))
-		case "/v2/namespaces/ns-skills/query":
+		case "/layer/v0/namespaces/ns-skills/query":
 			queried = body
 			w.Write([]byte(`{"results":[{"rows":[{"id":"x","text":"t","pack":"p","skill":"s","commit":"` + sha + `","license":"MIT","author":"o","path":"skills/s/SKILL.md"}]}]}`))
 		default:

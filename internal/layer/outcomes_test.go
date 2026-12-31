@@ -88,7 +88,7 @@ func TestOutcomePageContextAndCursor(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
-		if body["include_attributes"] != nil || body["exclude_attributes"] == nil {
+		if body["include"] == nil || strings.Contains(fmt.Sprint(body["include"]), "first_prompt ") {
 			t.Error("legacy-incompatible attributes")
 		}
 		if !strings.Contains(fmt.Sprint(body["filters"]), "Gt cursor") {

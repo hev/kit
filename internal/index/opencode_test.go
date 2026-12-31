@@ -65,7 +65,7 @@ func TestOpenCodeCaptureScrubsAndIndexesIncrementally(t *testing.T) {
 		rows, _ := body["upsert_rows"].([]any)
 		for _, row := range rows {
 			row := row.(map[string]any)
-			if strings.HasSuffix(r.URL.Path, "/namespace") {
+			if strings.HasSuffix(r.URL.Path, "/namespace/write") {
 				chunkIDs[fmt.Sprint(row["id"])]++
 			}
 			if h, ok := row["harness"].(string); ok {
@@ -187,7 +187,7 @@ func TestOpenCodeArchivesOnlyCompletedMessages(t *testing.T) {
 		rows, _ := body["upsert_rows"].([]any)
 		for _, row := range rows {
 			row := row.(map[string]any)
-			if strings.HasSuffix(r.URL.Path, "/namespace") {
+			if strings.HasSuffix(r.URL.Path, "/namespace/write") {
 				written[fmt.Sprint(row["id"])] = fmt.Sprint(row["text"])
 			}
 		}

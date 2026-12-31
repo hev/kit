@@ -23,7 +23,7 @@ func (c *Client) SummaryPage(ctx context.Context, after string, since, until int
 		Rows  []trace.SessionRow `json:"rows"`
 		Error string             `json:"error"`
 	}
-	err := c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-sessions/query", map[string]any{"rank_by": []any{"id", "asc"}, "top_k": limit, "filters": filter, "exclude_attributes": []string{"vector"}}, &out)
+	err := c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", map[string]any{"rank_by": []any{"id", "asc"}, "limit": limit, "filters": filter}, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -82,9 +82,9 @@ func (c *Client) PatchSummaryRepair(ctx context.Context, before, after trace.Ses
 		reason = ""
 	}
 	var out writeResponse
-	err = c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-sessions", map[string]any{
+	err = c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/write", map[string]any{
 		"patch_rows":      []any{map[string]any{"id": before.ID, "summary": summary, "summary_reason": reason, "summary_backfilled": summary != "", "first_prompt_short": trace.ShortPrompt(after.FirstPrompt)}},
-		"patch_condition": []any{"And", conditions}, "schema": indexedSchema(scalarSchema("summary_reason", "summary_backfilled"), "sessions"), "return_affected_ids": true,
+		"patch_condition": []any{"And", conditions}, "schema": indexedSchema(scalarSchema("summary_reason", "summary_backfilled"), "sessions"),
 	}, &out)
 	if err != nil {
 		return err
@@ -116,23 +116,9 @@ func (c *Client) SummaryUserChunks(ctx context.Context, ids []string) ([]trace.B
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	var out struct {
-		Rows  []trace.BlockRow `json:"rows"`
-		Error string           `json:"error"`
-	}
-	err := c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"/query", map[string]any{
+	return queryPages[trace.BlockRow](c.WithContext(ctx), c.Namespace, map[string]any{
 		"filters": And([]any{"session_id", "In", ids}, []any{"role", "Eq", "user"}, []any{"block_type", "Eq", "text"}),
-		"rank_by": []any{"seq", "asc"}, "top_k": 10000,
-		"include_attributes": []string{"session_id", "seq", "part", "role", "block_type", "text"},
-	}, &out)
-	if err != nil {
-		return nil, err
-	}
-	if out.Error != "" {
-		return nil, fmt.Errorf("summary chunks: %s", out.Error)
-	}
-	if len(out.Rows) == 10000 {
-		return nil, fmt.Errorf("summary chunk page reached query limit; reduce session page size")
-	}
-	return out.Rows, nil
+		"rank_by": []any{"seq", "asc"}, "limit": 1000,
+		"include": []string{"session_id", "seq", "part", "role", "block_type", "text"},
+	})
 }

@@ -22,7 +22,7 @@ func TestLayerKeyNeutralReference(t *testing.T) {
 	t.Setenv("HEV_SECRETS_CACHE", "off")
 	t.Setenv("HEV_SECRETS_READ_LOG", filepath.Join(home, "reads.log"))
 	t.Setenv("HEVLAYER_API_KEY", "")
-	for _, k := range []string{"LAYER_API_KEY", GatewayKey, "TPUF_API_KEY", "HEVLAYER_API_KEY_OP_REF", "LAYER_API_KEY_OP_REF", "HEV_SECRETS_MANAGER", "HEV_SECRETS_VAULT", "HEV_SECRETS_FIELD"} {
+	for _, k := range []string{"LAYER_API_KEY", "HEVLAYER_API_KEY_OP_REF", "LAYER_API_KEY_OP_REF", "HEV_SECRETS_MANAGER", "HEV_SECRETS_VAULT", "HEV_SECRETS_FIELD"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "fake-service-account-token")

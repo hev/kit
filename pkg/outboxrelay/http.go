@@ -1,12 +1,11 @@
 package outboxrelay
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
+	"github.com/hev/kit/internal/layerwire"
+
 	"net/http"
 	"net/url"
 	"strings"
@@ -33,33 +32,9 @@ func (h HTTP) request(ctx context.Context, path string, body any, out any) error
 	if h.Endpoint == "" || h.Namespace == "" {
 		return errors.New("explicit Layer endpoint and namespace required")
 	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(h.Endpoint, "/")+"/v2/namespaces/"+url.PathEscape(h.Namespace)+path, bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if h.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+h.APIKey)
-	}
-	client := h.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	response, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("Layer HTTP %d", response.StatusCode)
-	}
-	return json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(out)
+	return layerwire.Request(ctx, h.Client, h.Endpoint, h.APIKey, http.MethodPost, layerwire.Prefix+url.PathEscape(h.Namespace)+path, body, out, 1<<20)
 }
 func (h HTTP) Put(ctx context.Context, d Document) error {
 	var out struct {
@@ -74,7 +49,7 @@ func (h HTTP) Put(ctx context.Context, d Document) error {
 	}
 	// Text is searchable without asking Layer for transactions or batch guarantees.
 	schema["text"] = map[string]any{"type": "string", "full_text_search": true}
-	err := h.request(ctx, "", map[string]any{"upsert_rows": []wireDocument{row}, "schema": schema}, &out)
+	err := h.request(ctx, "/write", map[string]any{"upsert_rows": []wireDocument{row}, "schema": schema}, &out)
 	if err != nil {
 		return err
 	}
@@ -88,7 +63,7 @@ func (h HTTP) Inspect(ctx context.Context, id string) (*Document, error) {
 		Rows  []wireDocument `json:"rows"`
 		Error string         `json:"error"`
 	}
-	err := h.request(ctx, "/query", map[string]any{"filters": []any{"id", "Eq", id}, "rank_by": []any{"id", "asc"}, "top_k": 1, "include_attributes": true}, &out)
+	err := h.request(ctx, "/query", map[string]any{"filters": []any{"id", "Eq", id}, "rank_by": []any{"id", "asc"}, "limit": 1}, &out)
 	if err != nil {
 		return nil, err
 	}

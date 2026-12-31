@@ -34,7 +34,7 @@ func TestKeyResolutionAndTransportReuse(t *testing.T) {
 	c = New(api.URL, "test", "test", "")
 	transport := c.transport
 	for i := 0; i < 2; i++ {
-		if _, err := c.Query(map[string]any{"top_k": 1}); err != nil {
+		if _, err := c.Query(map[string]any{"limit": 1}); err != nil {
 			t.Fatal(err)
 		}
 	}

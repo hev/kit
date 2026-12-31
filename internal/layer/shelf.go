@@ -35,7 +35,7 @@ func (c *Client) WriteSkillChunks(chunks []skillsources.Chunk) (WriteResult, err
 		// distance metric, as trace chunks do.
 		body := map[string]any{"upsert_rows": chunks[start:end], "schema": skillSchema(c.textField()), "distance_metric": "cosine_distance"}
 		var out writeResponse
-		if err := c.do("POST", "/v2/namespaces/"+SkillsNamespace(c.Namespace), body, &out); err != nil {
+		if err := c.do("POST", "/layer/v0/namespaces/"+SkillsNamespace(c.Namespace)+"/write", body, &out); err != nil {
 			return total, err
 		}
 		if out.Status != "OK" && out.Error != "" {
@@ -73,7 +73,7 @@ func (c *Client) SearchSkills(query string, topK int, filter any) ([]skillsource
 		} `json:"results"`
 		Error string `json:"error"`
 	}
-	if err := c.do("POST", "/v2/namespaces/"+SkillsNamespace(c.Namespace)+"/query", body, &out); err != nil {
+	if err := c.do("POST", "/layer/v0/namespaces/"+SkillsNamespace(c.Namespace)+"/query", body, &out); err != nil {
 		if isNamespaceMissing(err) {
 			return nil, nil
 		}

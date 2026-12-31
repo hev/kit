@@ -30,7 +30,7 @@ func (c *Client) writeSessionSources(rows []trace.SessionRow) (WriteResult, erro
 	}
 	defer unlock()
 	var declared map[string]map[string]any
-	if err = c.do("GET", "/v1/namespaces/"+c.Namespace+"-sessions/schema", nil, &declared); err != nil && !isNamespaceMissing(err) {
+	if err = c.do("GET", "/layer/v0/namespaces/"+c.Namespace+"-sessions/schema", nil, &declared); err != nil && !isNamespaceMissing(err) {
 		return result, err
 	}
 	schema := sessionSchema(c.Caps.Arrays())
@@ -177,7 +177,7 @@ func (c *Client) writeSessionSources(rows []trace.SessionRow) (WriteResult, erro
 					}
 				}
 			}
-			body := map[string]any{"schema": writeSchema, "return_affected_ids": true}
+			body := map[string]any{"schema": writeSchema}
 			if existing {
 				// Exact source end and linkage guards reject a concurrent source advance
 				// or enrichment fill; outcome-only changes need no guard because omitted.
@@ -206,7 +206,7 @@ func (c *Client) writeSessionSources(rows []trace.SessionRow) (WriteResult, erro
 				body["upsert_condition"] = []any{"id", "Eq", nil}
 			}
 			var out writeResponse
-			if err = c.do("POST", "/v2/namespaces/"+c.Namespace+"-sessions", body, &out); err != nil {
+			if err = c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/write", body, &out); err != nil {
 				return result, err
 			}
 			if out.Error != "" {
@@ -266,7 +266,7 @@ func (c *Client) readSessionSource(id string) (map[string]json.RawMessage, error
 		Rows  []map[string]json.RawMessage `json:"rows"`
 		Error string                       `json:"error"`
 	}
-	err := c.do("POST", "/v2/namespaces/"+c.Namespace+"-sessions/query", map[string]any{"filters": []any{"id", "In", []string{id}}, "rank_by": []any{"id", "asc"}, "top_k": 1, "exclude_attributes": []string{"vector"}}, &out)
+	err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", map[string]any{"consistency": "strong", "filters": []any{"id", "In", []string{id}}, "rank_by": []any{"id", "asc"}, "limit": 1}, &out)
 	if isNamespaceMissing(err) {
 		return nil, nil
 	}

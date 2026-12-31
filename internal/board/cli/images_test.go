@@ -345,7 +345,7 @@ func (f *fakeLayer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return (a < b) != desc && a != b
 		})
 	}
-	if k, ok := body["top_k"].(float64); ok && len(out) > int(k) {
+	if k, ok := body["limit"].(float64); ok && len(out) > int(k) {
 		out = out[:int(k)]
 	}
 	json.NewEncoder(w).Encode(map[string]any{"rows": out})

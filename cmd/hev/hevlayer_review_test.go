@@ -45,7 +45,7 @@ func TestHEVLayerOpenRejectsUnrelatedCredentials(t *testing.T) {
 // exported key: up refuses, naming the two ways forward, and the provider key
 // never goes to a hosted gateway.
 func TestHEVLayerSavedStoreWinsOverExportedKeys(t *testing.T) {
-	for _, name := range []string{"HEVLAYER_API_KEY", "LAYER_API_KEY", "TURBOPUFFER_API_KEY", "TPUF_API_KEY"} {
+	for _, name := range []string{"HEVLAYER_API_KEY", "LAYER_API_KEY"} {
 		t.Run("turbopuffer"+name, func(t *testing.T) {
 			cleanLayerEnv(t)
 			t.Setenv("HEV_CONFIG", filepath.Join(t.TempDir(), "config.toml"))

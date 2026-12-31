@@ -17,7 +17,7 @@ func TestEvalSchemaAndReplay(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if r.URL.Path != "/v2/namespaces/ns-evals" {
+		if r.URL.Path != "/layer/v0/namespaces/ns-evals/write" {
 			t.Errorf("wrong namespace: %s", r.URL.Path)
 		}
 		var body map[string]any
@@ -113,25 +113,25 @@ func TestReadSidePaginationPastTenThousand(t *testing.T) {
 				calls++
 				var body map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&body)
-				if body["top_k"] != float64(10000) || !reflect.DeepEqual(body["rank_by"], []any{"id", "asc"}) {
+				if body["limit"] != float64(1000) || !reflect.DeepEqual(body["rank_by"], []any{"id", "asc"}) {
 					t.Errorf("bad page request: %v", body)
 				}
-				if calls > 2 {
+				if calls > 11 {
 					http.Error(w, "too many pages", 500)
 					return
 				}
-				if calls == 2 {
-					if !reflect.DeepEqual(body["filters"], []any{"id", "Gt", "09999"}) {
-						t.Errorf("cursor=%#v", body["filters"])
-					}
+				if calls > 1 && body["after"] != fmt.Sprint(calls-1) {
+					t.Errorf("cursor=%#v", body["after"])
+				}
+				if calls == 11 {
 					fmt.Fprint(w, `{"rows":[{"id":"10000","session_id":"last"}]}`)
 					return
 				}
-				rows := make([]map[string]any, 10000)
+				rows := make([]map[string]any, 1000)
 				for i := range rows {
-					rows[i] = map[string]any{"id": fmt.Sprintf("%05d", i), "session_id": fmt.Sprint(i)}
+					rows[i] = map[string]any{"id": fmt.Sprintf("%05d", (calls-1)*1000+i), "session_id": fmt.Sprint(i)}
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"rows": rows})
+				_ = json.NewEncoder(w).Encode(map[string]any{"rows": rows, "pagination": map[string]any{"after": fmt.Sprint(calls), "has_more": true}})
 			}))
 			defer srv.Close()
 			c := New(srv.URL, "key", "ns", "")
@@ -146,10 +146,10 @@ func TestReadSidePaginationPastTenThousand(t *testing.T) {
 				rows, err = c.ListEvalRows(nil)
 				n = len(rows)
 			}
-			if err != nil || n != 10001 || calls != 2 {
+			if err != nil || n != 10001 || calls != 11 {
 				t.Fatalf("rows=%d calls=%d err=%v", n, calls, err)
 			}
-			t.Log("10001 rows returned in 2 pages without truncation")
+			t.Log("10001 rows returned in 11 pages without truncation")
 		})
 	}
 }

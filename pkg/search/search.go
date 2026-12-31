@@ -5,22 +5,22 @@
 //
 // Retrieval runs entirely in the store or the gateway. Each phrasing becomes
 // an ANN leg that the store embeds and a BM25 leg over the same column, and
-// the store fuses every leg by reciprocal rank before anything comes back; on
+// Kit fuses the returned legs by reciprocal rank; on
 // a store without that multi-query, the gateway expands one expression into
-// legs and fuses them itself. Nothing is embedded, fused or reranked by the
-// caller, so two tools that search two namespaces this way rank the same way.
+// legs and fuses them itself. Embedding stays in the gateway.
 package search
 
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
 // MaxPhrasings is how many phrasings ride in one request: two legs each,
-// inside turbopuffer's 16-subquery multi-query limit.
+// inside Layer's 16-subquery multi-query limit.
 const MaxPhrasings = 8
 
 // Query is one question to one namespace.
@@ -32,7 +32,7 @@ type Query struct {
 	// TopK is each leg's budget. The fused set can hold up to one TopK per
 	// leg, so a caller that wants N results trims to N.
 	TopK int
-	// Filter is turbopuffer's filter form and scopes every leg.
+	// Filter is Layer's filter form and scopes every leg.
 	Filter any
 	// Attrs are the attributes each row comes back with.
 	Attrs []string
@@ -61,7 +61,7 @@ func (q Query) normalized() (Query, error) {
 }
 
 // Body is the native multi-query: an ANN and a BM25 leg per phrasing, fused
-// by RRF on the server. POST it to /v2/namespaces/{ns}/query and read the
+// by Rows. POST it to /layer/v0/namespaces/{ns}/query and read the
 // answer with Rows.
 func (q Query) Body() (map[string]any, error) {
 	q, err := q.normalized()
@@ -69,7 +69,7 @@ func (q Query) Body() (map[string]any, error) {
 		return nil, err
 	}
 	leg := func(rankBy any) map[string]any {
-		l := map[string]any{"rank_by": rankBy, "top_k": q.TopK, "include_attributes": q.Attrs}
+		l := map[string]any{"rank_by": rankBy, "limit": q.TopK, "include": q.Attrs}
 		if q.Filter != nil {
 			l["filters"] = q.Filter
 		}
@@ -81,7 +81,7 @@ func (q Query) Body() (map[string]any, error) {
 			leg([]any{q.Column, "ANN", []any{"Embed", p}}),
 			leg([]any{q.Column, "BM25", p}))
 	}
-	return map[string]any{"queries": legs, "rerank_by": []any{"RRF"}}, nil
+	return map[string]any{"queries": legs}, nil
 }
 
 // HybridTextBody is one HybridText expression, for a gateway that issues and
@@ -99,7 +99,7 @@ func (q Query) HybridTextBody(opts map[string]any) (map[string]any, error) {
 	if opts != nil {
 		rank = append(rank, opts)
 	}
-	body := map[string]any{"rank_by": rank, "top_k": q.TopK, "include_attributes": q.Attrs}
+	body := map[string]any{"rank_by": rank, "limit": q.TopK, "include": q.Attrs}
 	if q.Filter != nil {
 		body["filters"] = q.Filter
 	}
@@ -124,7 +124,7 @@ func (q Query) AutoBody(opts map[string]any) (map[string]any, error) {
 	for k, v := range opts {
 		o[k] = v
 	}
-	body := map[string]any{"rank_by": []any{q.Column, "Auto", q.Phrasings[0], o}, "top_k": q.TopK, "include_attributes": q.Attrs}
+	body := map[string]any{"rank_by": []any{q.Column, "Auto", q.Phrasings[0], o}, "limit": q.TopK, "include": q.Attrs}
 	if q.Filter != nil {
 		body["filters"] = q.Filter
 	}
@@ -132,7 +132,7 @@ func (q Query) AutoBody(opts map[string]any) (map[string]any, error) {
 }
 
 // Rows reads a query answer into rows of T, from either envelope: the fused
-// multi-query set (`results[0].rows`) or a single query's `rows`.
+// multi-query set (`results[].rows`) or a single query's `rows`.
 func Rows[T any](raw []byte) ([]T, error) {
 	var out struct {
 		Rows    []T `json:"rows"`
@@ -153,7 +153,48 @@ func Rows[T any](raw []byte) ([]T, error) {
 	if len(out.Results) == 0 {
 		return nil, nil
 	}
-	return out.Results[0].Rows, nil
+	if len(out.Results) == 1 {
+		return out.Results[0].Rows, nil
+	}
+	// Native multi-query returns one result per leg. Fuse by document ID
+	// while keeping the first occurrence as the tie breaker.
+	type ranked struct {
+		row   T
+		score float64
+	}
+	var hits []ranked
+	byID := map[string]int{}
+	for _, leg := range out.Results {
+		for rank, row := range leg.Rows {
+			data, err := json.Marshal(row)
+			if err != nil {
+				return nil, err
+			}
+			var identity struct {
+				ID json.RawMessage `json:"id"`
+			}
+			if err := json.Unmarshal(data, &identity); err != nil {
+				return nil, err
+			}
+			if len(identity.ID) == 0 {
+				return nil, fmt.Errorf("layer multi-query row missing id")
+			}
+			id := string(identity.ID)
+			index, ok := byID[id]
+			if !ok {
+				index = len(hits)
+				byID[id] = index
+				hits = append(hits, ranked{row: row})
+			}
+			hits[index].score += 1 / float64(60+rank+1)
+		}
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
+	rows := make([]T, len(hits))
+	for i, hit := range hits {
+		rows[i] = hit.row
+	}
+	return rows, nil
 }
 
 // And composes optional predicates; nils drop out, and one clause is itself.

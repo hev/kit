@@ -38,7 +38,7 @@ func TestLegacyServerGoldenWire(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer test-key" {
 			t.Error("missing Layer authentication")
 		}
-		if !strings.HasPrefix(r.URL.Path, "/v2/namespaces/wire-test") {
+		if !strings.HasPrefix(r.URL.Path, "/layer/v0/namespaces/wire-test") {
 			t.Errorf("namespace changed: %s", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")

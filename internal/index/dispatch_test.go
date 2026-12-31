@@ -62,12 +62,12 @@ func TestIndexWritesOrderToChunksAndSessions(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if r.URL.Path == "/v2/namespaces/namespace" || r.URL.Path == "/v2/namespaces/namespace-sessions" {
+		if r.URL.Path == "/layer/v0/namespaces/namespace/write" || r.URL.Path == "/layer/v0/namespaces/namespace-sessions/write" {
 			for _, row := range body.Rows {
 				if row["order"] != "example" || row["issue"] != "TASK-42" || row["sender"] != "teammate" {
 					t.Errorf("attribution missing: %+v", row)
 				}
-				if r.URL.Path == "/v2/namespaces/namespace" {
+				if r.URL.Path == "/layer/v0/namespaces/namespace/write" {
 					chunks++
 				} else {
 					sessions++

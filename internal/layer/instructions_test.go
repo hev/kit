@@ -8,7 +8,7 @@ import (
 )
 
 func TestInstructionSearchProvenanceAndTraceCoordinates(t *testing.T) {
-	for _, kind := range []string{StoreTurbopuffer} {
+	for _, kind := range []string{"hosted"} {
 		t.Run(kind, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]any
@@ -19,15 +19,12 @@ func TestInstructionSearchProvenanceAndTraceCoordinates(t *testing.T) {
 				}
 				for _, query := range queries {
 					q := query.(map[string]any)
-					if _, present := q["include_attributes"]; present {
-						t.Error("include_attributes conflicts with exclude_attributes")
+					if _, present := q["include"]; present {
+						t.Error("include conflicts with exclude_attributes")
 						http.Error(w, "conflicting projection", http.StatusBadRequest)
 						return
 					}
-					excluded, _ := json.Marshal(q["exclude_attributes"])
-					if string(excluded) != `["vector"]` {
-						t.Errorf("projection: %s", excluded)
-					}
+
 				}
 				rows := []map[string]any{{"id": "instruction", "text": "policy", "harness": "instructions", "path": "/fixture/AGENTS.md", "project": "/fixture", "host": "fixture-host", "version_id": "version"}, {"id": "trace", "text": "trace", "session_id": "session", "turn_uuid": "turn", "harness": "codex"}}
 				json.NewEncoder(w).Encode(map[string]any{"results": []any{map[string]any{"rows": rows}}})
@@ -38,7 +35,7 @@ func TestInstructionSearchProvenanceAndTraceCoordinates(t *testing.T) {
 				t.Fatal(err)
 			}
 			phrasings := []string{"policy"}
-			if kind == StoreTurbopuffer {
+			if kind == "hosted" {
 				phrasings = append(phrasings, "guidance")
 			}
 			hits, err := cl.SearchPhrasings(phrasings, 5, nil)

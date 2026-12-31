@@ -49,7 +49,11 @@ func TestPhraseLiveOrderedScan(t *testing.T) {
 				return err
 			}
 		}
-		req, err := http.NewRequest(method, endpoint+"/v2/namespaces/"+ns, bytes.NewReader(payload))
+		path := endpoint + "/layer/v0/namespaces/" + ns
+		if method == "POST" {
+			path += "/write"
+		}
+		req, err := http.NewRequest(method, path, bytes.NewReader(payload))
 		if err != nil {
 			return err
 		}
