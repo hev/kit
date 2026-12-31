@@ -17,6 +17,7 @@ func (c *Client) ExportRows(suffix string, page int, fn func(rows []json.RawMess
 		page = 1000
 	}
 	cursor, after := "", ""
+	seen := cursors{}
 	for {
 		body := map[string]any{"rank_by": []any{"id", "asc"}, "limit": page}
 		if cursor != "" && after == "" {
@@ -36,8 +37,8 @@ func (c *Client) ExportRows(suffix string, page int, fn func(rows []json.RawMess
 			}
 			return err
 		}
-		if out.Pagination.After != "" && (out.Pagination.After == after || len(out.Rows) == 0) {
-			return fmt.Errorf("layer pagination did not advance")
+		if err := seen.advance(out.Pagination, len(out.Rows)); err != nil {
+			return err
 		}
 		after = out.Pagination.After
 		if out.Error != "" {

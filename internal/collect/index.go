@@ -166,22 +166,12 @@ func (l *LayerTurns) Conversation(ctx context.Context, owner, tenant, chatID str
 		"limit":   1000,
 		"include": turnAttrs,
 	}
-	var out struct {
-		Rows  []map[string]any `json:"rows"`
-		Error string           `json:"error"`
-	}
-	if err := l.Client.WithContext(ctx).Request("POST", "/layer/v0/namespaces/"+l.Client.Namespace+"/query", body, &out); err != nil {
-		var he *layer.HTTPError
-		if errors.As(err, &he) && he.Status == 404 {
-			return nil, nil
-		}
+	rows, err := l.Client.WithContext(ctx).QueryRows(body)
+	if err != nil || rows == nil {
 		return nil, err
 	}
-	if out.Error != "" {
-		return nil, fmt.Errorf("layer query: %s", out.Error)
-	}
-	turns := make([]Turn, 0, len(out.Rows))
-	for _, r := range out.Rows {
+	turns := make([]Turn, 0, len(rows))
+	for _, r := range rows {
 		turns = append(turns, turnOf(r))
 	}
 	sort.SliceStable(turns, func(i, j int) bool { return turns[i].TS.Before(turns[j].TS) })

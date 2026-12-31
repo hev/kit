@@ -442,28 +442,30 @@ func (c *Client) storedSessionEnrichment(ids []string) (map[string]trace.Session
 }
 func (c *Client) storedSessionEnrichmentContext(ctx context.Context, ids []string) (map[string]trace.SessionRow, error) {
 	stored := map[string]trace.SessionRow{}
-	if len(ids) == 0 {
-		return stored, nil
-	}
-	body := map[string]any{
-		"filters": []any{"id", "In", ids}, "rank_by": []any{"id", "asc"},
-		"limit": len(ids), "include": slimSessionFields(),
-	}
-	var out struct {
-		Rows  []trace.SessionRow `json:"rows"`
-		Error string             `json:"error"`
-	}
-	if err := c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", body, &out); err != nil {
-		if isNamespaceMissing(err) {
-			return stored, nil
+	for len(ids) > 0 {
+		n := min(len(ids), search.MaxTopK)
+		batch := ids[:n]
+		ids = ids[n:]
+		body := map[string]any{
+			"filters": []any{"id", "In", batch}, "rank_by": []any{"id", "asc"},
+			"limit": len(batch), "include": slimSessionFields(),
 		}
-		return nil, fmt.Errorf("read stored session enrichment: %w", err)
-	}
-	if out.Error != "" {
-		return nil, fmt.Errorf("read stored session enrichment: %s", out.Error)
-	}
-	for _, row := range out.Rows {
-		stored[row.ID] = row
+		var out struct {
+			Rows  []trace.SessionRow `json:"rows"`
+			Error string             `json:"error"`
+		}
+		if err := c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", body, &out); err != nil {
+			if isNamespaceMissing(err) {
+				return stored, nil
+			}
+			return nil, fmt.Errorf("read stored session enrichment: %w", err)
+		}
+		if out.Error != "" {
+			return nil, fmt.Errorf("read stored session enrichment: %s", out.Error)
+		}
+		for _, row := range out.Rows {
+			stored[row.ID] = row
+		}
 	}
 	return stored, nil
 }
@@ -642,7 +644,7 @@ func (c *Client) listProjectedSessionRows(topK int, filter any, slim, index bool
 	}
 	rows := []trace.SessionRow{}
 	cursor, after := "", ""
-	seen := map[string]bool{}
+	seen := cursors{}
 	for {
 		f := filter
 		if cursor != "" && after == "" {
@@ -677,11 +679,11 @@ func (c *Client) listProjectedSessionRows(topK int, filter any, slim, index bool
 		if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", body, &out); err != nil {
 			return nil, err
 		}
-		if out.Pagination.HasMore && out.Pagination.After == "" || out.Pagination.After != "" && (seen[out.Pagination.After] || len(out.Rows) == 0) {
-			return nil, fmt.Errorf("layer pagination did not advance")
+		if err := seen.advance(out.Pagination, len(out.Rows)); err != nil {
+			return nil, err
 		}
 		after = out.Pagination.After
-		seen[after] = true
+
 		if out.Error != "" {
 			return nil, fmt.Errorf("layer query: %s", out.Error)
 		}
@@ -722,7 +724,7 @@ func (c *Client) ListBlockRows(sessionID string) ([]trace.BlockRow, error) {
 		"limit": 1000, "include": attrs,
 	}
 	query := func() ([]trace.BlockRow, error) {
-		return queryPages[trace.BlockRow](c, c.Namespace+"-blocks", body)
+		return queryPages[trace.BlockRow](c, c.Namespace+"-blocks", body, false)
 	}
 	// A blocks namespace that has never held an image, or was written
 	// before tool outcomes were captured, lacks those attributes, and Layer
@@ -815,7 +817,7 @@ func (c *Client) ListSessions(from, to string) ([]Session, error) {
 		TS        string `json:"ts"`
 		Seq       int64  `json:"seq"`
 	}
-	groups, err := queryPages[coordinate](c, c.Namespace, body)
+	groups, err := queryPages[coordinate](c, c.Namespace, body, false)
 	if err != nil {
 		return nil, err
 	}
@@ -866,7 +868,7 @@ func (c *Client) SessionRows(prefix string) ([]Row, error) {
 		"include": attrs,
 	}
 	query := func() ([]Row, error) {
-		return queryPages[Row](c, c.Namespace, body)
+		return queryPages[Row](c, c.Namespace, body, false)
 	}
 	rows, err := query()
 	if err != nil && strings.Contains(err.Error(), `attribute \"block\" not found`) {

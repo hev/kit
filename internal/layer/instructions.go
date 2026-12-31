@@ -19,6 +19,7 @@ type InstructionVersion struct {
 func (c *Client) InstructionVersions(path, host string) ([]InstructionVersion, error) {
 	var rows []InstructionVersion
 	cursor, after := "", ""
+	seen := cursors{}
 	for {
 		filter := And([]any{"path", "Eq", path}, []any{"host", "Eq", host})
 		if cursor != "" && after == "" {
@@ -40,8 +41,8 @@ func (c *Client) InstructionVersions(path, host string) ([]InstructionVersion, e
 		if err != nil {
 			return nil, err
 		}
-		if out.Pagination.After != "" && (out.Pagination.After == after || len(out.Rows) == 0) {
-			return nil, fmt.Errorf("layer pagination did not advance")
+		if err := seen.advance(out.Pagination, len(out.Rows)); err != nil {
+			return nil, err
 		}
 		after = out.Pagination.After
 		if out.Error != "" {

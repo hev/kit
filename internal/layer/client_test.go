@@ -531,3 +531,68 @@ func TestListSessionRowsDescendingPages(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchWindow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		legs := []any{body}
+		if queries, ok := body["queries"].([]any); ok {
+			legs = queries
+		}
+		for _, leg := range legs {
+			if leg.(map[string]any)["limit"] != float64(1000) {
+				http.Error(w, "RANK_OFFSET_EXCEEDED", 422)
+				return
+			}
+		}
+		fmt.Fprint(w, `{"rows":[]}`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "k", "ns", "")
+	if _, err := c.Search("q", 1001, nil); err != nil {
+		t.Error(err)
+	}
+	if _, err := c.SearchPhrasings([]string{"q", "p"}, 1001, nil); err != nil {
+		t.Error(err)
+	}
+	if _, err := c.SearchSkills("q", 1001, nil); err != nil {
+		t.Error(err)
+	}
+	if _, err := c.SearchRows("q", 1001, nil, nil); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestScanCursorFailures(t *testing.T) {
+	for _, scan := range []string{"blocks", "export"} {
+		for _, tokens := range [][]string{{"A", "B", "A"}, {""}} {
+			t.Run(scan+tokens[0], func(t *testing.T) {
+				calls := 0
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if calls > len(tokens) {
+						t.Error("extra request")
+						http.Error(w, "extra", 500)
+						return
+					}
+					fmt.Fprintf(w, `{"rows":[{"id":"%d"}],"pagination":{"after":%q,"has_more":true}}`, calls, tokens[calls-1])
+				}))
+				defer srv.Close()
+				c := New(srv.URL, "k", "ns", "")
+				var err error
+				if scan == "blocks" {
+					_, err = c.ListBlockRows("s")
+				} else {
+					err = c.ExportRows("", 1000, func([]json.RawMessage) error { return nil })
+				}
+				if err == nil || calls != len(tokens) {
+					t.Fatalf("calls=%d err=%v", calls, err)
+				}
+			})
+		}
+	}
+}

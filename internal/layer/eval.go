@@ -146,6 +146,7 @@ func (c *Client) ListEvalMarks(filter any) ([]EvalRow, error) {
 func (c *Client) listEvalRows(filter any, marksOnly bool) ([]EvalRow, error) {
 	rows := []EvalRow{}
 	cursor, after := "", ""
+	seen := cursors{}
 	for {
 		f := filter
 		if cursor != "" && after == "" {
@@ -173,8 +174,8 @@ func (c *Client) listEvalRows(filter any, marksOnly bool) ([]EvalRow, error) {
 		if err != nil {
 			return nil, err
 		}
-		if out.Pagination.After != "" && (out.Pagination.After == after || len(out.Rows) == 0) {
-			return nil, fmt.Errorf("layer pagination did not advance")
+		if err := seen.advance(out.Pagination, len(out.Rows)); err != nil {
+			return nil, err
 		}
 		after = out.Pagination.After
 		if out.Error != "" {

@@ -36,6 +36,7 @@ func (c *Client) phraseHits(q string, limit int, filter any, attrs []string) ([]
 	}
 	hits := []Hit{}
 	cursor, after, inspected := "", "", 0
+	seen := cursors{}
 	for {
 		pageSize := min(1000, limit-inspected+1)
 		f := filter
@@ -57,8 +58,8 @@ func (c *Client) phraseHits(q string, limit int, filter any, attrs []string) ([]
 		if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
 			return nil, false, err
 		}
-		if out.Pagination.After != "" && (out.Pagination.After == after || len(out.Rows) == 0) {
-			return nil, false, fmt.Errorf("layer pagination did not advance")
+		if err := seen.advance(out.Pagination, len(out.Rows)); err != nil {
+			return nil, false, err
 		}
 		after = out.Pagination.After
 		if out.Error != "" {

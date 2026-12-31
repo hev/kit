@@ -120,5 +120,5 @@ func (c *Client) SummaryUserChunks(ctx context.Context, ids []string) ([]trace.B
 		"filters": And([]any{"session_id", "In", ids}, []any{"role", "Eq", "user"}, []any{"block_type", "Eq", "text"}),
 		"rank_by": []any{"seq", "asc"}, "limit": 1000,
 		"include": []string{"session_id", "seq", "part", "role", "block_type", "text"},
-	})
+	}, false)
 }

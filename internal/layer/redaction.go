@@ -7,6 +7,7 @@ import "fmt"
 func (c *Client) ArchiveIdentityRows(suffix string) ([]Row, error) {
 	var rows []Row
 	cursor, after := "", ""
+	seen := cursors{}
 	for {
 		body := map[string]any{"rank_by": []any{"id", "asc"}, "limit": 1000, "include": []string{"session_id", "source_path", "host", "harness"}}
 		if suffix == "-blocks" {
@@ -32,8 +33,8 @@ func (c *Client) ArchiveIdentityRows(suffix string) ([]Row, error) {
 			}
 			return nil, err
 		}
-		if out.Pagination.After != "" && (out.Pagination.After == after || len(out.Rows) == 0) {
-			return nil, fmt.Errorf("layer pagination did not advance")
+		if err := seen.advance(out.Pagination, len(out.Rows)); err != nil {
+			return nil, err
 		}
 		after = out.Pagination.After
 		if out.Error != "" {

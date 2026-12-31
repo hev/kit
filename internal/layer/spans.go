@@ -32,6 +32,7 @@ func (c *Client) WriteTraceSpans(rows []trace.SpanRow) (WriteResult, error) {
 func (c *Client) ListTraceSpanRows(filter any) ([]trace.SpanRow, error) {
 	var rows []trace.SpanRow
 	cursor, after := "", ""
+	seen := cursors{}
 	for {
 		f := filter
 		if cursor != "" && after == "" {
@@ -61,8 +62,8 @@ func (c *Client) ListTraceSpanRows(filter any) ([]trace.SpanRow, error) {
 		if err != nil {
 			return nil, err
 		}
-		if out.Pagination.After != "" && (out.Pagination.After == after || len(out.Rows) == 0) {
-			return nil, fmt.Errorf("layer pagination did not advance")
+		if err := seen.advance(out.Pagination, len(out.Rows)); err != nil {
+			return nil, err
 		}
 		after = out.Pagination.After
 		if out.Error != "" {

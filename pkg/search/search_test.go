@@ -90,3 +90,22 @@ func TestSince(t *testing.T) {
 		t.Error("And")
 	}
 }
+
+func TestQueryWindow(t *testing.T) {
+	q := Query{Phrasings: []string{"example"}, TopK: 1001}
+	body, err := q.Body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leg := range body["queries"].([]map[string]any) {
+		if leg["limit"] != 1000 {
+			t.Fatal(leg)
+		}
+	}
+	for _, build := range []func(map[string]any) (map[string]any, error){q.HybridTextBody, q.AutoBody} {
+		body, err := build(nil)
+		if err != nil || body["limit"] != 1000 {
+			t.Fatal(body, err)
+		}
+	}
+}

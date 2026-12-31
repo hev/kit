@@ -23,6 +23,9 @@ import (
 // inside Layer's 16-subquery multi-query limit.
 const MaxPhrasings = 8
 
+// MaxTopK is the default Layer query window per leg.
+const MaxTopK = 1000
+
 // Query is one question to one namespace.
 type Query struct {
 	// Phrasings are several ways of asking the same thing. Mix a
@@ -54,6 +57,7 @@ func (q Query) normalized() (Query, error) {
 	if q.TopK <= 0 {
 		q.TopK = 10
 	}
+	q.TopK = min(q.TopK, MaxTopK)
 	if q.Column == "" {
 		q.Column = "text"
 	}
