@@ -96,8 +96,9 @@ func Request(ctx context.Context, client *http.Client, endpoint, key, method, pa
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	ns, op, ok := strings.Cut(strings.TrimPrefix(path, Prefix), "/")
-	if !ok || !strings.HasPrefix(path, Prefix) || ns == "" {
+	ns, op, hasSlash := strings.Cut(strings.TrimPrefix(path, Prefix), "/")
+	bareDelete := method == http.MethodDelete && !hasSlash
+	if !strings.HasPrefix(path, Prefix) || ns == "" || (op == "" && !bareDelete) {
 		return fmt.Errorf("invalid Layer path %q", path)
 	}
 	ns, err := url.PathUnescape(ns)
@@ -122,6 +123,8 @@ func Request(ctx context.Context, client *http.Client, endpoint, key, method, pa
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	api := sdk.NewClient(sdk.WithBaseURL(endpoint), sdk.WithAPIKey(key), sdk.WithHTTPClient(&httpClient))
 	switch method + " " + op {
+	case "DELETE ":
+		_, err = api.DeleteNamespace(ctx, ns)
 	case "POST query", "POST scans/rows":
 		_, err = api.QueryNamespace(ctx, ns, &sdk.QueryRequest{})
 	case "POST write":
@@ -142,7 +145,7 @@ func Request(ctx context.Context, client *http.Client, endpoint, key, method, pa
 	if err == nil && (n.status < 200 || n.status >= 300) {
 		return &sdk.HevlayerError{StatusCode: n.status, Body: n.response, Message: fmt.Sprintf("unexpected Layer HTTP status %d", n.status)}
 	}
-	if err != nil || out == nil {
+	if err != nil || out == nil || n.status == http.StatusNoContent {
 		return err
 	}
 	if op == "schema" {
