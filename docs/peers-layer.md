@@ -16,9 +16,10 @@ store = "layer"
 ```
 
 The default companion namespace is `team-peers`. The usual HEVLAYER endpoint,
-namespace and key environment variables override the Layer settings. A configured
-endpoint selects Layer automatically. Use `store = "file"` for offline operation.
-With no endpoint or direct API key the default is local storage. Existing
+namespace and key environment variables override the Layer settings. An endpoint
+with credentials selects Layer automatically. A direct key without an endpoint
+uses hosted Layer. An endpoint alone needs explicit `store = "layer"`.
+Use `store = "file"` for offline operation. Existing
 local history stays in its original store. A failed Layer request returns an
 error so retries can use the same ID in the same journal.
 

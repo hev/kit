@@ -20,7 +20,8 @@ func TestPeerJournalSelection(t *testing.T) {
 		offline, invalid  bool
 	}{
 		{"[peers]\nstore='layer'", "", false, true},
-		{"[layer]\nendpoint='http://localhost'\nnamespace='work'", "work-peers", false, false},
+		{"[layer]\nendpoint='http://localhost'", "", true, false},
+		{"[layer]\nendpoint='http://localhost'\napi_key='test-key'\nnamespace='work'", "work-peers", false, false},
 		{"[layer]\nendpoint='http://localhost'\n[peers]\nstore='layer'\nnamespace='shared'", "shared", false, false},
 		{"[layer]\nendpoint='http://localhost'\n[peers]\nstore='file'", "", true, false},
 	} {

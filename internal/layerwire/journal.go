@@ -56,6 +56,9 @@ func PeerJournal() *Journal {
 		j.Key = ""
 	}
 	_, ref := layerenv.KeyRef()
+	if cfg.Peers.Store == "" && j.Key == "" && ref == "" {
+		return nil
+	}
 	if j.Endpoint == "" && (j.Key != "" || cfg.Peers.Store == "layer" && ref != "") {
 		j.Endpoint = layerenv.HostedEndpoint
 	}
