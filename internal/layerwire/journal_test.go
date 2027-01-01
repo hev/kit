@@ -1,10 +1,11 @@
 package layerwire
 
 import (
-	"github.com/hev/kit/internal/layerenv"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/hev/kit/internal/layerenv"
 )
 
 func TestPeerJournalSelection(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/hev/kit/internal/dispatch"
 	"github.com/hev/kit/internal/peers/compat"
+	"github.com/hev/kit/internal/testenv"
 )
 
 func TestDispatchPeerStableAcrossRealRework(t *testing.T) {
@@ -81,5 +82,6 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(1)
 	}
+	testenv.IsolateLayer()
 	os.Exit(m.Run())
 }

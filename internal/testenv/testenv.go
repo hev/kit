@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/hevdnet"
+	"github.com/hev/kit/internal/layerenv"
 )
 
 // ShortDir makes a new private directory short enough to hold Unix sockets
@@ -104,5 +105,15 @@ func ShortHEVDBounds(t testing.TB) func() {
 	hevdnet.DialTimeout, hevdnet.ResponseHeaderTimeout, hevdnet.RequestTimeout = 500*time.Millisecond, time.Second, 1500*time.Millisecond
 	return func() {
 		hevdnet.DialTimeout, hevdnet.ResponseHeaderTimeout, hevdnet.RequestTimeout = dial, header, request
+	}
+}
+
+// IsolateLayer keeps test processes offline unless a fixture explicitly
+// configures Layer. Call after handling subprocess entry points.
+func IsolateLayer() {
+	for _, key := range append(layerenv.Names(), "HEV_CONFIG") {
+		if err := os.Unsetenv(key); err != nil {
+			panic(err)
+		}
 	}
 }

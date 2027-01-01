@@ -2,13 +2,13 @@ package main
 
 import (
 	"bytes"
-	"github.com/hev/kit/internal/layerwire"
-	"github.com/hev/kit/internal/layerwire/journaltest"
-	"github.com/hev/kit/internal/peers"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hev/kit/internal/layerwire"
+	"github.com/hev/kit/internal/layerwire/journaltest"
+	"github.com/hev/kit/internal/peers"
 	"github.com/hev/kit/internal/testenv"
 )
 

@@ -2,13 +2,13 @@ package peers
 
 import (
 	"context"
-	"github.com/hev/kit/internal/layerwire"
 	"io"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/hev/kit/internal/layerwire"
 	"github.com/hev/kit/internal/layerwire/journaltest"
 )
 
