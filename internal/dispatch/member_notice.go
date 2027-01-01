@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/hev/kit/internal/layerwire"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -77,6 +78,9 @@ func queueMemberNotice(args []string, m Meta, r Result) (bool, error) {
 		// persisted.
 		a = attention.Outbound(a)
 		n.Attention = &a
+	}
+	if j := layerwire.PeerJournal(); j != nil {
+		return push, insertNotice(j, memberJournal, m.Sender, n)
 	}
 	dir := memberNoticeDir(m.Sender)
 	unlock, e := lockMemberNotices(dir, state == "died")
@@ -159,6 +163,9 @@ func PendingMemberNotices(sender string) ([]OrchestratorNotice, error) {
 	if !memberSender(sender) {
 		return nil, fmt.Errorf("member notices require a teammate key")
 	}
+	if j := layerwire.PeerJournal(); j != nil {
+		return pendingLayer(j, memberJournal, notificationHost(), sender)
+	}
 	dir := memberNoticeDir(sender)
 	if !exists(dir) {
 		return []OrchestratorNotice{}, nil
@@ -187,6 +194,12 @@ func PendingMemberNotices(sender string) ([]OrchestratorNotice, error) {
 // AckMemberNotices marks the sender's own notices delivered. IDs are looked up
 // only in that sender's store, so other senders' IDs and unknown IDs are ignored.
 func AckMemberNotices(sender string, ids []string) error {
+	if j := layerwire.PeerJournal(); j != nil {
+		if !memberSender(sender) {
+			return fmt.Errorf("member notices require a teammate key")
+		}
+		return ackLayer(j, memberJournal, notificationHost(), sender, ids)
+	}
 	if !memberSender(sender) {
 		return fmt.Errorf("member notices require a teammate key")
 	}

@@ -15,6 +15,8 @@ import (
 )
 
 type Host struct {
+	NoticeMember   string   `toml:"notice_member"`
+	NoticeHost     string   `toml:"notice_host"`
 	Driver         string   `toml:"driver"`
 	Mode           string   `toml:"mode"`
 	Workspace      string   `toml:"workspace"`

@@ -10,13 +10,16 @@ import (
 	"fmt"
 	"github.com/hev/kit/internal/dispatchtag"
 	"github.com/hev/kit/internal/hevpaths"
+	"github.com/hev/kit/internal/layerwire"
 	"github.com/hev/kit/internal/sandbox"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -141,10 +144,11 @@ type Engine struct {
 	// incarnationHost is the label recipient incarnations were always hashed
 	// with (PEERS_SELF or the raw hostname label), kept so a pane's identity
 	// survives the move to the canonical Host. Empty means Host.
-	incarnationHost string
-	inboxOnly       bool
-	remoteTag       string
-	remote          bool
+	incarnationHost  string
+	inboxOnly        bool
+	remoteTag        string
+	expectedIdentity string
+	remote           bool
 	// Command is injectable for platform and terminal acceptance tests.
 	Command func(context.Context, string, io.Reader, ...string) (string, error)
 }
@@ -156,7 +160,11 @@ func New() *Engine {
 		incarnation = strings.SplitN(incarnation, ".", 2)[0]
 	}
 	state := hevpaths.Dir(hevpaths.Peers)
-	return &Engine{State: state, Host: hostlabel.Self(os.Hostname), incarnationHost: incarnation, Transport: configuredTransport{}, Command: command}
+	e := &Engine{State: state, Host: hostlabel.Self(os.Hostname), incarnationHost: incarnation, Transport: configuredTransport{}, Command: command}
+	if j := layerwire.PeerJournal(); j != nil {
+		e.Storage = &LayerStore{j, e.Host}
+	}
+	return e
 }
 
 func (e *Engine) incarnation() string {
@@ -187,7 +195,7 @@ func (e *Engine) tmux(ctx context.Context, args ...string) (string, error) {
 }
 
 type Peer struct {
-	sessionWorkspace string
+	SessionWorkspace string `json:"session_workspace,omitempty"`
 
 	Headless bool   `json:"headless"`
 	PanePID  int    `json:"-"`
@@ -325,7 +333,7 @@ func (e *Engine) listPanes(ctx context.Context, all bool, sessions map[string]bo
 				}
 				state = e.paneState(ctx, f[1], agent, headless)
 			}
-			peers = append(peers, Peer{Address: e.Host + "/" + f[0], Session: f[0], Pane: f[1], Agent: agent, State: state, Cwd: f[4], Title: f[5], sessionWorkspace: f[7], Inbox: inbox, Identity: id, PID: agentPID, PanePID: pid, Headless: headless})
+			peers = append(peers, Peer{Address: e.Host + "/" + f[0], Session: f[0], Pane: f[1], Agent: agent, State: state, Cwd: f[4], Title: f[5], SessionWorkspace: f[7], Inbox: inbox, Identity: id, PID: agentPID, PanePID: pid, Headless: headless})
 		}
 	}
 	return peers, nil
@@ -375,7 +383,7 @@ func (e *Engine) list(ctx context.Context, all bool) ([]Peer, error) {
 }
 
 func (p Peer) scopeRow() *compat.Row {
-	row := &compat.Row{Session: p.Session, Cwd: p.Cwd, SessionWorkspace: p.sessionWorkspace}
+	row := &compat.Row{Session: p.Session, Cwd: p.Cwd, SessionWorkspace: p.SessionWorkspace}
 	if p.Run {
 		row.Dispatch = p.Session
 	}
@@ -444,6 +452,9 @@ func (e *Engine) split(address string) (string, string) {
 	return "", address
 }
 func (e *Engine) Run(ctx context.Context, args []string, in io.Reader, out, errout io.Writer) error {
+	if s, ok := e.store().(*LayerStore); ok && s.Err != nil {
+		return s.Err
+	}
 	action := "ls"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		action = args[0]
@@ -557,6 +568,29 @@ func (e *Engine) Run(ctx context.Context, args []string, in io.Reader, out, erro
 					remote = append(remote, "--force")
 				}
 			}
+			if action == "send" && e.LayerEnabled() {
+				body := remote[2]
+				if body == "-" {
+					data, err := io.ReadAll(in)
+					if err != nil {
+						return err
+					}
+					body = string(data)
+				}
+				body = strings.TrimSpace(body)
+				if body == "" {
+					return fmt.Errorf("empty message")
+				}
+				if *id == "" {
+					*id = newID()
+				}
+				q := layerDelivery{Target: target, From: *from, Body: body, ID: *id, Order: *order, Run: *runID, Force: *force, InboxOnly: *inboxOnly}
+				if err := e.sendLayer(host, q, out); err != nil {
+					return err
+				}
+				e.observeSend(ctx, *from, host+"/"+target, *id, *replyTo, body)
+				return nil
+			}
 			if action == "send" && *inboxOnly && *id != "" && len(args) > 1 && args[1] != "-" {
 				if handled, err := compat.RelayNotice(e.State, host, target, *from, *id, strings.Join(args[1:], " ")); handled {
 					return err
@@ -602,6 +636,14 @@ func (e *Engine) Run(ctx context.Context, args []string, in io.Reader, out, erro
 			if !(*peek || *all || *count || *currentAll) || len(args) > 0 {
 				return fmt.Errorf("remote inbox access is inspection-only")
 			}
+			if e.LayerEnabled() {
+				snapshots, err := e.store().(*LayerStore).inventory(host)
+				if err != nil {
+					return err
+				}
+				ps := e.allowed(host, snapshots[host].Panes)
+				return e.remoteEngine(host).inbox(ctx, ps, nil, target, *sender, *id, *asJSON, *all, *peek, *pending, *count, *currentAll, *limit, in, out)
+			}
 			remote := []string{"inbox", "--session", target}
 			for flag, v := range map[string]bool{"--peek": *peek, "--all": *all, "--pending": *pending, "--count": *count, "--current-all": *currentAll, "--json": *asJSON} {
 				if v {
@@ -618,6 +660,11 @@ func (e *Engine) Run(ctx context.Context, args []string, in io.Reader, out, erro
 	}
 	switch action {
 	case "ls":
+		if s, ok := e.store().(*LayerStore); ok && !e.Scope.Enabled {
+			if err := s.publish(ps); err != nil {
+				return err
+			}
+		}
 		visible := []Peer{}
 		for _, p := range ps {
 			if *all || p.Agent != "" || p.Inbox {
@@ -636,31 +683,55 @@ func (e *Engine) Run(ctx context.Context, args []string, in io.Reader, out, erro
 		}
 		hosts := []any{}
 		if *everywhere {
-			for _, h := range strings.Fields(os.Getenv("PEERS_HOSTS")) {
-				if samePeerHost(h, e.Host) {
-					continue
-				}
-				remote := []string{"ls"}
-				if *asJSON {
-					remote = append(remote, "--json")
-				}
-				if *all {
-					remote = append(remote, "-a")
-				}
-				var buf bytes.Buffer
-				destination := out
-				if *asJSON {
-					destination = &buf
-				}
-				if err := e.Transport.Execute(ctx, h, remote, in, destination, errout); err != nil {
+			if s, ok := e.store().(*LayerStore); ok {
+				snapshots, err := s.inventory("")
+				if err != nil {
 					return err
 				}
-				if *asJSON {
-					var snapshot map[string]any
-					if err := json.Unmarshal(buf.Bytes(), &snapshot); err != nil {
-						return fmt.Errorf("host %s inventory: %w", h, err)
+				for _, h := range slices.Sorted(maps.Keys(snapshots)) {
+					if samePeerHost(h, e.Host) {
+						continue
 					}
+					snapshot := snapshots[h]
+					visible := []Peer{}
+					for _, p := range e.allowed(h, snapshot.Panes) {
+						if *all || p.Agent != "" || p.Inbox {
+							visible = append(visible, p)
+							if !*asJSON {
+								fmt.Fprintf(out, "%s\t%s\t%s\t%s\tinbox=%t\n", p.Address, p.Agent, p.State, p.Cwd, p.Inbox)
+							}
+						}
+					}
+					snapshot.Panes = visible
 					hosts = append(hosts, snapshot)
+				}
+			} else {
+				for _, h := range strings.Fields(os.Getenv("PEERS_HOSTS")) {
+					if samePeerHost(h, e.Host) {
+						continue
+					}
+					remote := []string{"ls"}
+					if *asJSON {
+						remote = append(remote, "--json")
+					}
+					if *all {
+						remote = append(remote, "-a")
+					}
+					var buf bytes.Buffer
+					destination := out
+					if *asJSON {
+						destination = &buf
+					}
+					if err := e.Transport.Execute(ctx, h, remote, in, destination, errout); err != nil {
+						return err
+					}
+					if *asJSON {
+						var snapshot map[string]any
+						if err := json.Unmarshal(buf.Bytes(), &snapshot); err != nil {
+							return fmt.Errorf("host %s inventory: %w", h, err)
+						}
+						hosts = append(hosts, snapshot)
+					}
 				}
 			}
 			inventory["hosts"] = hosts
@@ -701,6 +772,9 @@ func (e *Engine) Run(ctx context.Context, args []string, in io.Reader, out, erro
 		p, err := find(ps, args[0])
 		if err != nil {
 			return err
+		}
+		if e.expectedIdentity != "" && p.Identity != e.expectedIdentity {
+			return fmt.Errorf("recipient lifetime changed before delivery")
 		}
 		if (e.inboxOnly || *inboxOnly) && (!p.Inbox || (*inboxOnly && p.Run)) {
 			return fmt.Errorf("recipient requires a registered inbox")

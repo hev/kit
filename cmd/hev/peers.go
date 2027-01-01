@@ -105,7 +105,11 @@ func newPeersCommand(pinned bool) *cobra.Command {
 			return close.ExecuteContext(c.Context())
 		}
 		listing := len(args) == 0 || strings.HasPrefix(args[0], "-") || args[0] == "ls" || args[0] == "list"
-		if backend := os.Getenv("HEV_PEERS_BACKEND"); backend != "" && !pinned && !(listing && scope.Enabled) && !(len(args) > 0 && (args[0] == "inbox-hook" || args[0] == "runtime")) {
+		engine := peers.New()
+		layerAction := listing || len(args) > 0 && (args[0] == "send" || args[0] == "inbox" || args[0] == "chat")
+		binding := len(args) > 1 && args[0] == "inbox" && args[1] == "bind-runtime"
+		useLayer := engine.LayerEnabled() && layerAction && !binding
+		if backend := os.Getenv("HEV_PEERS_BACKEND"); backend != "" && !useLayer && !pinned && !(listing && scope.Enabled) && !(len(args) > 0 && (args[0] == "inbox-hook" || args[0] == "runtime")) {
 			if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 				args = append([]string{"ls"}, args...)
 			} else if args[0] == "list" {
@@ -117,8 +121,8 @@ func newPeersCommand(pinned bool) *cobra.Command {
 			child.Stdin, child.Stdout, child.Stderr = c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()
 			return child.Run()
 		}
-		if nativePeersEngine(args) && !(listing && scope.Enabled) {
-			engine := peers.New()
+
+		if useLayer || nativePeersEngine(args) && !(listing && scope.Enabled) && !binding {
 			engine.Scope = scope
 			return engine.Run(c.Context(), args, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr())
 		}

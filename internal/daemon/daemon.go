@@ -177,6 +177,7 @@ func Run(ctx context.Context) error {
 	// binding. It needs no laptop-side watcher and survives client sleep.
 	go dispatch.RunHostMirror(ctx)
 	defer startOptionalPeers(ctx, cfg.ConfigPath, logger)()
+	go peers.New().WatchLayer(ctx, logger)
 	cronRunner := cron.Runner{
 		Home: home, Membership: membership, Logger: logger,
 		Resolve: func(ctx context.Context, refs []secrets.Ref) (map[string]string, error) {

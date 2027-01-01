@@ -27,7 +27,7 @@ func newOrchestrateNoticesCommand() *cobra.Command {
 		if !ok {
 			return fmt.Errorf("unknown host %s", host)
 		}
-		r, e := orchestrateNoticeRPC(cmd.Context(), h, dispatch.Request{Action: "orchestrator-notices", Name: name})
+		r, e := noticeRPC(cmd.Context(), host, h, orchestrateNoticeRPC, dispatch.Request{Action: "orchestrator-notices", Name: name})
 		if e != nil {
 			return e
 		}
@@ -52,7 +52,7 @@ func newOrchestrateNoticesCommand() *cobra.Command {
 			acked = append(acked, n.ID)
 		}
 		if len(acked) > 0 {
-			if _, e = orchestrateNoticeRPC(cmd.Context(), h, dispatch.Request{Action: "orchestrator-notice-ack", IDs: acked}); e != nil {
+			if _, e = noticeRPC(cmd.Context(), host, h, orchestrateNoticeRPC, dispatch.Request{Action: "orchestrator-notice-ack", IDs: acked}); e != nil {
 				return fmt.Errorf("delivered %d notices; ack failed, the next pull redelivers them: %w", len(acked), e)
 			}
 		}

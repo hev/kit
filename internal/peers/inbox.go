@@ -10,7 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
+
 	"regexp"
 	"time"
 )
@@ -24,6 +24,9 @@ func (e *Engine) path(session string) string {
 }
 func (e *Engine) lock(session string) (func(), error) {
 	p := e.path(session)
+	if e.LayerEnabled() {
+		return e.store().Lock(p)
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		return nil, err
 	}
@@ -151,10 +154,8 @@ func (e *Engine) hold(session, identity string, m Message, verify ...func() erro
 	}
 	for _, old := range ms {
 		if old["id"] == m["id"] {
-			for _, k := range []string{"recipient_incarnation", "from", "from_agent", "from_cwd", "message", "thread", "order", "run", "dispatch_tag"} {
-				if !reflect.DeepEqual(old[k], m[k]) {
-					return nil, fmt.Errorf("message ID reused with different content or recipient")
-				}
+			if err := checkRetry(old, m); err != nil {
+				return nil, err
 			}
 			return old, nil
 		}
