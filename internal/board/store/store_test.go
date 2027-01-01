@@ -2,9 +2,13 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,7 +36,7 @@ func open(t *testing.T) *Store {
 	}
 	cl.Namespace = fmt.Sprintf("kit-board-compat-%d", time.Now().UnixNano())
 	t.Cleanup(func() {
-		if err := kitlayer.New(cl.Endpoint, cl.APIKey, cl.Namespace, cl.Model).Request("DELETE", "/v2/namespaces/"+cl.Namespace, nil, nil); err != nil {
+		if err := kitlayer.New(cl.Endpoint, cl.APIKey, cl.Namespace, cl.Model).Request("DELETE", "/layer/v0/namespaces/"+cl.Namespace, nil, nil); err != nil {
 			t.Errorf("delete scratch namespace %s: %v", cl.Namespace, err)
 		}
 	})
@@ -127,5 +131,71 @@ func TestThreadLifecycle(t *testing.T) {
 	pr, _ := s.Profiles(ctx, []string{owner.Author})
 	if pr[owner.Author].Posts != 1 || pr[owner.Author].Useful != 2 {
 		t.Errorf("profile: %+v", pr)
+	}
+}
+
+func TestBoardQueryPages(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Limit   int
+			After   string
+			Filters json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if body.Limit > 1000 {
+			http.Error(w, "RANK_OFFSET_EXCEEDED", 422)
+			return
+		}
+		id := 1
+		pagination := `{"after":"next","has_more":true}`
+		if body.After == "next" {
+			id = 2
+			pagination = "{}"
+		}
+		if strings.Contains(string(body.Filters), `"In"`) && strings.Contains(string(body.Filters), `"thread_id"`) && !strings.Contains(string(body.Filters), "[1,2]") {
+			t.Error("missing second author match")
+		}
+		fmt.Fprintf(w, `{"rows":[{"id":"t:%d","thread_id":%d,"board":"feedback","kind":"thread","author":"a"}],"pagination":%s}`, id, id, pagination)
+	}))
+	defer srv.Close()
+	s := New(layer.New(srv.URL, "k", "ns", ""))
+	ctx := context.Background()
+	boards, err := s.Boards(ctx)
+	if err != nil || len(boards) == 0 || boards[0].Threads != 2 {
+		t.Fatal(boards, err)
+	}
+	threads, err := s.Threads(ctx, ListOpts{Author: "a"})
+	if err != nil || len(threads) != 2 {
+		t.Fatal(threads, err)
+	}
+	posts, err := s.Posts(ctx, 1)
+	if err != nil || len(posts) != 2 {
+		t.Fatal(posts, err)
+	}
+	stats, err := s.Stats(ctx)
+	if err != nil || stats.Posts != 2 {
+		t.Fatal(stats, err)
+	}
+	profiles, err := s.Profiles(ctx, []string{"a"})
+	if err != nil || profiles["a"].Posts != 2 {
+		t.Fatal(profiles, err)
+	}
+}
+
+func TestBoardStalledPages(t *testing.T) {
+	for _, reply := range []string{
+		`{"pagination":{"has_more":true}}`,
+		`{"pagination":{"after":"a"}}`,
+		`{"rows":[{}],"pagination":{"after":"a"}}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, reply) }))
+		_, err := New(layer.New(srv.URL, "k", "ns", "")).Boards(context.Background())
+		srv.Close()
+		if err == nil {
+			t.Fatal(reply)
+		}
 	}
 }

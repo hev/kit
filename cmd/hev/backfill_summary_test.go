@@ -74,7 +74,7 @@ func TestSummaryRepairPreviewNoWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(query["exclude_attributes"]) != `["vector"]` {
+	if query["include"] != nil || query["exclude_attributes"] != nil {
 		t.Fatalf("prompt omitted: %s", query["exclude_attributes"])
 	}
 	for _, want := range []string{`"summary_backfilled":true`, `"summary_backfilled":false`, `"summary_reason":"Only injected harness context`, `"next_after":"b"`, `"applied":false`} {
@@ -111,7 +111,7 @@ func TestSummaryRepairReadsLaterArchivedRequest(t *testing.T) {
 		if !strings.HasSuffix(r.URL.Path, "/query") {
 			t.Fatal("unexpected write")
 		}
-		if r.URL.Path == "/v2/namespaces/test/query" {
+		if r.URL.Path == "/layer/v0/namespaces/test/query" {
 			json.NewEncoder(w).Encode(map[string]any{"rows": []trace.BlockRow{{SessionID: "sid", Seq: 1, Role: "user", BlockType: "text", Text: "<INSTRUCTIONS>Coordinate agents</INSTRUCTIONS>"}, {SessionID: "sid", Seq: 2, Role: "user", BlockType: "text", Text: "Repair the dashboard"}}})
 		} else {
 			json.NewEncoder(w).Encode(map[string]any{"rows": []trace.SessionRow{{ID: "a", SessionID: "sid", Harness: "codex", FirstPrompt: "<environment_context>bash</environment_context>"}}})

@@ -29,7 +29,7 @@ func TestDashboardProjectionLegacySchemas(t *testing.T) {
 				var q map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&q)
 				// Optional columns missing in legacy schemas must not be named upstream.
-				if !reflect.DeepEqual(q["include_attributes"], []any{"session_id", "end", "cost"}) || q["filters"] != nil || q["exclude_attributes"] != nil {
+				if !reflect.DeepEqual(q["include"], []any{"session_id", "end", "cost"}) || q["filters"] != nil || q["exclude_attributes"] != nil {
 					t.Errorf("projection %v", q)
 				}
 				fmt.Fprint(w, `{"rows":[{"id":"legacy","session_id":"s","end":1,"cost":4}],"source":{"rows":1,"pages":1,"bytes":100,"complete":true,"consistency":"observed","threads":8}}`)
@@ -118,7 +118,7 @@ func TestDashboardProjectsTeamAuthorWhenPresent(t *testing.T) {
 		}
 		var q map[string]any
 		json.NewDecoder(r.Body).Decode(&q)
-		if !reflect.DeepEqual(q["include_attributes"], []any{"session_id", "end", "author_id", "author_name"}) {
+		if !reflect.DeepEqual(q["include"], []any{"session_id", "end", "author_id", "author_name"}) {
 			t.Errorf("projection %v", q)
 		}
 		fmt.Fprint(w, `{"rows":[{"id":"s","session_id":"s","end":1,"author_id":"member","author_name":"Member"}],"source":{"rows":1,"pages":1,"bytes":100,"complete":true,"consistency":"observed","threads":1}}`)

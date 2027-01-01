@@ -40,7 +40,7 @@ func backfillFixture(t *testing.T) (backfillRuntime, backfillManifest, string) {
 		} else if strings.Contains(fmt.Sprint(body["filters"]), "Gt b") {
 			rows = nil
 		}
-		top := int(body["top_k"].(float64))
+		top := int(body["limit"].(float64))
 		if len(rows) > top {
 			rows = rows[:top]
 		}
@@ -48,7 +48,7 @@ func backfillFixture(t *testing.T) (backfillRuntime, backfillManifest, string) {
 	}))
 	t.Cleanup(srv.Close)
 	rt := backfillRuntime{Client: func(string) (*layer.Client, error) { return layer.New(srv.URL, "", "archive", ""), nil }, Save: saveBackfill}
-	m := backfillManifest{Format: backfillFormat, Policy: backfillPolicy, Target: backfillTarget{Endpoint: srv.URL, Store: layer.StoreTurbopuffer, Account: "owner", Namespace: "archive", Schema: schema}, Since: 100, Until: 300, Complete: true, Rows: []trace.SessionRow{{ID: "a", Start: 150, End: 200}, {ID: "b", Start: 150, End: 200}}}
+	m := backfillManifest{Format: backfillFormat, Policy: backfillPolicy, Target: backfillTarget{Endpoint: srv.URL, Store: "hosted", Account: "owner", Namespace: "archive", Schema: schema}, Since: 100, Until: 300, Complete: true, Rows: []trace.SessionRow{{ID: "a", Start: 150, End: 200}, {ID: "b", Start: 150, End: 200}}}
 	m.seal()
 	path := filepath.Join(t.TempDir(), "manifest.json")
 	if e := saveBackfillJSON(path, m); e != nil {

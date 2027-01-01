@@ -95,12 +95,12 @@ func runInteractiveInit(in io.Reader, out io.Writer) error {
 	if saved == daemon.RetiredStore {
 		saved = ""
 	}
-	store, err := p.ask("Store (Enter for hosted, or advanced turbopuffer)", saved)
+	store, err := p.ask("Store (Enter for hosted)", saved)
 	if err != nil {
 		return err
 	}
-	if store != "" && store != "hosted" && store != "turbopuffer" {
-		return fmt.Errorf("store must be hosted or turbopuffer (with no key, `hev up` keeps traces in files)")
+	if store != "" && store != "hosted" {
+		return fmt.Errorf("store must be hosted (with no key, `hev up` keeps traces in files)")
 	}
 
 	cfg.Layer = initLayerConfig{Endpoint: endpoint, APIKey: apiKey, Namespace: namespace, Store: store}

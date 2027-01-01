@@ -1,26 +1,24 @@
 // Package layer writes chunks to a Layer namespace and searches them.
 //
-// The wire is Turbopuffer's, which Layer speaks natively (layer-pro's embed-wire
-// RFC): text goes in, the store embeds at write and at query time, and hybrid
-// retrieval is a multi-query fused server-side. kit computes no vectors, runs no
-// model, and carries no reranker — every one of those would be a search engine
-// living inside a capture daemon.
+// Layer embeds text on write and at query time. Kit combines the ranked
+// legs returned by native multi-query using reciprocal rank.
 package layer
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/hev/kit/internal/layerenv"
+	"github.com/hev/kit/internal/layerwire"
+	sdk "github.com/hev/layer/clients/go"
 	"golang.org/x/net/http2"
-	"io"
+
 	"math"
 	"net/http"
 	"os"
 	"sort"
-	"strconv"
+
 	"strings"
 	"sync"
 	"time"
@@ -179,6 +177,19 @@ func blockSchema() map[string]any {
 	return indexedSchema(schema, "blocks")
 }
 
+// Layer omits dense vectors by default. Explicit projections keep large
+// prompts out of outcome and index reads.
+func slimSessionFields() []string {
+	fields := sessionSchema(true)
+	delete(fields, "first_prompt")
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 func sessionSchema(arrays bool) map[string]any {
 	schema := scalarSchema("sender", "dispatch_tag", "order", "issue", "trace_id", "parent_span_id", "project", "instance", "session_id", "summary", "summary_reason", "summary_backfilled", "first_prompt", "harness", "model", "repo_url",
 		"branch", "workdir", "pr", "host", "author_id", "author_name", "start", "end", "wall_ms", "api_ms", "idle_ms", "prompt_count",
@@ -332,7 +343,7 @@ func (c *Client) Write(rows []Row) (WriteResult, error) {
 			"schema":          schema,
 		}
 		var out writeResponse
-		if err := c.do("POST", "/v2/namespaces/"+c.Namespace, body, &out); err != nil {
+		if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"/write", body, &out); err != nil {
 			return result, err
 		}
 		if out.Status != "OK" && out.Error != "" {
@@ -399,7 +410,7 @@ func (c *Client) sessionCommitType() (string, error) {
 		typ = "[]string"
 	}
 	var schema map[string]json.RawMessage
-	if err := c.do("GET", "/v1/namespaces/"+c.Namespace+"-sessions/schema", nil, &schema); err != nil {
+	if err := c.do("GET", "/layer/v0/namespaces/"+c.Namespace+"-sessions/schema", nil, &schema); err != nil {
 		if isNamespaceMissing(err) {
 			return typ, nil
 		}
@@ -431,28 +442,30 @@ func (c *Client) storedSessionEnrichment(ids []string) (map[string]trace.Session
 }
 func (c *Client) storedSessionEnrichmentContext(ctx context.Context, ids []string) (map[string]trace.SessionRow, error) {
 	stored := map[string]trace.SessionRow{}
-	if len(ids) == 0 {
-		return stored, nil
-	}
-	body := map[string]any{
-		"filters": []any{"id", "In", ids}, "rank_by": []any{"id", "asc"},
-		"top_k": len(ids), "exclude_attributes": []string{"first_prompt", "vector"},
-	}
-	var out struct {
-		Rows  []trace.SessionRow `json:"rows"`
-		Error string             `json:"error"`
-	}
-	if err := c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-sessions/query", body, &out); err != nil {
-		if isNamespaceMissing(err) {
-			return stored, nil
+	for len(ids) > 0 {
+		n := min(len(ids), search.MaxTopK)
+		batch := ids[:n]
+		ids = ids[n:]
+		body := map[string]any{
+			"filters": []any{"id", "In", batch}, "rank_by": []any{"id", "asc"},
+			"limit": len(batch), "include": slimSessionFields(),
 		}
-		return nil, fmt.Errorf("read stored session enrichment: %w", err)
-	}
-	if out.Error != "" {
-		return nil, fmt.Errorf("read stored session enrichment: %s", out.Error)
-	}
-	for _, row := range out.Rows {
-		stored[row.ID] = row
+		var out struct {
+			Rows  []trace.SessionRow `json:"rows"`
+			Error string             `json:"error"`
+		}
+		if err := c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", body, &out); err != nil {
+			if isNamespaceMissing(err) {
+				return stored, nil
+			}
+			return nil, fmt.Errorf("read stored session enrichment: %w", err)
+		}
+		if out.Error != "" {
+			return nil, fmt.Errorf("read stored session enrichment: %s", out.Error)
+		}
+		for _, row := range out.Rows {
+			stored[row.ID] = row
+		}
 	}
 	return stored, nil
 }
@@ -502,7 +515,7 @@ func (c *Client) PatchSessionSummaries(rows []trace.SessionRow) (WriteResult, er
 		"schema": scalarSchema("summary_reason", "summary_backfilled"),
 	}
 	var out writeResponse
-	if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"-sessions", body, &out); err != nil {
+	if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/write", body, &out); err != nil {
 		return WriteResult{}, err
 	}
 	if out.Status != "OK" && out.Error != "" {
@@ -523,7 +536,7 @@ func (c *Client) writeRows(namespace string, rows any, schema map[string]any, co
 		}
 	}
 	var out writeResponse
-	if err := c.do("POST", "/v2/namespaces/"+namespace, body, &out); err != nil {
+	if err := c.do("POST", "/layer/v0/namespaces/"+namespace+"/write", body, &out); err != nil {
 		return WriteResult{}, err
 	}
 	if out.Status != "OK" && out.Error != "" {
@@ -551,7 +564,7 @@ func (c *Client) SessionsWatermark() (string, error) {
 	var out struct {
 		LastWriteAt string `json:"last_write_at"`
 	}
-	if err := c.do("GET", "/v2/namespaces/"+c.Namespace+"-sessions/metadata", nil, &out); err != nil {
+	if err := c.do("GET", "/layer/v0/namespaces/"+c.Namespace+"-sessions/metadata", nil, &out); err != nil {
 		return "", err
 	}
 	return out.LastWriteAt, nil
@@ -568,7 +581,7 @@ func (c *Client) ListSessionIndexRows(topK int, filter any) ([]trace.SessionRow,
 // It does not apply mutable filters: callers must select latest revisions first.
 func (c *Client) ListDashboardSessionRows(stats, prompts, summary bool) ([]trace.SessionRow, error) {
 	var schema map[string]json.RawMessage
-	if err := c.do("GET", "/v1/namespaces/"+c.Namespace+"-sessions/schema", nil, &schema); err != nil {
+	if err := c.do("GET", "/layer/v0/namespaces/"+c.Namespace+"-sessions/schema", nil, &schema); err != nil {
 		if isNamespaceMissing(err) {
 			return []trace.SessionRow{}, nil
 		}
@@ -621,47 +634,56 @@ func (c *Client) listSessionRows(topK int, filter any, slim, index bool) ([]trac
 
 func (c *Client) listProjectedSessionRows(topK int, filter any, slim, index bool, attrs []string) ([]trace.SessionRow, error) {
 	// A negative limit scans every page, using the unique row id as cursor.
-	all := topK < 0 || topK > 10000
+	all := topK < 0 || topK > 1000
 	if topK == 0 {
 		topK = 1000
 	}
 	pageSize := topK
-	if all || pageSize > 10000 {
-		pageSize = 10000
+	if all || pageSize > 1000 {
+		pageSize = 1000
 	}
 	rows := []trace.SessionRow{}
-	cursor := ""
+	cursor, after := "", ""
+	seen := cursors{}
 	for {
 		f := filter
-		if cursor != "" {
+		if cursor != "" && after == "" {
 			f = And(filter, []any{"id", "Gt", cursor})
 		}
 		rank := []any{"id", "asc"}
-		if !all && topK <= 10000 {
+		if !all && topK <= 1000 {
 			rank = []any{"start", "desc"}
 		}
-		body := map[string]any{"rank_by": rank, "top_k": pageSize, "include_attributes": true}
+		body := map[string]any{"rank_by": rank, "limit": pageSize}
 		if slim {
-			delete(body, "include_attributes")
-			body["exclude_attributes"] = []string{"first_prompt", "vector"}
+			body["include"] = slimSessionFields()
 		}
 		if index {
-			body["include_attributes"] = []string{"session_id", "end", "repo_url", "model", "harness", "host", "tool_names", "skills"}
+			body["include"] = []string{"session_id", "end", "repo_url", "model", "harness", "host", "tool_names", "skills"}
 		}
 		if attrs != nil {
-			body["include_attributes"] = attrs
-			delete(body, "exclude_attributes")
+			body["consistency"] = "strong"
+			body["include"] = attrs
 		}
 		if f != nil {
 			body["filters"] = f
 		}
-		var out struct {
-			Rows  []trace.SessionRow `json:"rows"`
-			Error string             `json:"error"`
+		if after != "" {
+			body["after"] = after
 		}
-		if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"-sessions/query", body, &out); err != nil {
+		var out struct {
+			Pagination pagination         `json:"pagination"`
+			Rows       []trace.SessionRow `json:"rows"`
+			Error      string             `json:"error"`
+		}
+		if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", body, &out); err != nil {
 			return nil, err
 		}
+		if err := seen.advance(out.Pagination, len(out.Rows)); err != nil {
+			return nil, err
+		}
+		after = out.Pagination.After
+
 		if out.Error != "" {
 			return nil, fmt.Errorf("layer query: %s", out.Error)
 		}
@@ -675,11 +697,11 @@ func (c *Client) listProjectedSessionRows(topK int, filter any, slim, index bool
 			}
 		}
 		rows = append(rows, out.Rows...)
-		if len(out.Rows) < pageSize || (!all && len(rows) >= topK) {
+		if (out.Pagination.After == "" && len(out.Rows) < pageSize) || (!all && len(rows) >= topK) {
 			break
 		}
 		next := out.Rows[len(out.Rows)-1].ID
-		if next <= cursor {
+		if (all || after == "") && next <= cursor {
 			return nil, fmt.Errorf("session pagination did not advance")
 		}
 		cursor = next
@@ -699,20 +721,10 @@ func (c *Client) ListBlockRows(sessionID string) ([]trace.BlockRow, error) {
 		"resulted", "exit_code", "result_bytes", "images"}
 	body := map[string]any{
 		"filters": []any{"session_id", "Eq", sessionID}, "rank_by": []any{"seq", "asc"},
-		"top_k": 10000, "include_attributes": attrs,
+		"limit": 1000, "include": attrs,
 	}
 	query := func() ([]trace.BlockRow, error) {
-		var out struct {
-			Rows  []trace.BlockRow `json:"rows"`
-			Error string           `json:"error"`
-		}
-		if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"-blocks/query", body, &out); err != nil {
-			return nil, err
-		}
-		if out.Error != "" {
-			return nil, fmt.Errorf("layer query: %s", out.Error)
-		}
-		return out.Rows, nil
+		return queryPages[trace.BlockRow](c, c.Namespace+"-blocks", body, false)
 	}
 	// A blocks namespace that has never held an image, or was written
 	// before tool outcomes were captured, lacks those attributes, and Layer
@@ -727,7 +739,7 @@ func (c *Client) ListBlockRows(sessionID string) ([]trace.BlockRow, error) {
 		for _, name := range optional {
 			if strings.Contains(err.Error(), name) {
 				attrs = without(attrs, name)
-				body["include_attributes"] = attrs
+				body["include"] = attrs
 				optional = without(optional, name)
 				dropped = true
 				break
@@ -783,11 +795,7 @@ type Session struct {
 	TurnCount int
 }
 
-// ListSessions groups chunk rows by their session coordinates in the store,
-// then folds those groups into one summary per session. Keeping this as an
-// aggregation means namespaces indexed before hev traces list learned about them work
-// immediately; there is no summary-row backfill and no non-content row to
-// embed. from and to are optional RFC3339 bounds.
+// ListSessions reads only session coordinates and folds chunks into turns.
 func (c *Client) ListSessions(from, to string) ([]Session, error) {
 	var clauses []any
 	if from != "" {
@@ -796,38 +804,29 @@ func (c *Client) ListSessions(from, to string) ([]Session, error) {
 	if to != "" {
 		clauses = append(clauses, []any{"ts", "Lt", to})
 	}
-	body := map[string]any{
-		"aggregate_by": map[string]any{"chunks": []any{"Count"}},
-		"group_by":     []string{"session_id", "harness", "workdir", "ts", "seq"},
-		"top_k":        10000,
-	}
+	body := map[string]any{"rank_by": []any{"id", "asc"}, "include": []string{"session_id", "harness", "workdir", "ts", "seq"}, "limit": 1000}
 	if len(clauses) == 1 {
 		body["filters"] = clauses[0]
 	} else if len(clauses) > 1 {
 		body["filters"] = []any{"And", clauses}
 	}
-	var out struct {
-		Groups []struct {
-			SessionID string `json:"session_id"`
-			Harness   string `json:"harness"`
-			Workdir   string `json:"workdir"`
-			TS        string `json:"ts"`
-			Seq       int64  `json:"seq"`
-		} `json:"aggregation_groups"`
-		Error string `json:"error"`
+	type coordinate struct {
+		SessionID string `json:"session_id"`
+		Harness   string `json:"harness"`
+		Workdir   string `json:"workdir"`
+		TS        string `json:"ts"`
+		Seq       int64  `json:"seq"`
 	}
-	if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
+	groups, err := queryPages[coordinate](c, c.Namespace, body, false)
+	if err != nil {
 		return nil, err
-	}
-	if out.Error != "" {
-		return nil, fmt.Errorf("layer query: %s", out.Error)
 	}
 	type accumulated struct {
 		session Session
 		seqs    map[int64]bool
 	}
 	byID := map[string]*accumulated{}
-	for _, g := range out.Groups {
+	for _, g := range groups {
 		if g.SessionID == "" {
 			continue
 		}
@@ -864,22 +863,12 @@ func (c *Client) SessionRows(prefix string) ([]Row, error) {
 			[]any{"session_id", "Gte", prefix},
 			[]any{"session_id", "Lt", prefix + "\uffff"},
 		}},
-		"rank_by":            []any{[]any{"seq", "asc"}, []any{"part", "asc"}},
-		"top_k":              10000,
-		"include_attributes": attrs,
+		"rank_by": []any{"seq", "asc"},
+		"limit":   1000,
+		"include": attrs,
 	}
 	query := func() ([]Row, error) {
-		var out struct {
-			Rows  []Row  `json:"rows"`
-			Error string `json:"error"`
-		}
-		if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
-			return nil, err
-		}
-		if out.Error != "" {
-			return nil, fmt.Errorf("layer query: %s", out.Error)
-		}
-		return out.Rows, nil
+		return queryPages[Row](c, c.Namespace, body, false)
 	}
 	rows, err := query()
 	if err != nil && strings.Contains(err.Error(), `attribute \"block\" not found`) {
@@ -887,19 +876,18 @@ func (c *Client) SessionRows(prefix string) ([]Row, error) {
 		// unknown include attribute. Retry with the original RFC 0003 schema;
 		// block type remains a useful compatibility grouping key.
 		withoutBlock := append([]string{}, attrs[:5]...)
-		body["include_attributes"] = append(withoutBlock, attrs[6:]...)
+		body["include"] = append(withoutBlock, attrs[6:]...)
 		return query()
 	}
 	return rows, err
 }
 
 // Search runs hybrid retrieval: a semantic leg that embeds the query in the
-// store and a BM25 leg over the same column, fused by reciprocal rank on the
-// server. One round trip, no vector on the wire in either direction, and
+// store and a BM25 leg over the same column, fused by reciprocal rank in Kit. One round trip, no vector on the wire in either direction, and
 // nothing to tune on this side. Which of the two hybrid routes carries it is
 // the store's answer (Capabilities.SearchRoute), never a choice made here.
 //
-// A filter, when given, is turbopuffer's filter form and scopes both legs —
+// A filter, when given, is Layer's filter form and scopes both legs —
 // e.g. []any{"plan", "Eq", "scoped-key-leak"}.
 func (c *Client) Search(query string, topK int, filter any) ([]Hit, error) {
 	return c.search(query, topK, filter, []string{"text", "session_id", "turn_uuid", "ts", "role", "block_type", "harness", "workdir", "plan", "pr"})
@@ -912,11 +900,11 @@ func (c *Client) SearchHits(query string, topK int, filter any) ([]Hit, error) {
 }
 
 // MaxPhrasings is how many phrasings SearchPhrasings packs into one request:
-// two legs each, inside turbopuffer's 16-subquery multi-query limit.
+// two legs each, inside Layer's 16-subquery multi-query limit.
 const MaxPhrasings = 8
 
 // SearchPhrasings fans several phrasings of one question out as legs of a
-// single multi-query — an ANN and a BM25 leg per phrasing — and lets the store
+// single multi-query — an ANN and a BM25 leg per phrasing — and lets the client
 // fuse every leg with RRF. One phrasing is SearchHits.
 func (c *Client) SearchPhrasings(phrasings []string, topK int, filter any) ([]Hit, error) {
 	if len(phrasings) == 1 {
@@ -941,22 +929,17 @@ func (c *Client) SearchPhrasings(phrasings []string, topK int, filter any) ([]Hi
 		return nil, err
 	}
 	var out struct {
-		Results []struct {
-			Rows []Hit `json:"rows"`
-		} `json:"results"`
-		Error string `json:"error"`
+		Results []search.Result[Hit] `json:"results"`
+		Error   string               `json:"error"`
 	}
 	instructionSearchAttributes(body, attrs)
-	if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
+	if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
 		return nil, err
 	}
 	if out.Error != "" {
 		return nil, fmt.Errorf("layer query: %s", out.Error)
 	}
-	if len(out.Results) == 0 {
-		return nil, nil
-	}
-	return out.Results[0].Rows, nil
+	return search.Fuse(out.Results)
 }
 
 func (c *Client) search(query string, topK int, filter any, attrs []string) ([]Hit, error) {
@@ -971,12 +954,10 @@ func (c *Client) search(query string, topK int, filter any, attrs []string) ([]H
 		fmt.Fprintf(os.Stderr, "hev: search %s route=%s store=%s\n", c.Namespace, route, c.Caps.Store.Kind)
 	}
 	var out struct {
-		Rows    []Hit `json:"rows"`
-		Results []struct {
-			Rows []Hit `json:"rows"`
-		} `json:"results"`
-		Routing json.RawMessage `json:"routing"`
-		Error   string          `json:"error"`
+		Rows    []Hit                `json:"rows"`
+		Results []search.Result[Hit] `json:"results"`
+		Routing json.RawMessage      `json:"routing"`
+		Error   string               `json:"error"`
 	}
 	body, err := c.multiQueryBody(query, topK, filter, attrs)
 	if route == RouteHybridText {
@@ -986,7 +967,7 @@ func (c *Client) search(query string, topK int, filter any, attrs []string) ([]H
 		return nil, err
 	}
 	instructionSearchAttributes(body, attrs)
-	if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
+	if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
 		return nil, err
 	}
 	if out.Error != "" {
@@ -998,15 +979,10 @@ func (c *Client) search(query string, topK int, filter any, attrs []string) ([]H
 		}
 		return out.Rows, nil
 	}
-	if len(out.Results) == 0 {
-		return nil, nil
-	}
-	// With rerank_by the server returns one fused set; it still arrives under
-	// the multi-query envelope.
-	return out.Results[0].Rows, nil
+	return search.Fuse(out.Results)
 }
 
-// multiQueryBody is the native passthrough: two legs, fused by the store.
+// multiQueryBody is the native passthrough: two legs, fused by the client.
 // The body is pkg/search's, so anything else that searches a Layer namespace
 // the way kit does sends the same request.
 func (c *Client) multiQueryBody(query string, topK int, filter any, attrs []string) (map[string]any, error) {
@@ -1085,14 +1061,6 @@ func (c *Client) doContext(ctx context.Context, method, path string, body any, o
 // A positive responseLimit is reserved for APIs with an explicit wire budget.
 // Generic client calls retain their existing response semantics.
 func (c *Client) doContextBounded(ctx context.Context, method, path string, body any, out any, responseLimit int64) error {
-	var payload io.Reader
-	if body != nil {
-		buf, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		payload = bytes.NewReader(buf)
-	}
 	if c.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
@@ -1103,73 +1071,29 @@ func (c *Client) doContextBounded(ctx context.Context, method, path string, body
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.Endpoint+path, payload)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	req.Header.Set("Content-Type", "application/json")
-
 	started := time.Now()
 	defer func() { c.timing.record(time.Since(started), out) }()
-	// Rate limits are transport backpressure, not a failed session. Replay
-	// the same request with bounded exponential backoff until its deadline.
-	var resp *http.Response
 	for delay := time.Second; ; delay = min(delay*2, 30*time.Second) {
-		resp, err = c.HTTP.Do(req)
-		if err != nil {
+		err := layerwire.Request(ctx, c.HTTP, c.Endpoint, c.APIKey, method, path, body, out, responseLimit)
+		var limited *layerwire.RateLimitError
+		if errors.As(err, &limited) {
+			timer := time.NewTimer(max(delay, limited.RetryAfter))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
+		var failure *sdk.HevlayerError
+		if !errors.As(err, &failure) {
 			return err
 		}
-		if resp.StatusCode != http.StatusTooManyRequests {
-			break
-		}
-		wait := delay
-		if seconds, e := strconv.Atoi(resp.Header.Get("Retry-After")); e == nil && seconds >= 0 {
-			wait = max(wait, time.Duration(seconds)*time.Second)
-		} else if date, e := http.ParseTime(resp.Header.Get("Retry-After")); e == nil {
-			wait = max(wait, time.Until(date))
-		}
-		resp.Body.Close()
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-		if req.GetBody != nil {
-			req.Body, err = req.GetBody()
-			if err != nil {
-				return err
-			}
-		}
+		return &HTTPError{Status: failure.StatusCode, Body: failure.Body, Message: fmt.Sprintf("%s %s: %s", method, path, failure)}
 	}
-
-	defer resp.Body.Close()
-	var reader io.Reader = resp.Body
-	if responseLimit > 0 {
-		reader = io.LimitReader(reader, responseLimit+1)
-	}
-	raw, err := io.ReadAll(reader)
-	if responseLimit > 0 && int64(len(raw)) > responseLimit {
-		return fmt.Errorf("projected source response exceeds wire limit of %d bytes", responseLimit)
-	}
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode >= 300 {
-		// The store's own error text is the most useful thing here; a status
-		// code alone has sent people looking in the wrong place before.
-		return &HTTPError{Status: resp.StatusCode, Body: raw, Message: fmt.Sprintf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(raw)))}
-	}
-	if out == nil {
-		return nil
-	}
-	return json.Unmarshal(raw, out)
 }
 
-// hostname is resolved once: it is the same for the life of the process and is
-// stamped on every row.
 var (
 	hostOnce sync.Once
 	hostName string
@@ -1209,8 +1133,7 @@ func isNamespaceMissing(err error) bool {
 
 // Optional provenance columns may not exist in an older archive. Asking for
 // all non-vector attributes preserves queries before the first instruction scan.
-// The gateway rejects a query that sets both include_attributes and
-// exclude_attributes, so the projection is exclude_attributes alone.
+
 func instructionSearchAttributes(body map[string]any, attrs []string) {
 	hasVersion := false
 	for _, a := range attrs {
@@ -1221,7 +1144,7 @@ func instructionSearchAttributes(body map[string]any, attrs []string) {
 	if !hasVersion {
 		return
 	}
-	project := func(q map[string]any) { delete(q, "include_attributes"); q["exclude_attributes"] = []string{"vector"} }
+	project := func(q map[string]any) { delete(q, "include") }
 	if qs, ok := body["queries"].([]map[string]any); ok {
 		for _, q := range qs {
 			project(q)

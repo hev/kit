@@ -120,7 +120,7 @@ func TestCompactStatsProjectionAndSharedSnapshot(t *testing.T) {
 					encoded, _ := json.Marshal(q)
 					r.Body = io.NopCloser(bytes.NewReader(encoded))
 					attrs := map[string]bool{}
-					for _, a := range q["include_attributes"].([]any) {
+					for _, a := range q["include"].([]any) {
 						attrs[a.(string)] = true
 					}
 					isStats := strings.HasPrefix(endpoint, "/api/stats")

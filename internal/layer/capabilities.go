@@ -11,7 +11,7 @@ import (
 // search path all consult it, and nothing else in the client branches on a
 // store kind.
 //
-// The gateway declares wire features at GET /v2/namespaces/{ns}/capabilities.
+// The gateway can declare wire features at runtime.
 // StaticCapabilities retains compatibility answers for the other client seams.
 type Capabilities struct {
 	// Declared is false when the running gateway has no declaration for the
@@ -77,8 +77,7 @@ const (
 type HybridRoute string
 
 const (
-	// RouteMultiQuery is the native passthrough: {"queries": [...],
-	// "rerank_by": ["RRF"]}, fused by the store.
+	// RouteMultiQuery returns independent legs for reciprocal rank fusion.
 	RouteMultiQuery HybridRoute = "multi_query"
 	// RouteHybridText is the gateway's HybridText rank operator: one
 	// expression in, legs issued and fused gateway-side.
@@ -99,18 +98,12 @@ type SchemaLimits struct {
 	MaxVectorFields           *int     `json:"max_vector_fields"`
 }
 
-// Store kinds with a static answer. The empty kind is a config that names no
-// store, which is every config written before `hev up`: the hosted lane.
-const StoreTurbopuffer = "turbopuffer"
-
-// StaticCapabilities is the table the runtime read replaces: what the hosted
-// gateway and a gateway in front of Turbopuffer serve.
 func StaticCapabilities(kind string) (Capabilities, error) {
 	switch kind {
-	case "", "hosted", StoreTurbopuffer:
+	case "", "hosted":
 		return Capabilities{
 			Declared: true,
-			Store:    StoreRef{Kind: StoreTurbopuffer},
+			Store:    StoreRef{Kind: "hosted"},
 			Features: []FeatureCoverage{
 				{ID: FeatureConditionalWrites, Support: Supported},
 				{ID: FeatureOrderedScan, Support: Supported},
@@ -124,7 +117,7 @@ func StaticCapabilities(kind string) (Capabilities, error) {
 			ArrayAttributes: Supported,
 		}, nil
 	}
-	return Capabilities{}, fmt.Errorf("unknown layer store %q (expected hosted or %s)", kind, StoreTurbopuffer)
+	return Capabilities{}, fmt.Errorf("unknown layer store %q (expected hosted)", kind)
 }
 
 // ResolveCapabilities prefers what a server declares at runtime over the

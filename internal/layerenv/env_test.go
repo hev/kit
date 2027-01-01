@@ -47,9 +47,13 @@ func TestHEVLayerAliases(t *testing.T) {
 
 func TestHEVLayerDifferentAliasesAreNonfatalFallbacks(t *testing.T) {
 	clean(t)
-	t.Setenv("LAYER_API_KEY", "gateway-key")
+
 	t.Setenv("TURBOPUFFER_API_KEY", "other-key")
 	t.Setenv("TPUF_API_KEY", "third-key")
+	if Get("HEVLAYER_API_KEY") != "" {
+		t.Fatal("provider keys must be ignored")
+	}
+	t.Setenv("LAYER_API_KEY", "gateway-key")
 	t.Setenv("LAYER_ENDPOINT", "https://gateway.example")
 	var out bytes.Buffer
 	WarnDeprecated(&out)

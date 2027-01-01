@@ -45,7 +45,7 @@ func TestDaemonCycleNeverDeletesArchiveRowsWithMissingSources(t *testing.T) {
 			io.WriteString(w, `{}`)
 		case strings.HasSuffix(r.URL.Path, "/query"):
 			rows := []any{}
-			if !strings.HasSuffix(r.URL.Path, "-blocks") && !strings.HasSuffix(r.URL.Path, "-sessions") {
+			if !strings.HasSuffix(r.URL.Path, "-blocks/write") && !strings.HasSuffix(r.URL.Path, "-sessions/write") {
 				rows = append(rows, map[string]any{"id": "c1", "attributes": map[string]any{"session_id": "gone", "source_path": gone, "host": layer.Hostname(), "harness": "claude_code"}})
 			}
 			json.NewEncoder(w).Encode(map[string]any{"rows": rows})
@@ -64,7 +64,7 @@ func TestDaemonCycleNeverDeletesArchiveRowsWithMissingSources(t *testing.T) {
 	}
 	status := runIndexCycle(layer.New(srv.URL, "key", "ns", ""), state, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for _, m := range mutations {
-		if strings.Contains(m, "DELETE") || strings.HasSuffix(m, "/v2/namespaces/ns") || strings.HasSuffix(m, "-blocks") || strings.HasSuffix(m, "-sessions") {
+		if strings.Contains(m, "DELETE") || strings.HasSuffix(m, "/layer/v0/namespaces/ns/write") || strings.HasSuffix(m, "-blocks/write") || strings.HasSuffix(m, "-sessions/write") {
 			t.Errorf("daemon mutated archive: %s", m)
 		}
 	}

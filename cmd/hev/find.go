@@ -275,7 +275,7 @@ scripts; open a hit's context with hev traces show --json <session-id>.
 				return fmt.Errorf("trace archive did not honor --tag")
 			}
 		}
-		// The fused set can hold up to one top_k per leg; --top is the
+		// The fused set can hold up to one limit per leg; --top is the
 		// caller's budget.
 		if queryTopK > 0 && len(hits) > queryTopK {
 			hits = hits[:queryTopK]

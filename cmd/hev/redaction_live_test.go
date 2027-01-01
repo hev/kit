@@ -86,7 +86,7 @@ func TestLiveRedactionAcceptance(t *testing.T) {
 	// Delete only the newly generated acceptance namespaces, even on failure.
 	t.Cleanup(func() {
 		for _, suffix := range []string{"", "-blocks", "-sessions", "-evals"} {
-			req, _ := http.NewRequest("DELETE", cl.Endpoint+"/v2/namespaces/"+ns+suffix, nil)
+			req, _ := http.NewRequest("DELETE", cl.Endpoint+"/layer/v0/namespaces/"+ns+suffix, nil)
 			req.Header.Set("Authorization", "Bearer "+cl.APIKey)
 			resp, err := cl.HTTP.Do(req)
 			if err != nil {

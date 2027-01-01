@@ -34,7 +34,7 @@ func TestCoverageChunkPageAndBatchRetry(t *testing.T) {
 				if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/query") {
 					t.Error("unexpected write")
 				}
-				if r.URL.Path == "/v2/namespaces/test/query" {
+				if r.URL.Path == "/layer/v0/namespaces/test/query" {
 					queries++
 					var body map[string]any
 					json.NewDecoder(r.Body).Decode(&body)

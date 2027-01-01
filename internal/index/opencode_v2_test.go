@@ -51,7 +51,7 @@ func openCodeCapture(t *testing.T, root string, state *State) (*Report, map[stri
 		rows, _ := body["upsert_rows"].([]any)
 		for _, row := range rows {
 			row := row.(map[string]any)
-			if strings.HasSuffix(r.URL.Path, "/namespace") {
+			if strings.HasSuffix(r.URL.Path, "/namespace/write") {
 				written[fmt.Sprint(row["id"])] = openCodeChunk{fmt.Sprint(row["session_id"]), fmt.Sprint(row["text"])}
 			}
 		}

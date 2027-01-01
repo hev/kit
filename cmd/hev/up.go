@@ -16,7 +16,7 @@ import (
 	"github.com/hev/kit/internal/daemon"
 	"github.com/hev/kit/internal/grep"
 	"github.com/hev/kit/internal/index"
-	"github.com/hev/kit/internal/layer"
+
 	"github.com/hev/kit/internal/local"
 	"github.com/spf13/cobra"
 )
@@ -129,7 +129,7 @@ var errRetiredStore = fmt.Errorf("--store %s: the local Docker lane is retired; 
 
 // errTurbopufferHostedOnly answers a choice of the removed BYO Turbopuffer
 // lane, which ran a gateway in Docker in front of the user's account.
-var errTurbopufferHostedOnly = fmt.Errorf("--store %s: bring-your-own Turbopuffer is hosted-only now (kit no longer runs a local gateway in Docker); set HEVLAYER_API_KEY to your hev layer key and run `hev up --store hosted`, or run `hev up` with no key to keep traces in files", layer.StoreTurbopuffer)
+var errTurbopufferHostedOnly = fmt.Errorf("--store %s: bring-your-own Turbopuffer is hosted-only now (kit no longer runs a local gateway in Docker); set HEVLAYER_API_KEY to your hev layer key and run `hev up --store hosted`, or run `hev up` with no key to keep traces in files", "turbopuffer")
 
 // errTurbopufferLane answers `hev up` on a config the removed BYO Turbopuffer
 // lane wrote: kit will not guess which way to move it.
@@ -155,7 +155,7 @@ func upLane(flag string) (store, apiKey string, err error) {
 	switch store {
 	case daemon.RetiredStore:
 		return "", "", errRetiredStore
-	case layer.StoreTurbopuffer:
+	case "turbopuffer":
 		return "", "", errTurbopufferHostedOnly
 	}
 	gatewayKey := strings.TrimSpace(layerenv.Get("HEVLAYER_API_KEY"))
@@ -168,7 +168,7 @@ func upLane(flag string) (store, apiKey string, err error) {
 		// no store. runUp says what happened to the lane.
 		saved = ""
 	}
-	if saved == layer.StoreTurbopuffer {
+	if saved == "turbopuffer" {
 		if file.Layer.Endpoint == "" || localEndpoint(file.Layer.Endpoint) {
 			// The removed local-gateway lane.
 			if store == "" {
@@ -398,7 +398,7 @@ func runDown(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if strings.EqualFold(cfg.LayerStore, daemon.RetiredStore) || cfg.LayerStore == layer.StoreTurbopuffer {
+	if strings.EqualFold(cfg.LayerStore, daemon.RetiredStore) || cfg.LayerStore == "turbopuffer" {
 		project := cfg.Local.Project
 		if project == "" {
 			project = daemon.DefaultLocalProject

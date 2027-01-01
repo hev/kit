@@ -9,7 +9,7 @@ import (
 // BackfillSchema reads only; absent namespaces are an explicit preflight failure.
 func (c *Client) BackfillSchema(ctx context.Context) (map[string]json.RawMessage, error) {
 	var schema map[string]json.RawMessage
-	err := c.doContext(ctx, "GET", "/v1/namespaces/"+c.Namespace+"-sessions/schema", nil, &schema)
+	err := c.doContext(ctx, "GET", "/layer/v0/namespaces/"+c.Namespace+"-sessions/schema", nil, &schema)
 	return schema, err
 }
 
@@ -67,7 +67,7 @@ func (c *Client) ApplySessionEnrichmentFilterPlan(ctx context.Context) error {
 		return err
 	}
 	var out writeResponse
-	if err = c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-sessions", plan, &out); err != nil {
+	if err = c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/write", plan, &out); err != nil {
 		return err
 	}
 	if out.Error != "" {

@@ -72,11 +72,8 @@ func TestSlimProjectionOmitsUndeclaredLargeAttributes(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body["include_attributes"] != nil {
-			t.Error("slim read includes all attributes")
-		}
-		got, _ := json.Marshal(body["exclude_attributes"])
-		if string(got) != `["first_prompt","vector"]` {
+		got, _ := json.Marshal(body["include"])
+		if len(got) == 0 || string(got) == "null" || strings.Contains(string(got), `"first_prompt"`) || strings.Contains(string(got), `"vector"`) {
 			t.Error(string(got))
 		}
 		fmt.Fprint(w, `{"rows":[{"id":"legacy","session_id":"legacy"}]}`)

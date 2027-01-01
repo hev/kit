@@ -73,9 +73,9 @@ func TestProjectedWireLimitAndGenericSemantics(t *testing.T) {
 		})}
 		var err error
 		if bounded {
-			err = c.doContextBounded(context.Background(), "POST", "/fixture", nil, nil, 1024)
+			err = c.doContextBounded(context.Background(), "POST", "/layer/v0/namespaces/test/query", nil, nil, 1024)
 		} else {
-			err = c.doContext(context.Background(), "POST", "/fixture", nil, nil)
+			err = c.doContext(context.Background(), "POST", "/layer/v0/namespaces/test/query", nil, nil)
 		}
 		if !body.closed {
 			t.Fatal("body not closed")

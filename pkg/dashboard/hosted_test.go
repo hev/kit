@@ -27,8 +27,8 @@ func TestTenantsAcrossDashboardRoutes(t *testing.T) {
 			w.WriteHeader(403)
 			return
 		}
-		base := "/v2/namespaces/kit-" + tenant + "-traces"
-		scopedPath := strings.Replace(r.URL.Path, "/v1/namespaces/", "/v2/namespaces/", 1)
+		base := "/layer/v0/namespaces/kit-" + tenant + "-traces"
+		scopedPath := strings.Replace(r.URL.Path, "/layer/v0/namespaces/", "/layer/v0/namespaces/", 1)
 		if !strings.HasPrefix(scopedPath, base+"/") && !strings.HasPrefix(scopedPath, base+"-") {
 			t.Errorf("key/namespace mismatch: %s %s", tenant, r.URL.Path)
 			w.WriteHeader(403)
@@ -53,7 +53,7 @@ func TestTenantsAcrossDashboardRoutes(t *testing.T) {
 			if err := json.Unmarshal(body, &request); err != nil {
 				t.Error(err)
 			}
-			if _, ok := request["include_attributes"].([]any); !ok {
+			if _, ok := request["include"].([]any); !ok {
 				t.Error("missing source projection")
 			}
 			rows = []any{map[string]any{"id": id, "session_id": id, "summary": tenant + " archive", "host": tenant, "start": time.Now().UnixMilli(), "end": time.Now().UnixMilli()}}

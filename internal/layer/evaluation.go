@@ -14,7 +14,7 @@ import (
 func (c *Client) EvaluationSample(ctx context.Context, id string) (string, error) {
 	query := map[string]any{
 		"filters": []any{"session_id", "Eq", id}, "rank_by": []any{"seq", "asc"},
-		"top_k": 16, "include_attributes": []string{"session_id", "text"},
+		"limit": 16, "include": []string{"session_id", "text"},
 	}
 	var out struct {
 		Rows []struct {
@@ -23,7 +23,7 @@ func (c *Client) EvaluationSample(ctx context.Context, id string) (string, error
 		} `json:"rows"`
 		Error string `json:"error"`
 	}
-	err := c.doContextBounded(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-blocks/query", query, &out, 1<<20)
+	err := c.doContextBounded(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-blocks/query", query, &out, 1<<20)
 	if err != nil || out.Error != "" {
 		return "", errors.New("trace sample unavailable")
 	}
@@ -81,13 +81,12 @@ func (c *Client) SetEvaluationConditional(ctx context.Context, id, expected stri
 		return revision, err
 	}
 	body := map[string]any{
-		"patch_rows":          []any{map[string]any{"id": id, "evaluation": string(doc["evaluation"])}},
-		"patch_condition":     []any{"And", conditions},
-		"schema":              map[string]any{"evaluation": map[string]any{"type": "string", "filterable": false}},
-		"return_affected_ids": true,
+		"patch_rows":      []any{map[string]any{"id": id, "evaluation": string(doc["evaluation"])}},
+		"patch_condition": []any{"And", conditions},
+		"schema":          map[string]any{"evaluation": map[string]any{"type": "string", "filterable": false}},
 	}
 	var out writeResponse
-	if err := c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-sessions", body, &out); err != nil {
+	if err := c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/write", body, &out); err != nil {
 		return "", err
 	}
 	if out.Error != "" {

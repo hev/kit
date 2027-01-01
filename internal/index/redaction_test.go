@@ -72,7 +72,7 @@ func assertClean(t *testing.T, text string) {
 	}
 }
 func TestRedactionRequestBoundaries(t *testing.T) {
-	for _, store := range []string{"turbopuffer"} {
+	for _, store := range []string{"hosted"} {
 		for _, mode := range []string{"all", "read-side", "parallel", "summarize", "harness-title"} {
 			t.Run(store+"/"+mode, func(t *testing.T) {
 				t.Setenv("HEV_CONFIG", filepath.Join(t.TempDir(), "config.toml"))

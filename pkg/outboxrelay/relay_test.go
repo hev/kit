@@ -154,11 +154,11 @@ func TestHTTPWireAndAmbiguousAcknowledgement(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer synthetic" {
 			t.Error("auth")
 		}
-		if r.URL.Path == "/v2/namespaces/test/query" {
+		if r.URL.Path == "/layer/v0/namespaces/test/query" {
 			json.NewEncoder(w).Encode(map[string]any{"rows": []wireDocument{stored}})
 			return
 		}
-		if r.URL.Path != "/v2/namespaces/test" {
+		if r.URL.Path != "/layer/v0/namespaces/test/write" {
 			t.Error(r.URL.Path)
 		}
 		var body struct {

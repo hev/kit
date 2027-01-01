@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/hev/kit/internal/layerenv"
+	"github.com/hev/kit/internal/layerwire"
 	"github.com/hev/kit/internal/platformops"
+	sdk "github.com/hev/layer/clients/go"
 	"io"
 	"net/http"
 	"net/url"
@@ -346,22 +349,20 @@ func printInvite(out io.Writer) {
 // A 404 is a valid key on an archive not yet created. Redirects are refused
 // rather than forwarding a machine credential to a different endpoint.
 func checkInviteKey(ctx context.Context, endpoint, key, namespace string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v2/namespaces/"+url.PathEscape(namespace)+"/query", strings.NewReader(`{"rank_by":["id","asc"],"top_k":1}`))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := inviteHTTP.Do(req)
-	if err != nil {
-		return fmt.Errorf("gateway did not answer: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 || resp.StatusCode == http.StatusNotFound {
+	err := layerwire.Request(ctx, inviteHTTP, endpoint, key, http.MethodPost, layerwire.Prefix+url.PathEscape(namespace)+"/query", map[string]any{"rank_by": []string{"id", "asc"}, "limit": 1}, nil, 0)
+	if err == nil {
 		return nil
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("hev layer rejected HEVLAYER_API_KEY (HTTP %d)", resp.StatusCode)
+	var failure *sdk.HevlayerError
+	if !errors.As(err, &failure) {
+		return fmt.Errorf("gateway did not answer: %w", err)
 	}
-	return fmt.Errorf("gateway returned HTTP %d", resp.StatusCode)
+	switch failure.StatusCode {
+	case http.StatusNotFound:
+		return nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("hev layer rejected HEVLAYER_API_KEY (HTTP %d)", failure.StatusCode)
+	default:
+		return fmt.Errorf("gateway returned HTTP %d", failure.StatusCode)
+	}
 }

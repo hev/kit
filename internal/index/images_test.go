@@ -393,7 +393,7 @@ func TestIndexImagesInLayerMode(t *testing.T) {
 			}
 		}
 	}
-	writes := bodies["/v2/namespaces/ns-blocks"]
+	writes := bodies["/layer/v0/namespaces/ns-blocks/write"]
 	if len(writes) != 1 {
 		t.Fatalf("block writes = %d", len(writes))
 	}

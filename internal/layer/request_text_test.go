@@ -74,7 +74,7 @@ func TestRateLimitBackoffHonorsCancellation(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	err := New(srv.URL, "", "scratch", "").WithContext(ctx).Request("POST", "/v2/namespaces/scratch", map[string]any{"schema": blockSchema()}, nil)
+	err := New(srv.URL, "", "scratch", "").WithContext(ctx).Request("POST", "/layer/v0/namespaces/scratch/write", map[string]any{"schema": blockSchema()}, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err=%v", err)
 	}

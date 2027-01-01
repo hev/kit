@@ -310,7 +310,7 @@ func TestServeWithAKeyUsesLayer(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(paths) == 0 || !strings.HasPrefix(paths[0], "POST /v2/namespaces/board-test") {
+	if len(paths) == 0 || !strings.HasPrefix(paths[0], "POST /layer/v0/namespaces/board-test") {
 		t.Fatalf("Layer requests: %v", paths)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {

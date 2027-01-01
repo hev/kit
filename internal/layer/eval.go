@@ -122,7 +122,7 @@ func (c *Client) WriteEvals(evals []trace.Eval) (WriteResult, error) {
 		if cond := c.Caps.WriteCondition([]any{"id", "Eq", nil}); cond != nil {
 			body["upsert_condition"] = cond
 		}
-		if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"-evals", body, &out); err != nil {
+		if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"-evals/write", body, &out); err != nil {
 			return WriteResult{}, err
 		}
 		if out.Error != "" {
@@ -145,30 +145,39 @@ func (c *Client) ListEvalMarks(filter any) ([]EvalRow, error) {
 
 func (c *Client) listEvalRows(filter any, marksOnly bool) ([]EvalRow, error) {
 	rows := []EvalRow{}
-	cursor := ""
+	cursor, after := "", ""
+	seen := cursors{}
 	for {
 		f := filter
-		if cursor != "" {
+		if cursor != "" && after == "" {
 			f = And(f, []any{"id", "Gt", cursor})
 		}
-		body := map[string]any{"rank_by": []any{"id", "asc"}, "top_k": 10000, "include_attributes": []string{"text", "session_id", "ts", "role", "instance", "host", "poor", "summary", "marks", "evidence", "findings"}}
+		body := map[string]any{"rank_by": []any{"id", "asc"}, "limit": 1000, "include": []string{"text", "session_id", "ts", "role", "instance", "host", "poor", "summary", "marks", "evidence", "findings"}}
 		if marksOnly {
-			body["include_attributes"] = []string{"session_id", "ts", "role", "instance", "host", "poor", "marks"}
+			body["include"] = []string{"session_id", "ts", "role", "instance", "host", "poor", "marks"}
 		}
 		if f != nil {
 			body["filters"] = f
 		}
-		var out struct {
-			Rows  []EvalRow `json:"rows"`
-			Error string    `json:"error"`
+		if after != "" {
+			body["after"] = after
 		}
-		err := c.do("POST", "/v2/namespaces/"+c.Namespace+"-evals/query", body, &out)
+		var out struct {
+			Pagination pagination `json:"pagination"`
+			Rows       []EvalRow  `json:"rows"`
+			Error      string     `json:"error"`
+		}
+		err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"-evals/query", body, &out)
 		if isNamespaceMissing(err) {
 			return rows, nil
 		}
 		if err != nil {
 			return nil, err
 		}
+		if err := seen.advance(out.Pagination, len(out.Rows)); err != nil {
+			return nil, err
+		}
+		after = out.Pagination.After
 		if out.Error != "" {
 			return nil, fmt.Errorf("layer eval query: %s", out.Error)
 		}
@@ -179,7 +188,7 @@ func (c *Client) listEvalRows(filter any, marksOnly bool) ([]EvalRow, error) {
 			}
 		}
 		rows = append(rows, out.Rows...)
-		if len(out.Rows) < 10000 {
+		if out.Pagination.After == "" && len(out.Rows) < 1000 {
 			return rows, nil
 		}
 		next := out.Rows[len(out.Rows)-1].ID

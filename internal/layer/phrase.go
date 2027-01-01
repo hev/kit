@@ -35,24 +35,33 @@ func (c *Client) phraseHits(q string, limit int, filter any, attrs []string) ([]
 		return nil, false, fmt.Errorf("phrase search requires nonempty text and candidate limit 1–%d", PhraseCandidateLimit)
 	}
 	hits := []Hit{}
-	cursor, inspected := "", 0
+	cursor, after, inspected := "", "", 0
+	seen := cursors{}
 	for {
 		pageSize := min(1000, limit-inspected+1)
 		f := filter
-		if cursor != "" {
+		if cursor != "" && after == "" {
 			f = And(f, []any{"id", "Gt", cursor})
 		}
-		body := map[string]any{"rank_by": []any{"id", "asc"}, "top_k": pageSize, "include_attributes": attrs}
+		body := map[string]any{"rank_by": []any{"id", "asc"}, "limit": pageSize, "include": attrs}
 		if f != nil {
 			body["filters"] = f
 		}
-		var out struct {
-			Rows  []Hit  `json:"rows"`
-			Error string `json:"error"`
+		if after != "" {
+			body["after"] = after
 		}
-		if err := c.do("POST", "/v2/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
+		var out struct {
+			Pagination pagination `json:"pagination"`
+			Rows       []Hit      `json:"rows"`
+			Error      string     `json:"error"`
+		}
+		if err := c.do("POST", "/layer/v0/namespaces/"+c.Namespace+"/query", body, &out); err != nil {
 			return nil, false, err
 		}
+		if err := seen.advance(out.Pagination, len(out.Rows)); err != nil {
+			return nil, false, err
+		}
+		after = out.Pagination.After
 		if out.Error != "" {
 			return nil, false, fmt.Errorf("layer phrase query: %s", out.Error)
 		}
@@ -70,7 +79,7 @@ func (c *Client) phraseHits(q string, limit int, filter any, attrs []string) ([]
 				hits = append(hits, hit)
 			}
 		}
-		if len(out.Rows) < pageSize {
+		if out.Pagination.After == "" && len(out.Rows) < pageSize {
 			return hits, false, nil
 		}
 	}

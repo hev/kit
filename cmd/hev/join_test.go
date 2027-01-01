@@ -89,12 +89,12 @@ func inviteSandbox(t *testing.T) *inviteFixture {
 				return
 			}
 			json.NewEncoder(w).Encode(map[string]any{"endpoint": f.server.URL, "namespace": "kit-graham-traces", "key": f.key, "key_id": "key-1", "machine": f.machines, "machines_left": 3 - f.machines, "until": "2026-12-31", "for": "Graham Siener"})
-		case "/v2/namespaces/kit-graham-traces/query":
+		case "/layer/v0/namespaces/kit-graham-traces/query":
 			if r.Header.Get("Authorization") != "Bearer "+f.key {
 				t.Error("gateway missing minted key")
 			}
 			var query map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&query); err != nil || query["top_k"] != float64(1) {
+			if err := json.NewDecoder(r.Body).Decode(&query); err != nil || query["limit"] != float64(1) {
 				t.Errorf("key query = %v, %v", query, err)
 			}
 			// Key validation must happen before config replacement or daemon stop.
@@ -204,7 +204,7 @@ func TestJoinFreshMatchesRFCWhenPiped(t *testing.T) {
 	if f.code != "HEV-GRAHAM-7Q2K" || f.hostname != hostname {
 		t.Fatalf("redeem request = %s %s", f.code, f.hostname)
 	}
-	if want := "POST /join/redeem\nPOST /v2/namespaces/kit-graham-traces/query"; f.requests() != want {
+	if want := "POST /join/redeem\nPOST /layer/v0/namespaces/kit-graham-traces/query"; f.requests() != want {
 		t.Fatalf("requests = %s", f.requests())
 	}
 	cfg, err := daemon.LoadConfig()

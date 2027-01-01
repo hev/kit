@@ -34,11 +34,11 @@ func TestReconcileExistingQueryFilters(t *testing.T) {
 			writes, failures, indexing := 0, 1, false
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case r.Method == "GET" && r.URL.Path == "/v1/namespaces/"+namespace+"-sessions/schema":
+				case r.Method == "GET" && r.URL.Path == "/layer/v0/namespaces/"+namespace+"-sessions/schema":
 					fmt.Fprint(w, `{}`)
-				case r.Method == "GET" && r.URL.Path == "/v1/namespaces/"+namespace+"/schema":
+				case r.Method == "GET" && r.URL.Path == "/layer/v0/namespaces/"+namespace+"/schema":
 					json.NewEncoder(w).Encode(schema)
-				case r.Method == "POST" && r.URL.Path == "/v2/namespaces/"+namespace:
+				case r.Method == "POST" && r.URL.Path == "/layer/v0/namespaces/"+namespace+"/write":
 					if failures > 0 {
 						failures--
 						http.Error(w, "temporary failure", 503)
@@ -60,7 +60,7 @@ func TestReconcileExistingQueryFilters(t *testing.T) {
 					writes++
 					indexing = true
 					fmt.Fprint(w, `{}`)
-				case r.Method == "POST" && r.URL.Path == "/v2/namespaces/"+namespace+"/query":
+				case r.Method == "POST" && r.URL.Path == "/layer/v0/namespaces/"+namespace+"/query":
 					var body struct {
 						Filters []any `json:"filters"`
 					}
@@ -97,7 +97,7 @@ func TestReconcileExistingQueryFilters(t *testing.T) {
 				var result struct {
 					Rows []map[string]any `json:"rows"`
 				}
-				err := c.do("POST", "/v2/namespaces/"+namespace+"/query", map[string]any{"filters": []any{field, "Eq", value}, "rank_by": []any{"id", "asc"}, "top_k": 10}, &result)
+				err := c.do("POST", "/layer/v0/namespaces/"+namespace+"/query", map[string]any{"filters": []any{field, "Eq", value}, "rank_by": []any{"id", "asc"}, "limit": 10}, &result)
 				return len(result.Rows), err
 			}
 			if _, err := query("workdir", "/lyr"); !reconcileStatus(err, 400) {

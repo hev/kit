@@ -36,7 +36,7 @@ func TestIndexJoinsWorkerSessionsToTrace(t *testing.T) {
 			Rows []map[string]any `json:"upsert_rows"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if r.URL.Path == "/v2/namespaces/namespace-sessions" {
+		if r.URL.Path == "/layer/v0/namespaces/namespace-sessions/write" {
 			mu.Lock()
 			for _, row := range body.Rows {
 				rows[row["session_id"].(string)] = row

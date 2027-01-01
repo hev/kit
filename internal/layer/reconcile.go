@@ -22,7 +22,7 @@ func (c *Client) ReconcileQueryFilters() error {
 }
 
 func (c *Client) reconcileFilters(namespace string, fields map[string]string) error {
-	path := "/v1/namespaces/" + url.PathEscape(namespace) + "/schema"
+	path := "/layer/v0/namespaces/" + url.PathEscape(namespace) + "/schema"
 	var schema map[string]map[string]json.RawMessage
 	if err := c.do("GET", path, nil, &schema); err != nil {
 		var h *HTTPError
@@ -64,7 +64,7 @@ func (c *Client) reconcileFilters(namespace string, fields map[string]string) er
 	if len(changes) == 0 {
 		return nil
 	}
-	if err := c.do("POST", "/v2/namespaces/"+url.PathEscape(namespace), map[string]any{"schema": changes}, nil); err != nil {
+	if err := c.do("POST", "/layer/v0/namespaces/"+url.PathEscape(namespace)+"/write", map[string]any{"schema": changes}, nil); err != nil {
 		return fmt.Errorf("enable query filters: %w", err)
 	}
 	return nil

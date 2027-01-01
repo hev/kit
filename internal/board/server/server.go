@@ -233,7 +233,7 @@ func fail(w http.ResponseWriter, err error) {
 		code = 404
 	case errors.Is(err, store.ErrInvalid):
 		code = 400
-	case strings.Contains(err.Error(), "/v2/namespaces"):
+	case strings.Contains(err.Error(), "/layer/v0/namespaces"):
 		code = 502
 	}
 	writeJSON(w, code, map[string]string{"error": err.Error()})

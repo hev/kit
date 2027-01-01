@@ -121,13 +121,13 @@ func TestBoardReadsWithOrWithoutImageAttributes(t *testing.T) {
 }
 
 type schemaProjection struct {
-	Include []string `json:"include_attributes"`
+	Include []string `json:"include"`
 	Exclude []string `json:"exclude_attributes"`
 }
 
 func serveSchemaQuery(t *testing.T, w http.ResponseWriter, r *http.Request, row layer.Row) {
 	t.Helper()
-	if r.Method != http.MethodPost || r.URL.Path != "/v2/namespaces/schema-test/query" {
+	if r.Method != http.MethodPost || r.URL.Path != "/layer/v0/namespaces/schema-test/query" {
 		t.Errorf("unexpected Layer request %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 		return
@@ -149,7 +149,7 @@ func serveSchemaQuery(t *testing.T, w http.ResponseWriter, r *http.Request, row 
 	results := make([]map[string][]layer.Row, 0, len(projections))
 	for _, p := range projections {
 		if p.Include != nil && p.Exclude != nil {
-			t.Error("include_attributes and exclude_attributes cannot be combined")
+			t.Error("include and exclude_attributes cannot be combined")
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -159,14 +159,14 @@ func serveSchemaQuery(t *testing.T, w http.ResponseWriter, r *http.Request, row 
 				w.WriteHeader(http.StatusBadRequest)
 				_ = json.NewEncoder(w).Encode(map[string]string{
 					"status": "error",
-					"error":  fmt.Sprintf("attribute %q not found in schema, cannot be part of include_attributes", attr),
+					"error":  fmt.Sprintf("attribute %q not found in schema, cannot be part of include", attr),
 				})
 				return
 			}
 		}
 		projected := layer.Row{"id": row["id"]}
 		for attr, value := range row {
-			if (p.Include == nil || slices.Contains(p.Include, attr)) && !slices.Contains(p.Exclude, attr) {
+			if attr != "vector" && (p.Include == nil || slices.Contains(p.Include, attr)) && !slices.Contains(p.Exclude, attr) {
 				projected[attr] = value
 			}
 		}

@@ -68,7 +68,7 @@ func (c *Client) PatchUnknownBackfill(ctx context.Context, rows []trace.SessionR
 		[]any{"Or", []any{[]any{"outcome_checked", "Eq", nil}, []any{"outcome_checked", "Lte", map[string]any{"$ref_new": "outcome_checked"}}}},
 	}}
 	var out writeResponse
-	if err = c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-sessions", map[string]any{"patch_rows": patches, "patch_condition": condition, "return_affected_ids": true}, &out); err != nil {
+	if err = c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/write", map[string]any{"patch_rows": patches, "patch_condition": condition}, &out); err != nil {
 		return err
 	}
 	if out.Error != "" {
@@ -91,7 +91,7 @@ func (c *Client) PatchUnknownBackfill(ctx context.Context, rows []trace.SessionR
 	var observed struct {
 		Rows []map[string]json.RawMessage `json:"rows"`
 	}
-	if err = c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-sessions/query", map[string]any{"filters": []any{"id", "In", ids}, "rank_by": []any{"id", "asc"}, "top_k": len(ids), "exclude_attributes": []string{"first_prompt", "vector"}}, &observed); err != nil {
+	if err = c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", map[string]any{"consistency": "strong", "filters": []any{"id", "In", ids}, "rank_by": []any{"id", "asc"}, "limit": len(ids), "include": slimSessionFields()}, &observed); err != nil {
 		return err
 	}
 	if len(observed.Rows) != len(rows) {

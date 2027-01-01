@@ -96,11 +96,11 @@ func TestLicenseErrorStatus(t *testing.T) {
 
 func TestLicenseRequired(t *testing.T) {
 	c := licenseServerAt(t, 402, `{"error":"license_required","feature":"agents","renewal_url":"https://hevlayer.com/contact"}`)
-	err := c.do("GET", "/v2/agents/x/query", nil, nil)
+	err := c.do("GET", "/layer/v0/namespaces/x/schema", nil, nil)
 	if feature, ok := LicenseRequired(err); !ok || feature != "agents" {
 		t.Fatalf("LicenseRequired = %q, %v", feature, ok)
 	}
-	other := licenseServerAt(t, 402, `{"error":"quota"}`).do("GET", "/x", nil, nil)
+	other := licenseServerAt(t, 402, `{"error":"quota"}`).do("GET", "/layer/v0/namespaces/x/schema", nil, nil)
 	if _, ok := LicenseRequired(other); ok {
 		t.Fatal("a 402 that is not license_required")
 	}

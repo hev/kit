@@ -47,7 +47,7 @@ func (s *sessionStore) serve(t *testing.T) *httptest.Server {
 			t.Error(err)
 		}
 		switch r.URL.Path {
-		case "/v2/namespaces/ns-sessions/query":
+		case "/layer/v0/namespaces/ns-sessions/query":
 			var ids []string
 			if len(body.Filters) == 3 {
 				json.Unmarshal(body.Filters[2], &ids)
@@ -66,7 +66,7 @@ func (s *sessionStore) serve(t *testing.T) *httptest.Server {
 				}
 			}
 			json.NewEncoder(w).Encode(map[string]any{"rows": out})
-		case "/v2/namespaces/ns-sessions":
+		case "/layer/v0/namespaces/ns-sessions/write":
 			for _, row := range body.Upserts {
 				var id string
 				json.Unmarshal(row["id"], &id)
@@ -106,7 +106,7 @@ func (s *sessionStore) summary(t *testing.T, id string) string {
 // A rescan after source growth patches source fields while retaining the
 // independently written summary, including when a harness title later changes.
 func TestRescanKeepsAGeneratedSummary(t *testing.T) {
-	for _, kind := range []string{layer.StoreTurbopuffer} {
+	for _, kind := range []string{"hosted"} {
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, "session.jsonl")

@@ -31,7 +31,7 @@ func TestLayerNamespaceOutsideArchiveCharsetReachesLayer(t *testing.T) {
 	tr.mu.Lock()
 	requests := append([]string(nil), tr.requests...)
 	tr.mu.Unlock()
-	want := "POST " + strings.TrimPrefix(tr.server.URL, "http://") + "/v2/namespaces/team:traces-sessions/query"
+	want := "POST " + strings.TrimPrefix(tr.server.URL, "http://") + "/layer/v0/namespaces/team:traces-sessions/query"
 	for _, r := range requests {
 		if r == want {
 			return

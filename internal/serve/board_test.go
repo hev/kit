@@ -281,7 +281,7 @@ func TestBoardRefusals(t *testing.T) {
 // Rule: board errors reach the page as fixed messages, never with the
 // store's paths, endpoints or keys.
 func TestBoardErrorsAreRedacted(t *testing.T) {
-	secret := "/Users/someone/.hev/board/threads/1.json key=hl_secret_123 https://layer.internal/v2/namespaces/x"
+	secret := "/Users/someone/.hev/board/threads/1.json key=hl_secret_123 https://layer.internal/layer/v0/namespaces/x"
 	for _, code := range []int{400, 404, 500, 502, 418} {
 		api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

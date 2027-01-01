@@ -102,7 +102,7 @@ func (l *LayerTurns) Upsert(ctx context.Context, turns []Turn) error {
 			Error  string `json:"error"`
 		}
 		body := map[string]any{"upsert_rows": rows[start:end], "distance_metric": "cosine_distance", "schema": schema}
-		if err := client.Request("POST", "/v2/namespaces/"+client.Namespace, body, &out); err != nil {
+		if err := client.Request("POST", "/layer/v0/namespaces/"+client.Namespace+"/write", body, &out); err != nil {
 			return err
 		}
 		if out.Status != "OK" && out.Error != "" {
@@ -161,27 +161,17 @@ func namespaceNotCreated(err error) bool {
 
 func (l *LayerTurns) Conversation(ctx context.Context, owner, tenant, chatID string) ([]Turn, error) {
 	body := map[string]any{
-		"filters":            l.scope(owner, tenant, []any{"chat_id", "Eq", chatID}),
-		"rank_by":            []any{"ts", "asc"},
-		"top_k":              1000,
-		"include_attributes": turnAttrs,
+		"filters": l.scope(owner, tenant, []any{"chat_id", "Eq", chatID}),
+		"rank_by": []any{"ts", "asc"},
+		"limit":   1000,
+		"include": turnAttrs,
 	}
-	var out struct {
-		Rows  []map[string]any `json:"rows"`
-		Error string           `json:"error"`
-	}
-	if err := l.Client.WithContext(ctx).Request("POST", "/v2/namespaces/"+l.Client.Namespace+"/query", body, &out); err != nil {
-		var he *layer.HTTPError
-		if errors.As(err, &he) && he.Status == 404 {
-			return nil, nil
-		}
+	rows, err := l.Client.WithContext(ctx).QueryRows(body)
+	if err != nil || rows == nil {
 		return nil, err
 	}
-	if out.Error != "" {
-		return nil, fmt.Errorf("layer query: %s", out.Error)
-	}
-	turns := make([]Turn, 0, len(out.Rows))
-	for _, r := range out.Rows {
+	turns := make([]Turn, 0, len(rows))
+	for _, r := range rows {
 		turns = append(turns, turnOf(r))
 	}
 	sort.SliceStable(turns, func(i, j int) bool { return turns[i].TS.Before(turns[j].TS) })

@@ -134,7 +134,7 @@ func (f *wireFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v2/namespaces/"), "/query")
+	name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/layer/v0/namespaces/"), "/query"), "/write")
 	var body map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), 400)
@@ -210,11 +210,11 @@ func (f *wireFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return a < b
 	})
-	if top := int(body["top_k"].(float64)); len(rows) > top {
+	if top := int(body["limit"].(float64)); len(rows) > top {
 		rows = rows[:top]
 	}
 	for _, row := range rows {
-		if included, ok := body["include_attributes"].([]any); ok {
+		if included, ok := body["include"].([]any); ok {
 			keep := map[string]bool{"id": true, "$dist": true}
 			for _, key := range included {
 				keep[key.(string)] = true

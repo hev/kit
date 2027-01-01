@@ -321,12 +321,9 @@ func and(clauses ...any) any {
 }
 
 func (s *layerStore) query(ctx context.Context, filter any, rankBy any, topK int, attrs []string) ([]layer.Row, error) {
-	body := map[string]any{"top_k": topK}
-	if attrs == nil {
-		// Full board records can have optional fields absent from the namespace schema.
-		body["exclude_attributes"] = []string{"vector"}
-	} else {
-		body["include_attributes"] = attrs
+	body := map[string]any{"limit": topK}
+	if attrs != nil {
+		body["include"] = attrs
 	}
 	if filter != nil {
 		body["filters"] = filter
@@ -335,7 +332,7 @@ func (s *layerStore) query(ctx context.Context, filter any, rankBy any, topK int
 		rankBy = []any{"id", "asc"}
 	}
 	body["rank_by"] = rankBy
-	return s.cl.Query(body)
+	return s.cl.QueryContext(ctx, body)
 }
 
 func (s *layerStore) threadRows(ctx context.Context, filter any) ([]layer.Row, error) {
@@ -773,7 +770,7 @@ func (s *layerStore) Search(ctx context.Context, o SearchOpts) ([]Hit, error) {
 		clauses = append(clauses, f)
 	}
 	rows, err := s.cl.Search(search.Query{
-		Phrasings: phrasings, TopK: o.Limit * 3, Filter: and(clauses...),
+		Phrasings: phrasings, TopK: min(layer.MaxQueryPage, min(o.Limit, layer.MaxQueryPage)*3), Filter: and(clauses...),
 		Attrs: []string{"kind", "thread_id", "n", "text", "title", "author", "role", "created"},
 	})
 	if err != nil {

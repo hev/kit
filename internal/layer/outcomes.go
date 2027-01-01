@@ -56,7 +56,7 @@ func (c *Client) BackfillPage(ctx context.Context, after string, since, until in
 		Rows  []trace.SessionRow `json:"rows"`
 		Error string             `json:"error"`
 	}
-	err := c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-sessions/query", map[string]any{"rank_by": []any{"id", "asc"}, "top_k": limit, "filters": f, "exclude_attributes": []string{"first_prompt", "vector"}}, &out)
+	err := c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", map[string]any{"rank_by": []any{"id", "asc"}, "limit": limit, "filters": f, "include": slimSessionFields()}, &out)
 	if isNamespaceMissing(err) {
 		return nil, nil
 	}
@@ -91,7 +91,7 @@ func (c *Client) patchOutcomes(ctx context.Context, row trace.SessionRow, linkag
 		return err
 	}
 	var declared map[string]map[string]any
-	if err := c.doContext(ctx, "GET", "/v1/namespaces/"+c.Namespace+"-sessions/schema", nil, &declared); err != nil && !isNamespaceMissing(err) {
+	if err := c.doContext(ctx, "GET", "/layer/v0/namespaces/"+c.Namespace+"-sessions/schema", nil, &declared); err != nil && !isNamespaceMissing(err) {
 		return err
 	}
 	stored, err := c.storedSessionEnrichmentContext(ctx, []string{row.ID})
@@ -244,7 +244,7 @@ func (c *Client) patchOutcomes(ctx context.Context, row trace.SessionRow, linkag
 		var fresh struct {
 			Rows []map[string]json.RawMessage `json:"rows"`
 		}
-		if err = c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-sessions/query", map[string]any{"filters": []any{"id", "Eq", row.ID}, "rank_by": []any{"id", "asc"}, "top_k": 1, "exclude_attributes": []string{"first_prompt", "vector"}}, &fresh); err != nil {
+		if err = c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/query", map[string]any{"consistency": "strong", "filters": []any{"id", "Eq", row.ID}, "rank_by": []any{"id", "asc"}, "limit": 1, "include": slimSessionFields()}, &fresh); err != nil {
 			return err
 		}
 		if len(fresh.Rows) != 1 {
@@ -284,10 +284,10 @@ func (c *Client) patchOutcomes(ctx context.Context, row trace.SessionRow, linkag
 			conditions = append(conditions, []any{k, "Eq", value})
 		}
 		body["patch_condition"] = []any{"And", conditions}
-		body["return_affected_ids"] = true
+
 	}
 	var out writeResponse
-	if err = c.doContext(ctx, "POST", "/v2/namespaces/"+c.Namespace+"-sessions", body, &out); err != nil {
+	if err = c.doContext(ctx, "POST", "/layer/v0/namespaces/"+c.Namespace+"-sessions/write", body, &out); err != nil {
 		return err
 	}
 	if out.Error != "" {

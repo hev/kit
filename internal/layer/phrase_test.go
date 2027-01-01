@@ -11,19 +11,19 @@ import (
 )
 
 func TestPhraseWirePaginationBudgetAndFilters(t *testing.T) {
-	for _, kind := range []string{StoreTurbopuffer} {
+	for _, kind := range []string{"hosted"} {
 		t.Run(kind, func(t *testing.T) {
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
-				if r.Header.Get("Authorization") != "Bearer own-key" || r.URL.Path != "/v2/namespaces/own/query" {
+				if r.Header.Get("Authorization") != "Bearer own-key" || r.URL.Path != "/layer/v0/namespaces/own/query" {
 					t.Errorf("identity changed: %s", r.URL.Path)
 				}
 				var body struct {
 					Rank    []any    `json:"rank_by"`
 					Filters []any    `json:"filters"`
-					Top     int      `json:"top_k"`
-					Attrs   []string `json:"include_attributes"`
+					Top     int      `json:"limit"`
+					Attrs   []string `json:"include"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Fatal(err)
@@ -101,7 +101,7 @@ func TestPhraseCapabilitiesAndUpstreamFailureNeverFallback(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("unsupported capability made a request")
 	}
-	c.Caps, _ = StaticCapabilities(StoreTurbopuffer)
+	c.Caps, _ = StaticCapabilities("hosted")
 	if _, _, err := c.PhraseHits("quartz amber", 10, nil); err == nil {
 		t.Fatal("upstream refusal lost")
 	}
@@ -113,7 +113,7 @@ func TestPhraseCapabilitiesAndUpstreamFailureNeverFallback(t *testing.T) {
 func TestPhraseEvalWireAndMissingNamespace(t *testing.T) {
 	missing := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v2/namespaces/own-evals/query" {
+		if r.URL.Path != "/layer/v0/namespaces/own-evals/query" {
 			t.Error(r.URL.Path)
 		}
 		var body map[string]any
