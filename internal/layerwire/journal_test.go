@@ -1,6 +1,7 @@
 package layerwire
 
 import (
+	"github.com/hev/kit/internal/layerenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,5 +33,17 @@ func TestPeerJournalSelection(t *testing.T) {
 		if (j == nil) != tc.offline || j != nil && (j.Namespace != tc.namespace || (j.Err != nil) != tc.invalid) {
 			t.Fatalf("unexpected store for %s", tc.config)
 		}
+	}
+}
+
+func TestPeerJournalHostedRef(t *testing.T) {
+	t.Setenv("HEV_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	t.Setenv("HEVLAYER_ENDPOINT", "")
+	t.Setenv("LAYER_ENDPOINT", "")
+	t.Setenv("HEVLAYER_API_KEY", "")
+	t.Setenv("LAYER_API_KEY", "")
+	t.Setenv("HEVLAYER_API_KEY_REF", "invalid-reference")
+	if j := PeerJournal(); j == nil || j.Endpoint != layerenv.HostedEndpoint || j.Err == nil {
+		t.Fatal("expected hosted Layer with reference error")
 	}
 }

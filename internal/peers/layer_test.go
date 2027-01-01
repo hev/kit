@@ -2,6 +2,7 @@ package peers
 
 import (
 	"context"
+	"github.com/hev/kit/internal/layerwire"
 	"io"
 	"os"
 	"strings"
@@ -114,5 +115,65 @@ func TestLayerTerminalClaim(t *testing.T) {
 	}
 	if pastes != 1 {
 		t.Fatal(pastes)
+	}
+}
+
+func TestLayerPresenceRefresh(t *testing.T) {
+	journaltest.Start(t)
+	e, _ := fixture(t)
+	s := e.Storage.(*LayerStore)
+	for range 3 {
+		if err := e.PollLayer(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.publish([]Peer{{Session: "new"}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Documents("presence", s.Host, "inventory")
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	stale := rows[0]
+	stale.Created--
+	if ok, err := s.UpsertLatest(stale); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	inv, err := s.inventory(s.Host)
+	if err != nil || len(inv[s.Host].Panes) != 1 || inv[s.Host].Panes[0].Session != "new" {
+		t.Fatal(inv, err)
+	}
+}
+
+func TestLayerLargePayload(t *testing.T) {
+	journaltest.Start(t)
+	j := layerwire.PeerJournal()
+	value := strings.Repeat("a", 8192)
+	d, err := layerwire.NewDocument("test", "mini", "stream", "key", value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := j.Insert(d); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	read := func() layerwire.Document {
+		t.Helper()
+		rows, err := j.Documents("test", "mini", "stream")
+		if err != nil || len(rows) != 1 {
+			t.Fatal(rows, err)
+		}
+		return rows[0]
+	}
+	if got := read(); got != d {
+		t.Fatal("payload mismatch")
+	}
+	if ok, err := j.Replace(read(), value+"b"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if got := read(); got.Payload != "\""+value+"b\"" || got.PayloadSHA == d.PayloadSHA {
+		t.Fatal("replacement mismatch")
+	}
+	if ok, err := j.Replace(d, value); ok || err != nil {
+		t.Fatal(ok, err)
 	}
 }

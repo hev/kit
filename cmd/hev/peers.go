@@ -70,7 +70,13 @@ func newPeersCommand(pinned bool) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if history(args) || len(args) >= 3 && args[0] == "--from" && history(args[2:]) {
+		// Move a leading sender override behind the action before choosing a backend.
+		if len(args) >= 3 && args[0] == "--from" && !strings.HasPrefix(args[2], "-") {
+			args = append(append([]string{args[2]}, args[:2]...), args[3:]...)
+		} else if len(args) >= 2 && strings.HasPrefix(args[0], "--from=") && !strings.HasPrefix(args[1], "-") {
+			args = append([]string{args[1], args[0]}, args[2:]...)
+		}
+		if history(args) {
 			return errHistoryArgs
 		}
 		if len(args) > 0 && args[0] == "owner-key" {

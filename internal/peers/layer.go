@@ -102,11 +102,11 @@ type presence struct {
 
 func (s *LayerStore) publish(ps []Peer) error {
 	snapshot := presence{s.Host, now(), ps}
-	d, err := layerwire.NewDocument("presence", s.Host, "inventory", newID(), snapshot)
+	d, err := layerwire.NewDocument("presence", s.Host, "inventory", "latest", snapshot)
 	if err != nil {
 		return err
 	}
-	_, err = s.Insert(d)
+	_, err = s.UpsertLatest(d)
 	return err
 }
 

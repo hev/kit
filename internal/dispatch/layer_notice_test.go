@@ -3,6 +3,8 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/hev/kit/internal/layerwire/journaltest"
@@ -81,4 +83,29 @@ func TestLayerNoticeAckDuringFlush(t *testing.T) {
 	if err != nil || len(all) != 1 || all[0].n.Status != "delivered" {
 		t.Fatal(all, err)
 	}
+}
+
+func TestLayerLastNotice(t *testing.T) {
+	memberNoticeTest(t)
+	journaltest.Start(t)
+	s := OrchestratorSpec{Name: "alpha", Reply: "owner"}
+	dir := OrchestratorDir(s.Name)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := queueOrchestratorNotice(s, "event", "key", "owner", "message"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(status string) string {
+		t.Helper()
+		var n OrchestratorNotice
+		if err := readJSON(filepath.Join(dir, "last-notice.json"), &n); err != nil || n.Status != status {
+			t.Fatal(n, err)
+		}
+		return n.ID
+	}
+	if err := AckOrchestratorNotices([]string{check("queued")}); err != nil {
+		t.Fatal(err)
+	}
+	check("delivered")
 }

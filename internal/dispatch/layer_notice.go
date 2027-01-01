@@ -3,6 +3,7 @@ package dispatch
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -14,12 +15,22 @@ const (
 	ownerJournal  = "orchestrator_notice"
 )
 
+func cacheLayerNotice(name string, n *OrchestratorNotice) {
+	dir := OrchestratorDir(name)
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		updateLastNotice(dir, n)
+	}
+}
+
 func insertNotice(j *layerwire.Journal, kind, stream string, n OrchestratorNotice) error {
 	d, err := layerwire.NewDocument(kind, notificationHost(), stream, n.ID, n)
 	if err != nil {
 		return err
 	}
-	_, err = j.Insert(d)
+	inserted, err := j.Insert(d)
+	if inserted && kind == ownerJournal {
+		cacheLayerNotice(stream, &n)
+	}
 	return err
 }
 
@@ -66,6 +77,9 @@ func changeLayerNotice(j *layerwire.Journal, kind, host, stream, id string, fn f
 				return n, false, nil
 			}
 			changed, err := j.Replace(d, n)
+			if changed && kind == ownerJournal {
+				cacheLayerNotice(stream, &n)
+			}
 			if err != nil || changed {
 				return n, changed, err
 			}
@@ -102,7 +116,11 @@ func ackLayer(j *layerwire.Journal, kind, host, stream string, ids []string) err
 		if f.n.Status != "queued" || !slices.Contains(ids, f.n.ID) {
 			continue
 		}
-		_, _, err = changeLayerNotice(j, kind, host, stream, f.n.ID, markDelivered)
+		target := stream
+		if kind == ownerJournal && target == "" {
+			target = f.n.Orchestrator
+		}
+		_, _, err = changeLayerNotice(j, kind, host, target, f.n.ID, markDelivered)
 		if err != nil {
 			return err
 		}

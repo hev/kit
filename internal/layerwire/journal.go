@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,7 +60,7 @@ func PeerJournal() *Journal {
 	if cfg.Peers.Store == "" && j.Key == "" && ref == "" {
 		return nil
 	}
-	if j.Endpoint == "" && (j.Key != "" || cfg.Peers.Store == "layer" && ref != "") {
+	if j.Endpoint == "" && (j.Key != "" || ref != "") {
 		j.Endpoint = layerenv.HostedEndpoint
 	}
 	if j.Endpoint == "" {
@@ -83,18 +84,19 @@ func PeerJournal() *Journal {
 }
 
 type Document struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Host    string `json:"host"`
-	Stream  string `json:"stream"`
-	Payload string `json:"payload"`
-	Created int64  `json:"created"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Host       string `json:"host"`
+	Stream     string `json:"stream"`
+	Payload    string `json:"payload"`
+	PayloadSHA string `json:"payload_sha"`
+	Created    int64  `json:"created"`
 }
 
 func NewDocument(kind, host, stream, key string, value any) (Document, error) {
 	payload, err := json.Marshal(value)
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{kind, host, stream, key}, "\x00"))))
-	return Document{id, kind, host, stream, string(payload), time.Now().UnixMilli()}, err
+	return Document{id, kind, host, stream, string(payload), digest(payload), time.Now().UnixMilli()}, err
 }
 
 func (j *Journal) request(op string, body, out any) error {
@@ -106,13 +108,27 @@ func (j *Journal) request(op string, body, out any) error {
 	return Request(ctx, nil, j.Endpoint, j.Key, "POST", Prefix+url.PathEscape(j.Namespace)+"/"+op, body, out, 0)
 }
 
+func digest(payload []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(payload))
+}
+
 func (j *Journal) Insert(d Document) (bool, error) {
+	return j.upsert(d, []any{"id", "Eq", nil})
+}
+
+// UpsertLatest prevents delayed heartbeats from replacing newer inventory.
+func (j *Journal) UpsertLatest(d Document) (bool, error) {
+	return j.upsert(d, []any{"Or", []any{[]any{"id", "Eq", nil}, []any{"created", "Lte", d.Created}}})
+}
+
+func (j *Journal) upsert(d Document, condition []any) (bool, error) {
 	schema := map[string]any{}
-	for _, field := range []string{"kind", "host", "stream", "payload"} {
+	for _, field := range []string{"kind", "host", "stream", "payload_sha"} {
 		schema[field] = map[string]any{"type": "string", "filterable": true}
 	}
+	schema["payload"] = map[string]any{"type": "string", "filterable": false}
 	schema["created"] = map[string]any{"type": "int", "filterable": true}
-	return j.write(map[string]any{"schema": schema, "upsert_rows": []Document{d}, "upsert_condition": []any{"id", "Eq", nil}})
+	return j.write(map[string]any{"schema": schema, "upsert_rows": []Document{d}, "upsert_condition": condition})
 }
 
 // Replace guards mutable notice leases against concurrent acknowledgements.
@@ -121,7 +137,7 @@ func (j *Journal) Replace(d Document, value any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return j.write(map[string]any{"patch_rows": []map[string]string{{"id": d.ID, "payload": string(payload)}}, "patch_condition": []any{"payload", "Eq", d.Payload}})
+	return j.write(map[string]any{"patch_rows": []map[string]string{{"id": d.ID, "payload": string(payload), "payload_sha": digest(payload)}}, "patch_condition": []any{"payload_sha", "Eq", d.PayloadSHA}})
 }
 
 func (j *Journal) write(body any) (bool, error) {
@@ -164,15 +180,18 @@ func (j *Journal) query(kind, host, stream string, extra []any) ([]Document, err
 		filters = append(filters, []any{"stream", "Eq", stream})
 	}
 	const limit = 1000
-	body := map[string]any{"consistency": "strong", "limit": limit, "filters": []any{"And", filters}, "rank_by": []any{"id", "asc"}, "include": []string{"kind", "host", "stream", "payload", "created"}}
+	body := map[string]any{"consistency": "strong", "limit": limit, "filters": []any{"And", filters}, "rank_by": []any{"id", "asc"}, "include": []string{"kind", "host", "stream", "payload", "payload_sha", "created"}}
 	var docs []Document
 	seen := map[string]bool{}
 	cursor := ""
 	for {
 		var page struct {
 			Rows       []Document
-			Pagination struct{ After string }
-			Error      string
+			Pagination struct {
+				After   string
+				HasMore bool `json:"has_more"`
+			}
+			Error string
 		}
 		err := j.request("query", body, &page)
 		if err != nil {
@@ -195,6 +214,9 @@ func (j *Journal) query(kind, host, stream string, extra []any) ([]Document, err
 			}
 		}
 		after := page.Pagination.After
+		if after == "" && page.Pagination.HasMore {
+			return nil, errors.New("Layer journal missing pagination cursor")
+		}
 		if after == "" && len(page.Rows) < limit {
 			return docs, nil
 		}
@@ -209,7 +231,7 @@ func (j *Journal) query(kind, host, stream string, extra []any) ([]Document, err
 			body["after"] = after
 		} else {
 			delete(body, "after")
-			body["filters"] = []any{"And", append(filters, []any{"id", "Gt", cursor})}
+			body["filters"] = []any{"And", append(slices.Clone(filters), []any{"id", "Gt", cursor})}
 		}
 	}
 }

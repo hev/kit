@@ -17,7 +17,7 @@ store = "layer"
 
 The default companion namespace is `team-peers`. The usual HEVLAYER endpoint,
 namespace and key environment variables override the Layer settings. An endpoint
-with credentials selects Layer automatically. A direct key without an endpoint
+with credentials selects Layer automatically. A key or key reference without an endpoint
 uses hosted Layer. An endpoint alone needs explicit `store = "layer"`.
 Use `store = "file"` for offline operation. Existing
 local history stays in its original store. A failed Layer request returns an
@@ -46,17 +46,18 @@ and ascending ID pages of at most 1,000 rows, following the returned cursor.
 | peer | Session inbox | Message ID |
 | peer | Session receipts | Message ID, incarnation and receipt type |
 | peer | Session chats | Chat ID for discovery, chat ID and entry ID for text |
-| presence | inventory | Snapshot ID |
+| presence | inventory | latest (one row per host) |
 | delivery | Recipient session | Message ID |
 | claim, delivery_result | Delivery document ID | Delivery document ID |
 | member_notice | Member key | Dispatch event ID |
 | orchestrator_notice | Orchestrator name | Notice ID |
 
-Notice updates compare the previous payload before changing status or a
-delivery lease. A retry of the initial event cannot reset an acknowledgement.
+The JSON payload is non-filterable. Notice updates compare its filterable
+SHA-256 hex digest in `payload_sha` and replace both fields atomically. A retry of the initial event cannot reset an acknowledgement.
 
-hevd publishes inventory every ten seconds. Readers consider the latest
-snapshot within 90 seconds. A registered inbox receives messages directly
+hevd publishes inventory every ten seconds. The conditional upsert accepts
+absent rows or timestamps at least as new as the stored `created` value.
+Readers consider the latest snapshot within 90 seconds. A registered inbox receives messages directly
 with its published incarnation. Local inbox commands reconcile receipts at
 read time. For an interactive terminal or dispatch run, hevd claims a queued
 delivery before performing the local action. This gives at-most-once execution.

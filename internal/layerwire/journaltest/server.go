@@ -21,6 +21,8 @@ func Start(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		var req struct {
+			Schema             map[string]map[string]any
+			Include            []string
 			Upsert             []layerwire.Document `json:"upsert_rows"`
 			Patch              []layerwire.Document `json:"patch_rows"`
 			Condition          []any                `json:"upsert_condition"`
@@ -42,16 +44,40 @@ func Start(t *testing.T) {
 		switch r.URL.Path {
 		case "/layer/v0/namespaces/test-peers/write":
 			affected := 0
-			if len(req.Upsert) == 1 && slices.Equal(req.Condition, []any{"id", "Eq", nil}) {
+			if len(req.Upsert) == 1 {
+				if req.Schema["payload"]["filterable"] != false || req.Schema["payload_sha"]["filterable"] != true {
+					t.Error("invalid payload schema")
+					w.WriteHeader(400)
+					return
+				}
 				d := req.Upsert[0]
-				if _, ok := rows[d.ID]; !ok {
+				for field, value := range map[string]string{"kind": d.Kind, "host": d.Host, "stream": d.Stream, "payload": d.Payload, "payload_sha": d.PayloadSHA} {
+					if req.Schema[field]["filterable"] == true && len(value) > 4096 {
+						w.WriteHeader(400)
+						return
+					}
+				}
+				old, exists := rows[d.ID]
+				allowed := !exists
+				if !slices.Equal(req.Condition, []any{"id", "Eq", nil}) {
+					expected, _ := json.Marshal([]any{"Or", []any{[]any{"id", "Eq", nil}, []any{"created", "Lte", d.Created}}})
+					actual, _ := json.Marshal(req.Condition)
+					if string(actual) != string(expected) {
+						t.Error("invalid upsert condition")
+						w.WriteHeader(400)
+						return
+					}
+					allowed = allowed || old.Created <= d.Created
+				}
+				if allowed {
 					rows[d.ID] = d
 					affected++
 				}
-			} else if len(req.Patch) == 1 && len(req.Match) == 3 && req.Match[0] == "payload" && req.Match[1] == "Eq" {
+			} else if len(req.Patch) == 1 && len(req.Match) == 3 && req.Match[0] == "payload_sha" && req.Match[1] == "Eq" {
 				d := req.Patch[0]
 				old := rows[d.ID]
-				if old.Payload == req.Match[2] {
+				if old.PayloadSHA == req.Match[2] {
+					old.PayloadSHA = d.PayloadSHA
 					old.Payload = d.Payload
 					rows[d.ID] = old
 					affected++
@@ -61,7 +87,7 @@ func Start(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(map[string]int{"rows_affected": affected})
 		case "/layer/v0/namespaces/test-peers/query":
-			if req.Consistency != "strong" || req.Limit < 1 || req.Limit > 1000 || len(req.Filters) != 2 || req.Filters[0] != "And" {
+			if !slices.Contains(req.Include, "payload_sha") || req.Consistency != "strong" || req.Limit < 1 || req.Limit > 1000 || len(req.Filters) != 2 || req.Filters[0] != "And" {
 				t.Error("invalid query")
 				w.WriteHeader(400)
 				return
