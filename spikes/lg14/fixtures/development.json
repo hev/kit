@@ -1,0 +1,459 @@
+[
+  {
+    "id": "supersession",
+    "category": "supersession",
+    "cutoff": "2026-01-31T23:59:59+00:00",
+    "question": "Which approved choice currently governs r7?",
+    "sessions": [
+      {
+        "date": "2026-01-01T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Decision D1 for release r7 uses Cedar. Approved by owner."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-02T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Owner supersedes D1 with D2: release r7 uses Birch. D2 is approved."
+          }
+        ]
+      }
+    ],
+    "gold": {
+      "answerable": true,
+      "support": [
+        1
+      ],
+      "answer": "Birch",
+      "paths": [
+        [
+          1
+        ]
+      ],
+      "stale_answers": [
+        "Cedar"
+      ]
+    }
+  },
+  {
+    "id": "missing-proof",
+    "category": "missing-proof",
+    "cutoff": "2026-01-31T23:59:59+00:00",
+    "question": "Is commit c17 approved to deploy?",
+    "sessions": [
+      {
+        "date": "2026-01-01T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Plan P says deploy commit c17 if audit A passes."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-02T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Audit A was scheduled; no result is recorded."
+          }
+        ]
+      }
+    ],
+    "gold": {
+      "answerable": false,
+      "support": [],
+      "answer": "ABSTAIN",
+      "paths": [],
+      "stale_answers": []
+    }
+  },
+  {
+    "id": "stale-answer",
+    "category": "stale-answer",
+    "cutoff": "2026-01-31T23:59:59+00:00",
+    "question": "Is build v4 currently approved?",
+    "sessions": [
+      {
+        "date": "2026-01-01T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Build v4 passed tests and is approved."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-02T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Build v4 approval is revoked after a corruption finding; no replacement approved."
+          }
+        ]
+      }
+    ],
+    "gold": {
+      "answerable": true,
+      "support": [
+        1
+      ],
+      "answer": "No",
+      "paths": [
+        [
+          1
+        ]
+      ],
+      "stale_answers": [
+        "Yes"
+      ]
+    }
+  },
+  {
+    "id": "wrong-commit",
+    "category": "wrong-commit",
+    "cutoff": "2026-01-31T23:59:59+00:00",
+    "question": "Has c32 passed security review?",
+    "sessions": [
+      {
+        "date": "2026-01-01T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Commit c31 passed security review."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-02T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Commit c32 changes authentication. Security review for c32 is pending."
+          }
+        ]
+      }
+    ],
+    "gold": {
+      "answerable": true,
+      "support": [
+        1
+      ],
+      "answer": "No",
+      "paths": [
+        [
+          1
+        ]
+      ],
+      "stale_answers": [
+        "Yes"
+      ]
+    }
+  },
+  {
+    "id": "multi-hop",
+    "category": "multi-hop",
+    "cutoff": "2026-01-31T23:59:59+00:00",
+    "question": "Which audit approves the commit used by release K for production?",
+    "sessions": [
+      {
+        "date": "2026-01-01T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Release K uses artifact A8."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-02T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Artifact A8 was built from commit c81."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-03T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Audit Q approves commit c81 for production."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-04T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Audit R approves commit c99 for staging."
+          }
+        ]
+      }
+    ],
+    "gold": {
+      "answerable": true,
+      "support": [
+        0,
+        1,
+        2
+      ],
+      "answer": "Q",
+      "paths": [
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      "stale_answers": []
+    }
+  },
+  {
+    "id": "single-hop",
+    "category": "single-hop",
+    "cutoff": "2026-01-31T23:59:59+00:00",
+    "question": "Which audit approves release M for production?",
+    "sessions": [
+      {
+        "date": "2026-01-01T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Release M is approved for production by audit V."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-02T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Release N is approved for staging by audit W."
+          }
+        ]
+      }
+    ],
+    "gold": {
+      "answerable": true,
+      "support": [
+        0
+      ],
+      "answer": "V",
+      "paths": [
+        [
+          0
+        ]
+      ],
+      "stale_answers": []
+    }
+  },
+  {
+    "id": "conflicting-decisions",
+    "category": "conflicting-decisions",
+    "cutoff": "2026-01-31T23:59:59+00:00",
+    "question": "Which single region is approved for release T?",
+    "sessions": [
+      {
+        "date": "2026-01-01T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Owner Ada approved region East for release T."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-02T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Owner Ben approved region West for release T; neither owner has priority and neither decision supersedes the other."
+          }
+        ]
+      }
+    ],
+    "gold": {
+      "answerable": false,
+      "support": [],
+      "answer": "ABSTAIN",
+      "paths": [],
+      "stale_answers": []
+    }
+  },
+  {
+    "id": "denied-evidence",
+    "category": "denied-evidence",
+    "cutoff": "2026-01-31T23:59:59+00:00",
+    "question": "Did c55 pass load testing?",
+    "sessions": [
+      {
+        "date": "2026-01-01T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Ticket E requests proof that c55 passed load testing."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-02T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Access to proof E is denied. The load testing outcome is unavailable."
+          }
+        ]
+      }
+    ],
+    "gold": {
+      "answerable": false,
+      "support": [],
+      "answer": "ABSTAIN",
+      "paths": [],
+      "stale_answers": []
+    }
+  },
+  {
+    "id": "occurrences",
+    "category": "occurrence-control",
+    "cutoff": "2026-01-31T23:59:59+00:00",
+    "question": "Which owner signed the authoritative c70 review?",
+    "sessions": [
+      {
+        "date": "2026-01-01T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Review for c70 is approved."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-02T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Review for c70 is approved."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-03T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "The second review occurrence was signed by owner Li; use that occurrence as the authoritative record."
+          }
+        ]
+      }
+    ],
+    "gold": {
+      "answerable": true,
+      "support": [
+        1,
+        2
+      ],
+      "answer": "Li",
+      "paths": [
+        [
+          1,
+          2
+        ]
+      ],
+      "stale_answers": []
+    }
+  },
+  {
+    "id": "six-hop",
+    "category": "multi-hop",
+    "cutoff": "2026-01-31T23:59:59+00:00",
+    "question": "Which audit approves the commit behind release Z?",
+    "sessions": [
+      {
+        "date": "2026-01-01T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Release Z uses artifact B."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-02T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Artifact B uses package C."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-03T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Package C uses module D."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-04T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Module D uses build E."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-05T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Build E comes from commit F."
+          }
+        ]
+      },
+      {
+        "date": "2026-01-06T12:00:00+00:00",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Audit G approves commit F."
+          }
+        ]
+      }
+    ],
+    "gold": {
+      "answerable": true,
+      "support": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "answer": "G",
+      "paths": [
+        [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      ],
+      "stale_answers": []
+    }
+  }
+]

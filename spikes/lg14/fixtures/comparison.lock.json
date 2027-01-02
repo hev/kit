@@ -1,0 +1,62 @@
+{
+  "version": 2,
+  "purpose": "Frozen development comparison configuration; not an execution attestation",
+  "generation": {
+    "repository": "Qwen/Qwen2.5-0.5B-Instruct",
+    "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+    "tokenizer_revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+    "dtype": "float32",
+    "quantization": null,
+    "do_sample": false,
+    "temperature": 0,
+    "seed": 0,
+    "max_output_tokens": 512
+  },
+  "embedding": {
+    "repository": "sentence-transformers/all-MiniLM-L6-v2",
+    "revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+    "tokenizer_revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+    "pooling": "mean",
+    "normalize": true,
+    "dtype": "float32",
+    "max_input_tokens": 256,
+    "overflow": "fail; no truncation"
+  },
+  "reranker": {
+    "repository": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+    "revision": "233902d25c440f23af6f7d6e94d2946bac0bee0a",
+    "tokenizer_revision": "233902d25c440f23af6f7d6e94d2946bac0bee0a",
+    "dtype": "float32",
+    "max_input_tokens": 512,
+    "overflow": "fail; no truncation"
+  },
+  "hindsight": {
+    "repository": "https://github.com/hindsightai/hindsight.git",
+    "revision": "0f6f5c64c610a8e04bb2248c53fc28e038eb5f15",
+    "uv_lock_sha256": "9e0eed242a9a2c35f3e6faaf5c170918d2385af64c55139d8f6278d9c01f66a1",
+    "preparation_head": "5f97fce81",
+    "preparation_pr": 497
+  },
+  "qa": {
+    "reader": null,
+    "judge": null,
+    "status": "disabled; retrieval-only comparison; no QA claims"
+  },
+  "budgets": {
+    "returned_sessions": 10,
+    "corpus_bytes": 32768,
+    "corpus_tokens": 8192,
+    "ingestion_tokens": 8192,
+    "query_tokens": 8192,
+    "ingestion_seconds": 60,
+    "query_seconds": 30,
+    "attempts": 1,
+    "paid_spend_usd": 0
+  },
+  "runtime": {
+    "device": "cpu",
+    "threads": 1,
+    "network_at_evaluation": false,
+    "status": "blocked pending locally available weights, runtime lock and compatibility verification"
+  }
+}
