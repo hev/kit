@@ -57,6 +57,16 @@ hev ask grep "order"     # rank topics by keyword
 hev ask cat dispatch     # read a topic by its exact name
 ```
 
+For explicitly configured private Layer graphs, `hev traces graph related SESSION`
+reads bounded cited paths and `hev traces graph sync --manifest FILE` syncs only
+selected metadata. `refresh --manifest FILE --sources FILE` prints a local metadata
+update for review without syncing. An explicit trusted `--dashboard-origin` on
+`related` adds transcript links using original session IDs. See
+[opt-in trace graphs](docs/traces-graph.md) for setup and manifest examples.
+`related --citation-overlay refreshed.json --overlay-members evidence` uses
+revision-matched local refresh output for labeled navigation without changing
+the graph or its original source citations.
+
 Use `hev COMMAND --help` for the flags in your build. On older builds
 without `hev ask`, start with `hev --help`.
 
