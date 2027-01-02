@@ -38,6 +38,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "orchestrate") {
 		os.Exit(2)
 	}
+	testenv.IsolateLayer()
 	os.Exit(m.Run())
 }
 

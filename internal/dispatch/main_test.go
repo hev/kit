@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hev/kit/internal/testenv"
 )
 
 // Even tests without their own HOME must never discover operator process records.
@@ -66,6 +68,7 @@ func TestMain(m *testing.M) {
 	_ = os.Unsetenv("HEV_API_KEY")
 	// A worker's HEV_REQUESTED_BY names who its child runs are for.
 	_ = os.Unsetenv("HEV_REQUESTED_BY")
+	testenv.IsolateLayer()
 	cleanup := isolateTestProcesses()
 	code := m.Run()
 	cleanup()

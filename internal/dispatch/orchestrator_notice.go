@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hev/kit/internal/layerwire"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -160,20 +161,24 @@ func queueOrchestratorNoticeWith(s OrchestratorSpec, kind, key, to, message stri
 	if e != nil {
 		return e
 	}
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(kind+"\x00"+key+"\x00"+to)))
+	n := OrchestratorNotice{ID: sender + ":" + kind + ":" + sum, To: to, Status: "queued", Message: message, Created: noticeNow().UTC(), Kind: kind, Orchestrator: s.Name, Attention: att}
+	if j := layerwire.PeerJournal(); j != nil {
+		return insertNotice(j, ownerJournal, s.Name, n)
+	}
 	unlock, e := lockNotices(s.Name)
 	if e != nil {
 		return e
 	}
 	defer unlock()
-	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(kind+"\x00"+key+"\x00"+to)))
 	path := filepath.Join(dir, "notices", kind, sum+".json")
-	var n OrchestratorNotice
-	if e = readJSON(path, &n); e == nil {
+	var existing OrchestratorNotice
+	if e = readJSON(path, &existing); e == nil {
 		return nil
 	} else if !os.IsNotExist(e) {
 		return e
 	}
-	n = OrchestratorNotice{ID: sender + ":" + kind + ":" + sum, To: to, Status: "queued", Message: message, Created: noticeNow().UTC(), Kind: kind, Orchestrator: s.Name, Attention: att}
+
 	if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return e
 	}
@@ -190,6 +195,9 @@ type noticeFile struct {
 }
 
 func loadOrchestratorNotices(name string) ([]noticeFile, error) {
+	if j := layerwire.PeerJournal(); j != nil {
+		return layerNotices(j, ownerJournal, notificationHost(), name)
+	}
 	var out []noticeFile
 	root := filepath.Join(OrchestratorDir(name), "notices")
 	e := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -220,6 +228,9 @@ func loadOrchestratorNotices(name string) ([]noticeFile, error) {
 
 // updateNotice applies fn to a receipt under the notices lock.
 func updateNotice(name, path string, fn func(*OrchestratorNotice) bool) (OrchestratorNotice, bool, error) {
+	if j := layerwire.PeerJournal(); j != nil {
+		return changeLayerNotice(j, ownerJournal, notificationHost(), name, path, fn)
+	}
 	var n OrchestratorNotice
 	unlock, e := lockNotices(name)
 	if e != nil {
@@ -387,6 +398,9 @@ func noticeNeedsPull(err error) bool {
 // PendingOrchestratorNotices lists queued receipts oldest first for the pull
 // route. An empty name lists every orchestrator on this host.
 func PendingOrchestratorNotices(name string) ([]OrchestratorNotice, error) {
+	if j := layerwire.PeerJournal(); j != nil {
+		return pendingLayer(j, ownerJournal, notificationHost(), name)
+	}
 	names := []string{name}
 	if name == "" {
 		rows, e := ListOrchestrators()
@@ -429,6 +443,12 @@ func AckOrchestratorNotices(ids []string) error {
 		byName[name] = append(byName[name], id)
 	}
 	for name, want := range byName {
+		if j := layerwire.PeerJournal(); j != nil {
+			if err := ackLayer(j, ownerJournal, notificationHost(), name, want); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, e := LoadOrchestrator(name); e != nil {
 			return e
 		}
@@ -440,13 +460,7 @@ func AckOrchestratorNotices(ids []string) error {
 			if !slices.Contains(want, f.n.ID) || f.n.Status != "queued" {
 				continue
 			}
-			if _, _, e = updateNotice(name, f.path, func(n *OrchestratorNotice) bool {
-				if n.Status != "queued" {
-					return false
-				}
-				n.Status, n.Error, n.Lease, n.NextAttempt = "delivered", "", time.Time{}, time.Time{}
-				return true
-			}); e != nil {
+			if _, _, e = updateNotice(name, f.path, markDelivered); e != nil {
 				return e
 			}
 		}
@@ -609,4 +623,12 @@ func syncDir(dir string) error {
 		err = closeErr
 	}
 	return err
+}
+
+func markDelivered(n *OrchestratorNotice) bool {
+	if n.Status != "queued" {
+		return false
+	}
+	n.Status, n.Error, n.Lease, n.NextAttempt = "delivered", "", time.Time{}, time.Time{}
+	return true
 }

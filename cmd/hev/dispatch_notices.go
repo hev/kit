@@ -91,7 +91,7 @@ func newDispatchNoticesCommand(load func() (dispatch.Config, error), host *strin
 // session, or whose session has no registered inbox here, is printed instead.
 func pullMemberNotices(ctx context.Context, name string, h dispatch.Host, out io.Writer) error {
 	for {
-		r, e := memberNoticeRPC(ctx, h, dispatch.Request{Action: "member-notices"})
+		r, e := noticeRPC(ctx, name, h, memberNoticeRPC, dispatch.Request{Action: "member-notices"})
 		if e != nil {
 			return e
 		}
@@ -128,7 +128,7 @@ func pullMemberNotices(ctx context.Context, name string, h dispatch.Host, out io
 			acked = append(acked, raw.ID)
 		}
 		if len(acked) > 0 {
-			if _, e = memberNoticeRPC(ctx, h, dispatch.Request{Action: "member-notice-ack", IDs: acked}); e != nil {
+			if _, e = noticeRPC(ctx, name, h, memberNoticeRPC, dispatch.Request{Action: "member-notice-ack", IDs: acked}); e != nil {
 				return fmt.Errorf("delivered %d notices; ack failed, the next pull redelivers them: %w", len(acked), e)
 			}
 			fmt.Fprintf(out, "%s: delivered %d notices\n", name, len(acked))
@@ -147,7 +147,7 @@ func noLocalInbox(e error) bool {
 }
 
 func pullDispatchOrchestratorNotices(ctx context.Context, name string, h dispatch.Host, out io.Writer) error {
-	r, e := orchestrateNoticeRPC(ctx, h, dispatch.Request{Action: "orchestrator-notices"})
+	r, e := noticeRPC(ctx, name, h, orchestrateNoticeRPC, dispatch.Request{Action: "orchestrator-notices"})
 	if e != nil {
 		return e
 	}
@@ -161,7 +161,7 @@ func pullDispatchOrchestratorNotices(ctx context.Context, name string, h dispatc
 		acked = append(acked, n.ID)
 	}
 	if len(acked) > 0 {
-		if _, e = orchestrateNoticeRPC(ctx, h, dispatch.Request{Action: "orchestrator-notice-ack", IDs: acked}); e != nil {
+		if _, e = noticeRPC(ctx, name, h, orchestrateNoticeRPC, dispatch.Request{Action: "orchestrator-notice-ack", IDs: acked}); e != nil {
 			return fmt.Errorf("delivered %d; ack failed: %w", len(acked), e)
 		}
 	}
@@ -180,4 +180,11 @@ var postPulledAttention = func(ctx context.Context, host string, n *attention.No
 	if e := dispatch.PulledAttention(ctx, host, n); e != nil {
 		fmt.Fprintf(out, "%s: notice %s: slack: %v (retried later)\n", host, n.ID, e)
 	}
+}
+
+func noticeRPC(ctx context.Context, host string, h dispatch.Host, offline func(context.Context, dispatch.Host, dispatch.Request) (dispatch.Response, error), q dispatch.Request) (dispatch.Response, error) {
+	if r, enabled, err := dispatch.PullLayerNotices(host, h, q); enabled {
+		return r, err
+	}
+	return offline(ctx, h, q)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/hev/kit/internal/peers/compat"
 	"io"
 	"os"
 	"strings"
@@ -188,6 +189,15 @@ func findInbox(ps []Peer, session string) (Peer, error) {
 
 func (e *Engine) recipientOwner(ctx context.Context, ps []Peer) (Peer, error) {
 	if _, present := os.LookupEnv("PEERS_INBOX_TOKEN"); present {
+		if e.LayerEnabled() {
+			session, pane, id := compat.BoundRecipient(e.Scope)
+			for _, p := range ps {
+				if p.Session == session && p.Pane == pane && p.Identity == id && id != "" {
+					return p, nil
+				}
+			}
+			return Peer{}, fmt.Errorf("runtime recipient binding unavailable")
+		}
 		return Peer{}, fmt.Errorf("runtime capability bindings are not supported by this native consumer")
 	}
 	return e.owner(ctx, ps)

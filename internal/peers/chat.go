@@ -106,8 +106,12 @@ func (e *Engine) chat(ctx context.Context, args []string, in io.Reader, out, err
 			}
 			text = string(b)
 		} else {
-			b, err := os.ReadFile(e.path(own.Session))
-			if err != nil && !os.IsNotExist(err) {
+			rs, err := e.store().Rows(e.path(own.Session))
+			if err != nil {
+				return nil, err
+			}
+			b, err := json.Marshal(rs)
+			if err != nil {
 				return nil, err
 			}
 			text = string(b)
@@ -118,7 +122,7 @@ func (e *Engine) chat(ctx context.Context, args []string, in io.Reader, out, err
 				continue
 			}
 			known[id] = true
-			if err := os.MkdirAll(filepath.Dir(history), 0700); err != nil {
+			if err := e.prepareHistory(history); err != nil {
 				return nil, err
 			}
 			if err := e.store().Append(history, Message{"chat": id}); err != nil {
@@ -233,7 +237,7 @@ func (e *Engine) chat(ctx context.Context, args []string, in io.Reader, out, err
 		}
 		text := body
 		body = "[hev chat " + id + "] " + strings.ReplaceAll(body, "\n", "\n[hev chat "+id+"] ")
-		if err := os.MkdirAll(filepath.Dir(history), 0700); err != nil {
+		if err := e.prepareHistory(history); err != nil {
 			return err
 		}
 		record := Message{"chat": id, "message": own.Address + ": " + body}
@@ -269,4 +273,11 @@ func (e *Engine) chat(ctx context.Context, args []string, in io.Reader, out, err
 	default:
 		return fmt.Errorf("use chat new, ls, show or say")
 	}
+}
+
+func (e *Engine) prepareHistory(path string) error {
+	if e.LayerEnabled() {
+		return nil
+	}
+	return os.MkdirAll(filepath.Dir(path), 0700)
 }

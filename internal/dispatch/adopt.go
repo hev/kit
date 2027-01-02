@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/hev/kit/internal/layerwire"
 	"os"
 	"path/filepath"
 	"slices"
@@ -312,6 +313,9 @@ func reconcileLiveOwner(name string) int {
 }
 
 func writeNoticeOnce(name, path string, n *OrchestratorNotice) error {
+	if j := layerwire.PeerJournal(); j != nil {
+		return insertNotice(j, ownerJournal, name, *n)
+	}
 	unlock, e := lockNotices(name)
 	if e != nil {
 		return e

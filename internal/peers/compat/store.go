@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hev/kit/internal/hevpaths"
 	"github.com/hev/kit/internal/platformops"
 )
 
@@ -476,4 +477,21 @@ func (p *P) recipientMe(rows []*Row) *Row {
 		return p.runtimeRecipient(rows)
 	}
 	return withoutFrom(func() *Row { return p.me(rows) })
+}
+
+// BoundRecipient applies the same launcher lifetime, pane, role and
+// incarnation checks for Layer consumers as the file-backed inbox.
+func BoundRecipient(scope Scope) (session, pane, identity string) {
+	defer func() {
+		if recover() != nil {
+			session, pane, identity = "", "", ""
+		}
+	}()
+	home, _ := os.UserHomeDir()
+	p := &P{scope: scope, home: home, stateDir: hevpaths.Dir(hevpaths.Peers), out: io.Discard, err: io.Discard}
+	row := p.runtimeRecipient(p.panes(true))
+	if row == nil {
+		return "", "", ""
+	}
+	return row.Session, row.ID, p.paneIncarnation(row)
 }

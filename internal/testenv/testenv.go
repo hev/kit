@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,5 +105,19 @@ func ShortHEVDBounds(t testing.TB) func() {
 	hevdnet.DialTimeout, hevdnet.ResponseHeaderTimeout, hevdnet.RequestTimeout = 500*time.Millisecond, time.Second, 1500*time.Millisecond
 	return func() {
 		hevdnet.DialTimeout, hevdnet.ResponseHeaderTimeout, hevdnet.RequestTimeout = dial, header, request
+	}
+}
+
+// IsolateLayer keeps test processes offline unless a fixture explicitly
+// configures Layer. Call after handling subprocess entry points.
+func IsolateLayer() {
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if key != "HEV_CONFIG" && !strings.HasPrefix(key, "HEVLAYER_") && !strings.HasPrefix(key, "LAYER_") {
+			continue
+		}
+		if err := os.Unsetenv(key); err != nil {
+			panic(err)
+		}
 	}
 }

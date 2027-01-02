@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hev/kit/internal/dispatch"
+	"github.com/hev/kit/internal/layerwire/journaltest"
 	"github.com/hev/kit/internal/nodes"
 )
 
@@ -213,5 +214,30 @@ func TestDispatchNoticesDeliverIncludesOrchestrators(t *testing.T) {
 	c.SetArgs([]string{"pull", "--deliver"})
 	if e := c.Execute(); e != nil || !acked || !strings.Contains(out.String(), "delivered 1 orchestrator notices") {
 		t.Fatal(e, out.String(), acked)
+	}
+}
+
+func TestLayerDispatchPullWithoutRPC(t *testing.T) {
+	journaltest.Start(t)
+	inbox := map[string]int{}
+	pull, calls := memberPull(t, false, inbox, nil)
+	if err := os.WriteFile(os.Getenv("HEV_DISPATCH_CONFIG"), []byte("[hosts.hev-node-0123]\nssh='hev-node-0123'\nnotice_host='build-1'\nnotice_member='alex'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	finishMemberRun(t, "alpha", "alex", "desk")
+	finishMemberRun(t, "beta", "blair", "desk")
+	t.Setenv("PEERS_SELF", "laptop")
+	for range 2 {
+		if out, err := pull(); err != nil {
+			t.Fatal(out, err)
+		}
+	}
+	if *calls != 0 || len(inbox) != 1 {
+		t.Fatal(*calls, inbox)
+	}
+	for _, count := range inbox {
+		if count != 1 {
+			t.Fatal(count)
+		}
 	}
 }

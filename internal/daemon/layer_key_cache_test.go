@@ -29,6 +29,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	testenv.IsolateLayer()
 	os.Exit(m.Run())
 }
 

@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/hev/kit/internal/layerwire"
+	"github.com/hev/kit/internal/layerwire/journaltest"
+	"github.com/hev/kit/internal/peers"
 	"github.com/hev/kit/internal/testenv"
 )
 
@@ -58,5 +62,28 @@ func TestPeersInboxOnlyUsesNativeEngine(t *testing.T) {
 	t.Setenv("HEV_PEERS_ENGINE", "")
 	if nativePeersEngine([]string{"send", "x", "y"}) {
 		t.Fatal("plain sends use the reference-compatible CLI")
+	}
+}
+
+func TestLayerLeadingFromSend(t *testing.T) {
+	journaltest.Start(t)
+	t.Setenv("PEERS_SELF", "local")
+	j := layerwire.PeerJournal()
+	snapshot := map[string]any{"host": "mini", "at": float64(time.Now().UnixMilli()) / 1000, "panes": []peers.Peer{{Session: "desk", Address: "mini/desk", Identity: "one", Inbox: true}}}
+	d, err := layerwire.NewDocument("presence", "mini", "inventory", "latest", snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.UpsertLatest(d); err != nil {
+		t.Fatal(err)
+	}
+	c := newPeersCommand(false)
+	c.SetArgs([]string{"--from", "foo", "send", "mini/desk", "hi"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := j.Documents("peer", "mini", "")
+	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Payload, "foo") || !strings.Contains(rows[0].Payload, "hi") {
+		t.Fatal(rows, err)
 	}
 }
