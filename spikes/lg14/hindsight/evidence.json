@@ -1,0 +1,58 @@
+{
+  "status": "blocked",
+  "competitor_executed": false,
+  "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+  "machine": "x86_64",
+  "python": "3.14.7",
+  "uv": "uv 0.12.9 (x86_64-unknown-linux-gnu)",
+  "commands": [
+    {
+      "argv_shell": "git clone --depth 1 https://github.com/vectorize-io/hindsight.git ../hindsight-upstream",
+      "sha256": "8bdbde4a172d11dcdc706797a7966c8eea5b2ad4bc106acb7bfcad1fa1e42cc2"
+    },
+    {
+      "argv_shell": "uv sync --project ../hindsight-upstream --frozen --package hindsight-api --dry-run",
+      "sha256": "dcd4d79af27d6d27719f48b27bf4c11d566b672192f50a6ac5eaa7c05faf8b8b"
+    },
+    {
+      "argv_shell": "python3 -m unittest discover -s spikes/lg14/hindsight -v",
+      "sha256": "d12af8746e3cb37f281f6401e5cab4867f7a25141ebdf1726b84df3442948ad1"
+    },
+    {
+      "argv_shell": "python3 spikes/lg14/hindsight/runner.py --checkout ../hindsight-upstream --output spikes/lg14/hindsight/blocked-run.json",
+      "sha256": "7f768a913724eb03ee4034cfba14272320c4bf692c7d458413a39e78cca0e231"
+    }
+  ],
+  "resolver_dry_run": {
+    "exit_code": 0,
+    "log_sha256": "1496335da9e4e9be4894eb4d9d0a56b7844126eb5928e95f5ea476bdc5ae929d"
+  },
+  "unit_tests": {
+    "count": 8,
+    "failures": 0,
+    "flakes_observed": [],
+    "attempts": 1,
+    "log_sha256": "bd677560d31be57b7f7b673b339f7e97dd2daebaac6e9763ec954963da70faa2"
+  },
+  "smoke": {
+    "n": 0,
+    "p95_seconds": null,
+    "ingest_tokens": null,
+    "query_tokens": null,
+    "cost_usd": null
+  },
+  "artifacts_sha256": {
+    "blocked-run.json": "0fd0077ef7e6329ef6d5e2e75c841bfbbd41769f610da07c4e1fafceaf8f33ac",
+    "runner.py": "fd3a5ebdda6739d94cfd1463e137f80f1daa73672e455047fceabc4b983b6b30",
+    "test_runner.py": "0fd025fe3ddef5a75c424d5c016ae557c0aa9a5f2b5b747c8d4be60847f77082",
+    "README.md": "0889a2b1bd35f562b462a5647090c9a9733649f80e40ed11822acb9df97d1b52",
+    "setup.py": "89f91100ec4a7334e6bc9fb66b4bd8592b85b6d8d4bf9bb438d70ffde839c6a0",
+    "upstream.lock.json": "a9650f73d017cd576735ddddada7b47a872d776948fa9122296cbb92ba0021f7",
+    "synthetic.json": "efc01e4eaa6642267581eee7539d59b22fd9b22c888d1102bb5048ea6367ad8d"
+  },
+  "source_verification": {
+    "command": "python3 spikes/lg14/hindsight/setup.py ../hindsight-upstream",
+    "exit_code": 0,
+    "tracked_clean": true
+  }
+}

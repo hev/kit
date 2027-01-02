@@ -1,0 +1,7 @@
+{
+  "status": "blocked",
+  "upstream": "0f6f5c64c610a8e04bb2248c53fc28e038eb5f15",
+  "reason": "No frozen local model/tokenizer/embedding/rerank manifest or cumulative usage enforcement. No competitor executed.",
+  "runner_sha256": "fd3a5ebdda6739d94cfd1463e137f80f1daa73672e455047fceabc4b983b6b30",
+  "lock_sha256": "a9650f73d017cd576735ddddada7b47a872d776948fa9122296cbb92ba0021f7"
+}

@@ -1,0 +1,436 @@
+{
+  "version": 1,
+  "eligible": false,
+  "status": "FAILED actual upstream retain; no recall/comparison/promotion",
+  "attempt": {
+    "eligible": false,
+    "comparison": false,
+    "attempts": 1,
+    "error": "HTTPError: HTTP Error 500: Internal Server Error",
+    "upstream": "0f6f5c64c610a8e04bb2248c53fc28e038eb5f15",
+    "cleanup": {
+      "database_stopped": true,
+      "children_exited": [
+        -15,
+        0
+      ]
+    },
+    "positions": null,
+    "interfaces": [
+      [
+        1,
+        "lo"
+      ]
+    ],
+    "database_start_seconds": 0.4898217869922519,
+    "database_port": 34215,
+    "smoke": {
+      "eligible": false,
+      "kind": "upstream-smoke",
+      "positions": null,
+      "ingestion_seconds": 0.6091280349937733,
+      "query_seconds": null,
+      "input_sha256": "53a54c47f8ff80d4903a2dd6cdcdd5825f976d40184ccd6fe21e22329010147d",
+      "ingest_tokens": null,
+      "query_tokens": null,
+      "cost_usd": null,
+      "cpu_seconds": null,
+      "gpu_seconds": null,
+      "accounting_gaps": [
+        "actual model tokenizer counts",
+        "all internal extraction/consolidation calls",
+        "embedding/rerank usage",
+        "CPU/GPU allocation and cost",
+        "hard cumulative model token budget enforcement"
+      ],
+      "error": "HTTPError: HTTP Error 500: Internal Server Error",
+      "cleanup_error": null
+    },
+    "cgroup": {
+      "cpu.stat": "usage_usec 13494334\nuser_usec 11970635\nsystem_usec 1523699\nnice_usec 0\ncore_sched.force_idle_usec 0\nnr_periods 145\nnr_throttled 3\nthrottled_usec 488096\nnr_bursts 0\nburst_usec 0\n",
+      "memory.peak": "3363557376\n",
+      "memory.events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\nsock_throttled 0\n",
+      "cpu.max": "200000 100000\n",
+      "memory.max": "8589934592\n",
+      "pids.max": "128\n"
+    },
+    "elapsed_seconds": 14.490973887004657
+  },
+  "pre_run": {
+    "command": [
+      "docker",
+      "run",
+      "--detach",
+      "--name",
+      "lg14-hindsight-3beb3af1cb1943c2bc3927afd00c52e1",
+      "--label",
+      "owner=lg14-hindsight",
+      "--network=none",
+      "--read-only",
+      "--cpus=2",
+      "--memory=8g",
+      "--memory-swap=8g",
+      "--pids-limit=128",
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges",
+      "--user",
+      "1000:1000",
+      "--tmpfs",
+      "/tmp:rw,exec,size=2g,uid=1000,mode=1777",
+      "--tmpfs",
+      "/home/runtime:rw,exec,size=2g,uid=1000",
+      "-e",
+      "HOME=/home/runtime",
+      "-e",
+      "HF_HUB_OFFLINE=1",
+      "-e",
+      "TRANSFORMERS_OFFLINE=1",
+      "-e",
+      "OMP_NUM_THREADS=1",
+      "-e",
+      "MKL_NUM_THREADS=1",
+      "-e",
+      "OPENBLAS_NUM_THREADS=1",
+      "-e",
+      "PYTHONDONTWRITEBYTECODE=1",
+      "-e",
+      "TOKENIZERS_PARALLELISM=false",
+      "--mount",
+      "type=bind,source=/home/hev/dispatch/lg14-hindsight/local-runtime,target=/home/hev/dispatch/lg14-hindsight/local-runtime,readonly",
+      "--mount",
+      "type=bind,source=/home/hev/dispatch/lg14-hindsight/hindsight-upstream,target=/home/hev/dispatch/lg14-hindsight/hindsight-upstream,readonly",
+      "--mount",
+      "type=bind,source=/home/hev/dispatch/lg14-hindsight/wt,target=/home/hev/dispatch/lg14-hindsight/wt,readonly",
+      "--mount",
+      "type=bind,source=/home/hev/.local/share/mise/installs/python/3.14.7,target=/home/hev/.local/share/mise/installs/python/3.14.7,readonly",
+      "--mount",
+      "type=bind,source=/home/hev/dispatch/lg14-hindsight/local-runtime/attempt-8,target=/home/hev/dispatch/lg14-hindsight/local-runtime/attempt-8",
+      "--mount",
+      "type=bind,source=/home/hev/dispatch/lg14-hindsight/local-runtime/container-passwd,target=/etc/passwd,readonly",
+      "--mount",
+      "type=bind,source=/home/hev/dispatch/lg14-hindsight/local-runtime/container-group,target=/etc/group,readonly",
+      "--workdir",
+      "/home/hev/dispatch/lg14-hindsight/wt",
+      "--entrypoint",
+      "/home/hev/dispatch/lg14-hindsight/local-runtime/venv/bin/python",
+      "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
+      "/home/hev/dispatch/lg14-hindsight/wt/spikes/lg14/hindsight/isolated_smoke.py",
+      "--runtime",
+      "/home/hev/dispatch/lg14-hindsight/local-runtime",
+      "--checkout",
+      "/home/hev/dispatch/lg14-hindsight/hindsight-upstream",
+      "--output",
+      "/home/hev/dispatch/lg14-hindsight/local-runtime/attempt-8"
+    ],
+    "image": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
+    "watchdog_seconds": 180,
+    "stop_grace_seconds": 5,
+    "upstream": "0f6f5c64c610a8e04bb2248c53fc28e038eb5f15",
+    "scripts": {
+      "runner.py": "fd3a5ebdda6739d94cfd1463e137f80f1daa73672e455047fceabc4b983b6b30",
+      "test_runner.py": "0fd025fe3ddef5a75c424d5c016ae557c0aa9a5f2b5b747c8d4be60847f77082",
+      "test_budget.py": "6d9611894d018730cbd6315089f7ea277920593e4e8de78066d0852e043e484e",
+      "run_isolated.py": "2d88adf92d49bb8e5e25d20edc044fa93537b8e4ab77bb1278b9a978d2243d48",
+      "setup.py": "89f91100ec4a7334e6bc9fb66b4bd8592b85b6d8d4bf9bb438d70ffde839c6a0",
+      "budget.py": "e0a5ff945be34bbf70d9d3bed07c4172df9ebd6fc3e132321f7d034db073fa95",
+      "local_gateway.py": "4d5ac474d9be2afc065700647b0704a3109c9028415d92fd49152e3669c04d37",
+      "provision_models.py": "ba34c3cfba6511b13f4e8bb90c61a8865fff22cfe44dc29efa5c6c36ec3c3357",
+      "isolated_smoke.py": "29f60b785f9ba9f8464a4fe949f90d66988f9121443ef7abf1e444d72d2a5f5e"
+    },
+    "error": null,
+    "model_manifest_sha256": "5b6d9606d82968dc13463b1ac64414e6ef6a443d12b99941e3f16efdae20b925"
+  },
+  "settings": {
+    "HINDSIGHT_API_DATABASE_URL": "owned ephemeral pg0",
+    "HINDSIGHT_API_LLM_PROVIDER": "openai",
+    "HINDSIGHT_API_LLM_BASE_URL": "http://127.0.0.1:45155/v1",
+    "HINDSIGHT_API_LLM_API_KEY": "unused-local-only",
+    "HINDSIGHT_API_LLM_MODEL": "Qwen2.5-0.5B-Instruct",
+    "HINDSIGHT_API_LLM_TEMPERATURE": "0",
+    "HINDSIGHT_API_LLM_EXTRA_BODY": "{\"seed\":0}",
+    "HINDSIGHT_API_LLM_MAX_CONCURRENT": "1",
+    "HINDSIGHT_API_LLM_MAX_RETRIES": "0",
+    "HINDSIGHT_API_RETAIN_LLM_MAX_RETRIES": "0",
+    "HINDSIGHT_API_REFLECT_LLM_MAX_RETRIES": "0",
+    "HINDSIGHT_API_CONSOLIDATION_LLM_MAX_RETRIES": "0",
+    "HINDSIGHT_API_MENTAL_MODEL_REFRESH_LLM_MAX_RETRIES": "0",
+    "HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS": "512",
+    "HINDSIGHT_API_RETAIN_CHUNK_SIZE": "128",
+    "HINDSIGHT_API_SKIP_LLM_VERIFICATION": "true",
+    "HINDSIGHT_API_EMBEDDINGS_PROVIDER": "tei",
+    "HINDSIGHT_API_EMBEDDINGS_TEI_URL": "http://127.0.0.1:45155",
+    "HINDSIGHT_API_RERANKER_PROVIDER": "tei",
+    "HINDSIGHT_API_RERANKER_TEI_URL": "http://127.0.0.1:45155",
+    "HINDSIGHT_API_RERANKER_TEI_MAX_CONCURRENT": "1",
+    "HINDSIGHT_API_QUERY_ANALYZER": "dateparser",
+    "HINDSIGHT_API_DB_POOL_MIN_SIZE": "1",
+    "HINDSIGHT_API_DB_POOL_MAX_SIZE": "4",
+    "HINDSIGHT_API_WORKER_ENABLED": "false"
+  },
+  "ledger": [
+    {
+      "event": "reservation",
+      "input_tokens": 3,
+      "phase": "startup",
+      "reserved_output_tokens": 0,
+      "stage": "embedding",
+      "used": {
+        "calls": 1,
+        "inputs": 3,
+        "outputs": 0
+      }
+    },
+    {
+      "actual_output_tokens": 0,
+      "event": "complete",
+      "input_tokens": 3,
+      "phase": "startup",
+      "request_sha256": "6d9b164c22ca6933c96cd845d8d841da3890cf8f06f221567bc825f1b2a24aae",
+      "reserved_output_tokens": 0,
+      "seconds": 0.04819988401141018,
+      "stage": "embedding",
+      "used": {
+        "calls": 1,
+        "inputs": 3,
+        "outputs": 0
+      }
+    },
+    {
+      "event": "reservation",
+      "input_tokens": 3756,
+      "phase": "ingestion",
+      "reserved_output_tokens": 512,
+      "stage": "generation",
+      "used": {
+        "calls": 2,
+        "inputs": 3759,
+        "outputs": 512
+      }
+    },
+    {
+      "error": "ValueError: constrained JSON decoding unsupported by this greedy Transformers gateway",
+      "event": "error",
+      "path": "/v1/chat/completions",
+      "record": {
+        "input_tokens": 3756,
+        "phase": "ingestion",
+        "reserved_output_tokens": 512,
+        "stage": "generation",
+        "used": {
+          "calls": 2,
+          "inputs": 3759,
+          "outputs": 512
+        }
+      },
+      "seconds": 0.012471328998799436
+    },
+    {
+      "denied": "aggregate phase token budget exceeded",
+      "input_tokens": 3757,
+      "phase": "ingestion",
+      "reserved_output_tokens": 512,
+      "stage": "generation",
+      "used": {
+        "calls": 2,
+        "inputs": 3759,
+        "outputs": 512
+      }
+    },
+    {
+      "error": "ValueError: aggregate phase token budget exceeded",
+      "event": "error",
+      "path": "/v1/chat/completions",
+      "record": null,
+      "seconds": 0.0040945690125226974
+    },
+    {
+      "denied": "aggregate phase token budget exceeded",
+      "input_tokens": 3757,
+      "phase": "ingestion",
+      "reserved_output_tokens": 512,
+      "stage": "generation",
+      "used": {
+        "calls": 2,
+        "inputs": 3759,
+        "outputs": 512
+      }
+    },
+    {
+      "error": "ValueError: aggregate phase token budget exceeded",
+      "event": "error",
+      "path": "/v1/chat/completions",
+      "record": null,
+      "seconds": 0.0038658199919154868
+    }
+  ],
+  "runtime_setup_attempts": [
+    {
+      "name": "attempt-1",
+      "elapsed_seconds": 0.10283502799575217,
+      "container_exit": null,
+      "error": "launch/access failure; see raw logs",
+      "removed": true,
+      "execution_sha256": "474476f1240312b435eae505ff6237df5fabba2eee23e97eca74df1b25ea9487"
+    },
+    {
+      "name": "attempt-2",
+      "elapsed_seconds": 0.18713137799932156,
+      "container_exit": 2,
+      "error": "launch/access failure; see raw logs",
+      "removed": true,
+      "execution_sha256": "627c1d2ec0d44469fee8e95f2d843193b6423b6f0113e7c4a12a3119e27e204d"
+    },
+    {
+      "name": "attempt-3",
+      "elapsed_seconds": 0.17750132799847052,
+      "container_exit": 2,
+      "error": "launch/access failure; see raw logs",
+      "removed": true,
+      "execution_sha256": "a22146e2ba68597c58c9829fd86af8f13ca5fbaf04b4509c413d31c2bfa62aec"
+    },
+    {
+      "name": "attempt-4",
+      "elapsed_seconds": 8.231300018000184,
+      "container_exit": 2,
+      "error": "Pg0Error: Error: PostgreSQL error: Permission denied (os error 13)",
+      "removed": true,
+      "execution_sha256": "4e83f8918f78ae2baeaa0573d81f4c1ae297fcbc3513b24c2e67d86bf3fdf755"
+    },
+    {
+      "name": "attempt-5",
+      "elapsed_seconds": 7.949571039993316,
+      "container_exit": 2,
+      "error": "Pg0Error: Error: PostgreSQL error: Command error: stdout=; stderr=initdb: could not look up effective user ID 1000: user does not exist",
+      "removed": true,
+      "execution_sha256": "032631ed5252dab7e4f73213495acf8c4234bbe0dc9a3aa323c8c48d2be6f09b"
+    },
+    {
+      "name": "attempt-6",
+      "elapsed_seconds": 8.063647221002611,
+      "container_exit": 2,
+      "error": "TypeError: expected str, bytes or os.PathLike object, not NoneType",
+      "removed": true,
+      "execution_sha256": "7a40b40dc323592e99bae5e1dc4f98b6583fc124f6426b5e6c36b9b0da7576e3"
+    },
+    {
+      "name": "attempt-7",
+      "elapsed_seconds": 8.674322135993862,
+      "container_exit": 2,
+      "error": "RuntimeError: upstream startup exit 1",
+      "removed": true,
+      "execution_sha256": "027d8072378c0b11e51f31a6c2679b0c04e4b17821ab01f7b6a9786b2d7dba41"
+    },
+    {
+      "name": "attempt-8",
+      "elapsed_seconds": 14.734081845002947,
+      "container_exit": 2,
+      "error": "HTTPError: HTTP Error 500: Internal Server Error",
+      "removed": true,
+      "execution_sha256": "13c7bd2255cb458b9b700dbb0a5abc775669e9d194f8266c78f6bb9ab8e8c590"
+    }
+  ],
+  "aggregate_runtime_seconds": 48.120389993986464,
+  "unit_tests": {
+    "first_attempt_passed": 13,
+    "failed": [],
+    "flakes": [],
+    "log_sha256": "6bfc160dec22728dc522ebcd1d28b3f794460a0050bf7b50e34230359330c51d",
+    "final_passed": 15,
+    "final_log_sha256": "c9262da4b07c5996244e8dab658fe853d0acfc9e074042f0c82800cf95b0fd22"
+  },
+  "raw_evidence_sha256": {
+    "install.log": "73f59386e6ab50fe21ee96f7ac0cc3ced0f86636375f37224ea1e3a941acb928",
+    "bootstrap-path-error.log": "978eab35a5a86b5fd2ea731214f60be755123419a3bb365c3083d770ef161b22",
+    "bootstrap-cwd-error.log": "a14b2a3a5f513a7e4959a485036d3382f27ca3064fa0cc747066ec840c8e59e2",
+    "installed.txt": "6a43491adb1cb1ea231731d0c11e784e866a13801c30d99c15f43d03e272b81b",
+    "models.log": "4d6db481d64168675fec1675b23a090f915218864bd397464327772bb34d0d45",
+    "attempt-7/launch-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-7/pre-run.json": "4e77e628390fa20c0b24f554e154447b989df8254893acad7fd6ce8bf8842536",
+    "attempt-7/gateway.log": "6d75498ae0f0ca3566a1a7e8f8530ac04a51b21d5879045c99fdb259942fc076",
+    "attempt-7/gateway-ready.json": "c3d0f040b402357f6e90f5fac613830b3e1864f2b92ff0c4ceaf61f643b16ec2",
+    "attempt-7/execution.json": "027d8072378c0b11e51f31a6c2679b0c04e4b17821ab01f7b6a9786b2d7dba41",
+    "attempt-7/upstream.log": "1dbd9cf7253550d4a8cd3a9fcda7202de75bcf18007f0dab64877f2456d50c33",
+    "attempt-7/attempt.json": "8735e880835ae2db81007a582392665fae63376e9e6f44af8e1909a0ca559a2c",
+    "attempt-7/settings.json": "707431fa0e31d349e0329627b39c32555d80dabd816f5b299065a4305d84206e",
+    "attempt-7/failure-traceback.log": "5031d88793a5b263c159cbebb81520af0a782b5af693bbf4e5715839107bc750",
+    "attempt-7/container.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-2/launch-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-2/pre-run.json": "7b262a5f94084888372659feb294de6ad607deaa4eafdf2b0433143b5adb46a4",
+    "attempt-2/execution.json": "627c1d2ec0d44469fee8e95f2d843193b6423b6f0113e7c4a12a3119e27e204d",
+    "attempt-2/container.log": "0e0b3ef3d1dabbaab2eca24558ab2f578e5d175afbaad4370eaa3e7bbb3c8d46",
+    "attempt-4/launch-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-4/pre-run.json": "d6132f9c5d17038f585407232ddd2789870f628fc872a8994dca18feb57abdab",
+    "attempt-4/gateway.log": "86561fa67d72074658c36183691a1aaf763b7612f006144339c34b7583870c57",
+    "attempt-4/gateway-ready.json": "80767950fa99a5fe07817fe22f1d1c0d26700414833e0dcac5268c317e876379",
+    "attempt-4/execution.json": "4e83f8918f78ae2baeaa0573d81f4c1ae297fcbc3513b24c2e67d86bf3fdf755",
+    "attempt-4/attempt.json": "d05cd5176d59cd4959990102657f92442fed324e0307ecdbecf3482ec045d9fa",
+    "attempt-4/container.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-6/launch-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-6/pre-run.json": "2d037ed7d189cebd372baca3555e690ef90c0bba08478061d78d4007205f065c",
+    "attempt-6/gateway.log": "fd5c353558c845426fae97f6e4084eb1923c4e672d81fabff0a086e70b962e8e",
+    "attempt-6/gateway-ready.json": "118fea0f1940417a122c80d2a3e57de4d48a73c094e8cdd965bfb23ce8e2410c",
+    "attempt-6/execution.json": "7a40b40dc323592e99bae5e1dc4f98b6583fc124f6426b5e6c36b9b0da7576e3",
+    "attempt-6/upstream.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-6/attempt.json": "3030383688074d405ced971bf8fb9b763e7f6b59fa4bb553ed9c174e3dc96876",
+    "attempt-6/settings.json": "05ae5d283acae6f7ed5dae69f22dee4ac6f7b4a0fd5db1da23588b874ef2864a",
+    "attempt-6/container.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-8/launch-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-8/pre-run.json": "c726fc935186ff1f740303fa9b9b8f9041ca2c85b5bd827e9c076532b3981055",
+    "attempt-8/ledger.jsonl": "b872e482db389bc909668057037befe886bb1c1f5a33bde94b7fc6df635e65fa",
+    "attempt-8/gateway.log": "faafa40585d223f9db5d2cdca584fce71fb9df77b040f27af8ae200629f8310e",
+    "attempt-8/gateway-ready.json": "503bcc2f50ba1dc20a3f4ff41848e219538869da9b28f9f1fa4f2a98f66af392",
+    "attempt-8/execution.json": "13c7bd2255cb458b9b700dbb0a5abc775669e9d194f8266c78f6bb9ab8e8c590",
+    "attempt-8/upstream.log": "566a94f5156b66592e3b10a5a60d811a73cc0d225e1df170fddedb4809d07199",
+    "attempt-8/attempt.json": "408f3df72ba170a87a2e709e1e7fb45d16ef1ffe46b8a7fc05795b1ab64d5c19",
+    "attempt-8/settings.json": "420d0bcd5ac65cbf3d558ec12f72e86eab07d905fdb0e1d593481799ddbbd254",
+    "attempt-8/container.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-3/launch-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-3/pre-run.json": "55ff626fa4f31a9772842c5f8b85d04c6e49e9ae0049bf51260c471db51db78d",
+    "attempt-3/execution.json": "a22146e2ba68597c58c9829fd86af8f13ca5fbaf04b4509c413d31c2bfa62aec",
+    "attempt-3/container.log": "0e0b3ef3d1dabbaab2eca24558ab2f578e5d175afbaad4370eaa3e7bbb3c8d46",
+    "attempt-1/pre-run.json": "5fe50596a2906a69e47376d1956cb37b5e055ea4c145cffd23db7a1e06557903",
+    "attempt-1/execution.json": "474476f1240312b435eae505ff6237df5fabba2eee23e97eca74df1b25ea9487",
+    "attempt-5/launch-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "attempt-5/pre-run.json": "5d16acb648273b61fcfe6ec9a75280172823c36c6cc0ca007398bd1fcd74bc58",
+    "attempt-5/gateway.log": "7e149ae320e3ad20daaabf1e49baeab74985cfcff0b6efedf0695b6ab0a183be",
+    "attempt-5/gateway-ready.json": "952b384f46657660d8df181f2dbfd92acc946a7793d5a781fcbd9d80c1db4bd2",
+    "attempt-5/execution.json": "032631ed5252dab7e4f73213495acf8c4234bbe0dc9a3aa323c8c48d2be6f09b",
+    "attempt-5/attempt.json": "136a2ceb43db0f1ef3605180911d1046832dcbcf6b7a45dcffdaf350e0b3d625",
+    "attempt-5/container.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "accounting": {
+    "model_http_attempts": 4,
+    "embedding_inferences": 1,
+    "embedding_input_tokens": 3,
+    "generation_inferences": 0,
+    "reranker_inferences": 0,
+    "denied_generation_prompt_tokens": [
+      3756,
+      3757,
+      3757
+    ],
+    "generation_output_tokens": 0,
+    "reserved_input_tokens": 3759,
+    "reserved_output_tokens": 512,
+    "query_count": 0,
+    "query_p95_seconds": null,
+    "ingest_failures": 1,
+    "paid_spend_usd": 0,
+    "local_compute_cost_usd": null
+  },
+  "gaps": [
+    "No successful retain/recall or real occurrence mapping validation.",
+    "Constrained JSON decoder unavailable; no generation inference performed.",
+    "Exact assembled requests were not retained in this run; template/config source hashes pinned in runtime.lock.json. Final gateway adds request capture without another inference run.",
+    "Final code hardens fail-stop admission, phase deadlines, cumulative runtime/no-retry gates and file limits after this failed run; executed script hashes in pre_run refer to retained ../local-runtime/executed-source.",
+    "No paired cases, uncertainty interval or wins/losses; model/reader/judge and full budget parity not attested."
+  ],
+  "dispatcher_follow_up": "2026-12-15T13:01:39Z: keep halted; exact token arithmetic, decoder evidence, offline diagnostics and minimal proposals; no benchmark/cap/model changes.",
+  "token_arithmetic": {
+    "counts_are": "actual tokenizer counts of refused requests, not generation consumption",
+    "first_two_maximum_reservations": 8537,
+    "all_prompt_tokens_if_executed": 11270,
+    "all_maximum_reservations": 12806,
+    "actual_generation_input_output_tokens": 0
+  }
+}
